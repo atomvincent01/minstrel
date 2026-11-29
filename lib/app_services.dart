@@ -24,6 +24,14 @@ import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
 
+extension TrackListPreferences on SharedPreferences {
+  static const _key = 'showTrackDetails';
+
+  bool get showTrackDetails => getBool(_key) ?? false;
+
+  Future<bool> setShowTrackDetails(bool value) => setBool(_key, value);
+}
+
 /// App-wide singletons, created once in main().
 class AppServices {
   static late final AppServices instance;

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../app_services.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
 import '../widgets/queue_actions.dart';
@@ -120,6 +121,7 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
+                              showDetails: AppServices.instance.prefs.showTrackDetails,
                               // One result plays alone; the rest of the list
                               // follows only if asked for from here.
                               onTap: () => playTracks(context, [t], 0),

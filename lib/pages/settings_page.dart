@@ -39,6 +39,16 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
+          SwitchListTile(
+            title: const Text('Show artist and album'),
+            subtitle: const Text('Add a second line to tracks in lists'),
+            value: _app.prefs.showTrackDetails,
+            onChanged: (value) {
+              _app.prefs.setShowTrackDetails(value);
+              setState(() {});
+            },
+          ),
+          const Divider(),
           const ListTile(title: Text('Quality'), dense: true),
           RadioGroup<QualityPreference>(
             groupValue: player.preference,

@@ -280,6 +280,7 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     DidlItem item => ItemTile(
                         item: item,
+                        showDetails: AppServices.instance.prefs.showTrackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
@@ -465,12 +466,14 @@ class ItemTile extends StatelessWidget {
   final bool enabled;
 
   final DidlItem item;
+  final bool showDetails;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
   const ItemTile(
       {super.key,
       required this.item,
+      required this.showDetails,
       required this.onTap,
       required this.onMore,
       this.enabled = true});
@@ -478,10 +481,7 @@ class ItemTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // Title only. Composer, performer and format used to sit under every row,
-    // which pushed each track to three lines and fitted three tracks on a
-    // phone screen; the same information is one tap away under Info. Testers
-    // asked for denser listings and this is most of the space back.
+    final details = showDetails && item.isAudio ? item.artistAndAlbum : '';
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
@@ -496,6 +496,9 @@ class ItemTile extends StatelessWidget {
         ),
       ),
       title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: details.isEmpty
+          ? null
+          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
         IconButton(

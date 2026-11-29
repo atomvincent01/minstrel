@@ -258,6 +258,9 @@ class DidlItem extends DidlObject {
 
   bool get isAudio => upnpClass.startsWith('object.item.audioItem');
 
+  /// The available credits for a compact track subtitle.
+  String get artistAndAlbum => [performer, album].nonNulls.join(' · ');
+
   /// The other formats the server offers this item in, besides [played]:
   /// a transcoded MP3, say, or, with MinimStreamer told to offer it
   /// (`flac:wav24/-`), the original file behind an upsampled stream.
