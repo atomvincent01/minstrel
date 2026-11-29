@@ -1,0 +1,171 @@
+import 'package:flutter/material.dart';
+import 'package:minstrel_core/minstrel_core.dart';
+
+/// Pick a destination on the server that supplied the playing track.
+Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlItem track) async {
+  final name = await Navigator.of(context).push<String>(
+    MaterialPageRoute(
+      builder: (_) => _PlaylistPicker(server: server, track: track),
+    ),
+  );
+  if (name != null && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Added “${track.title}” to “$name”')));
+  }
+}
+
+class _PlaylistPicker extends StatefulWidget {
+  final MediaServer server;
+  final DidlItem track;
+  const _PlaylistPicker({required this.server, required this.track});
+
+  @override
+  State<_PlaylistPicker> createState() => _PlaylistPickerState();
+}
+
+typedef _FolderContents = ({bool canCreate, List<DidlContainer> entries});
+
+class _PlaylistPickerState extends State<_PlaylistPicker> {
+  ContentDirectory get _directory => widget.server.contentDirectory;
+  final _path = <DidlContainer>[];
+  late final _actions = _directory.playlistActions();
+  late Future<_FolderContents> _listing = _load();
+  bool _writing = false;
+
+  Future<_FolderContents> _load() async {
+    final current = _path.lastOrNull;
+    final ancestors = {'0', ..._path.map((f) => f.id)};
+    final actions = await _actions;
+    if (!actions.contains('CreateReference')) {
+      throw UnsupportedError('This server does not support adding tracks to playlists.');
+    }
+    final folder = current ?? await _directory.metadata('0');
+    final entries = await _directory
+        .browseAll(folder?.id ?? '0')
+        .expand((page) => page.whereType<DidlContainer>())
+        .where((entry) => !ancestors.contains(entry.id) && (!entry.isPlaylist || entry.isWritablePlaylist))
+        .toList();
+    return (
+      entries: entries,
+      canCreate: actions.contains('CreateObject') && folder is DidlContainer && folder.canCreatePlaylist,
+    );
+  }
+
+  void _open(DidlContainer? folder) {
+    setState(() {
+      if (folder == null) {
+        _path.removeLast();
+      } else {
+        _path.add(folder);
+      }
+      _listing = _load();
+    });
+  }
+
+  Future<void> _save({DidlContainer? playlist}) async {
+    if (_writing) return;
+    String? name = playlist?.title;
+    if (playlist == null) {
+      var input = '';
+      name = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('New playlist'),
+          content: TextField(
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Playlist name'),
+            onChanged: (text) => input = text.trim(),
+            onSubmitted: (text) {
+              if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () {
+                if (input.isNotEmpty) Navigator.pop(context, input);
+              },
+              child: const Text('Create and add'),
+            ),
+          ],
+        ),
+      );
+      if (name == null || !mounted) return;
+    }
+    setState(() => _writing = true);
+    String? id = playlist?.id;
+    try {
+      id ??= await _directory.createPlaylist(_path.lastOrNull?.id ?? '0', name!);
+      await _directory.addToPlaylist(id, widget.track.id);
+      if (mounted) Navigator.pop(context, name);
+    } on Object catch (e) {
+      if (!mounted) return;
+      // A lost response can follow a successful write. Never replay it automatically.
+      final detail = playlist == null && id != null ? 'Created “$name”. ' : '';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('${detail}Check the playlist before retrying. $e')));
+      setState(() {
+        _writing = false;
+        _listing = _load();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_writing,
+    child: Scaffold(
+      appBar: AppBar(title: const Text('Add to server playlist')),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: _path.isEmpty
+                ? const Icon(Icons.dns_outlined)
+                : IconButton(
+                    tooltip: 'Parent folder',
+                    icon: const Icon(Icons.arrow_upward),
+                    onPressed: _writing ? null : () => _open(null),
+                  ),
+            title: Text([widget.server.name, ..._path.map((f) => f.title)].join(' / ')),
+            subtitle: Text(widget.track.title),
+          ),
+          Expanded(
+            child: FutureBuilder<_FolderContents>(
+              future: _listing,
+              builder: (context, snapshot) {
+                if (_writing || snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) return Center(child: Text('${snapshot.error}'));
+                final (:entries, :canCreate) = snapshot.requireData;
+                if (entries.isEmpty && !canCreate) {
+                  return const Center(child: Text('No writable playlists here'));
+                }
+                return ListView.builder(
+                  itemCount: entries.length + (canCreate ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (canCreate && index == 0) {
+                      return ListTile(
+                        leading: const Icon(Icons.playlist_add),
+                        title: const Text('New playlist here'),
+                        onTap: () => _save(),
+                      );
+                    }
+                    final entry = entries[index - (canCreate ? 1 : 0)];
+                    return ListTile(
+                      title: Text(entry.title),
+                      leading: Icon(entry.isWritablePlaylist ? Icons.playlist_add : Icons.folder_outlined),
+                      trailing: entry.isWritablePlaylist ? null : const Icon(Icons.chevron_right),
+                      onTap: () => entry.isWritablePlaylist ? _save(playlist: entry) : _open(entry),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}

@@ -287,6 +287,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         onTap: () => _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
+                            track: item,
                             playNowLabel: 'Play',
                             playNow: () => _start([item]),
                             fromHere: item.isAudio ? () => _from(item) : null,

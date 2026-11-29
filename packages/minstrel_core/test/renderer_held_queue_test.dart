@@ -192,10 +192,11 @@ UpnpService svc(String type) => UpnpService(
     eventSubUrl: Uri.parse('http://renderer/evt'),
     scpdUrl: Uri.parse('http://renderer/scpd'));
 
-QueueEntry entry(int n) {
+QueueEntry entry(int n, {String? serverUdn}) {
   final uri = Uri.parse('http://server/track$n.flac');
   return QueueEntry(
     DidlItem(
+        serverUdn: serverUdn,
         id: '$n', parentId: '0', title: 'Track $n', upnpClass: 'object.item.audioItem.musicTrack',
         artists: const [], creators: const [], album: null, genre: null, date: null,
         albumArt: null,
@@ -484,12 +485,14 @@ void main() {
   group('queue snapshot', () {
     test('round-trips entries with full metadata', () {
       final snap = QueueSnapshot(
-          outputId: 'uuid:x', entries: [entry(1), entry(2)], index: 1, position: const Duration(seconds: 42));
+          outputId: 'uuid:x', entries: [entry(1, serverUdn: 'uuid:library'), entry(2)], index: 1,
+          position: const Duration(seconds: 42));
       final back = QueueSnapshot.decode(snap.encode())!;
       expect(back.outputId, 'uuid:x');
       expect(back.index, 1);
       expect(back.position, const Duration(seconds: 42));
       expect(back.entries.map((e) => e.item.composer), ['Composer 1', 'Composer 2']);
+      expect(back.entries.map((e) => e.item.serverUdn), ['uuid:library', null]);
       expect(back.entries[1].resource.uri.toString(), 'http://server/track2.flac');
       expect(back.entries[1].resource.mimeType, 'audio/flac');
     });

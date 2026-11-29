@@ -6,6 +6,8 @@ import 'package:xml/xml.dart';
 import 'xml_util.dart';
 
 class UpnpService {
+  /// The enclosing device's UDN from its description document.
+  final String? deviceUdn;
   final String serviceType;
   final String serviceId;
   final Uri controlUrl;
@@ -13,6 +15,7 @@ class UpnpService {
   final Uri scpdUrl;
 
   const UpnpService({
+    this.deviceUdn,
     required this.serviceType,
     required this.serviceId,
     required this.controlUrl,
@@ -119,6 +122,7 @@ class UpnpDevice {
       final st = s.childText('serviceType');
       if (st == null) continue;
       services.add(UpnpService(
+        deviceUdn: udn,
         serviceType: st,
         serviceId: s.childText('serviceId') ?? '',
         controlUrl: resolve(s.childText('controlURL')),

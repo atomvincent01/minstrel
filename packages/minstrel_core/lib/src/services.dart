@@ -3,6 +3,7 @@ import 'device.dart';
 import 'protocol_info.dart';
 import 'soap.dart';
 import 'upnp_time.dart';
+import 'xml_util.dart';
 
 class BrowseResult {
   final List<DidlObject> objects;
@@ -124,12 +125,41 @@ class ContentDirectory {
               'GetSearchCapabilities', const {}))['SearchCaps'] ??
           '';
 
+  /// The server may support appending to playlists without creating them.
+  Future<Set<String>> playlistActions() => _soap.actionNames(service.scpdUrl);
+
+  /// Creates an empty playlist and returns its server-assigned object ID.
+  Future<String> createPlaylist(String folderId, String title) => _writePlaylist(
+        'CreateObject',
+        {
+          'ContainerID': folderId,
+          'Elements': wrapDidlLite('<container id="" parentID="${xmlEscape(folderId)}" restricted="0">'
+              '<dc:title>${xmlEscape(title)}</dc:title>'
+              '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>'),
+        },
+        'ObjectID',
+      );
+
+  /// Appends a track from this server and returns the new reference's ID.
+  Future<String> addToPlaylist(String playlistId, String trackId) => _writePlaylist(
+        'CreateReference', {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
+      );
+
+  Future<String> _writePlaylist(String action, Map<String, Object> args, String idField) async {
+    final response = await _soap.invoke(service.controlUrl, service.serviceType, action, args);
+    final id = response[idField];
+    if (id == null || id.trim().isEmpty) {
+      throw UpnpActionException(action, description: 'server returned no $idField');
+    }
+    return id;
+  }
+
   Future<BrowseResult> _query(String action, Map<String, Object> args) async {
     final r = await _soap.invoke(
         service.controlUrl, service.serviceType, action, args);
     final xml = r['Result'] ?? '';
     return BrowseResult(
-      xml.trim().isEmpty ? const [] : parseDidlLite(xml, base: service.controlUrl),
+      xml.trim().isEmpty ? const [] : parseDidlLite(xml, base: service.controlUrl, serverUdn: service.deviceUdn),
       int.tryParse(r['TotalMatches'] ?? '') ?? 0,
       int.tryParse(r['UpdateID'] ?? '') ?? 0,
     );

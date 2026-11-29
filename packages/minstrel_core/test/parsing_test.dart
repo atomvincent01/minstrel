@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
@@ -21,6 +23,7 @@ void main() {
       final d = devices.single;
       expect(d.isMediaServer, isTrue);
       expect(d.friendlyName, 'MinimServer[minim]');
+      expect(d.service('ContentDirectory')!.deviceUdn, d.udn);
       expect(d.service('ContentDirectory')!.controlUrl.toString(),
           'http://192.168.1.9:9791/f6417dbf-cc85-4560-aa2e-72bbc55f770e/upnp.org-ContentDirectory-1/control');
       expect(d.bestIcon!.width, 120);
@@ -39,7 +42,58 @@ void main() {
 
   _videoSinkTests();
 
+  test('server playlists use advertised actions and returned object IDs', () async {
+    final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
+        .single.service('ContentDirectory')!;
+    final requests = <String>[];
+    final cd = ContentDirectory(SoapClient(MockClient((req) async {
+      if (req.method == 'GET') {
+        expect(req.url, service.scpdUrl);
+        return http.Response('<scpd><actionList><action><name>CreateObject</name></action>'
+            '<action><name>CreateReference</name></action></actionList>'
+            '<serviceStateTable><stateVariable><name>DestroyObject</name></stateVariable></serviceStateTable>'
+            '</scpd>', 200);
+      }
+      expect(req.url, service.controlUrl);
+      final call = XmlDocument.parse(req.body).rootElement.childElements.single.childElements.single;
+      final action = call.name.local;
+      requests.add(action);
+      final args = {for (final e in call.childElements) e.name.local: e.innerText};
+      String output;
+      if (action == 'CreateObject') {
+        expect(args['ContainerID'], 'folder&1');
+        final playlist = parseDidlLite(args['Elements']!).single as DidlContainer;
+        expect(playlist.id, isEmpty);
+        expect(playlist.parentId, 'folder&1');
+        expect(playlist.title, 'März <Live> & Mix');
+        expect(playlist.isWritablePlaylist, isTrue);
+        output = '<ObjectID>play-1</ObjectID>';
+      } else {
+        expect(args, {'ContainerID': 'play-1', 'ObjectID': 'track&42'});
+        output = '<NewID>ref-1</NewID>';
+      }
+      return http.Response('<Envelope><Body><${action}Response>$output</${action}Response></Body></Envelope>', 200);
+    })), service);
+    expect(await cd.playlistActions(), {'CreateObject', 'CreateReference'});
+    final playlist = await cd.createPlaylist('folder&1', 'März <Live> & Mix');
+    expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
+    expect(requests, ['CreateObject', 'CreateReference']);
+  });
+
   group('DIDL-Lite', () {
+    test('only advertised writable containers are playlist destinations', () {
+      final containers = parseDidlLite(wrapDidlLite(
+        '<container id="1" restricted="0"><upnp:createClass>object.container.playlistContainer</upnp:createClass></container>'
+        '<container id="2" restricted="1"><upnp:createClass>object.container.playlistContainer</upnp:createClass></container>'
+        '<container id="3" restricted="false"><upnp:createClass includeDerived="1">object.container</upnp:createClass></container>'
+        '<container id="4" restricted="0"><upnp:class>object.container.playlistContainer.mix</upnp:class></container>'
+        '<container id="5"><upnp:class>object.container.playlistContainer</upnp:class></container>'
+        '<container id="6" restricted="0"><upnp:createClass includeDerived="0">object.container</upnp:createClass></container>',
+      )).whereType<DidlContainer>();
+      expect(containers.where((c) => c.canCreatePlaylist).map((c) => c.id), ['1', '3']);
+      expect(containers.where((c) => c.isWritablePlaylist).map((c) => c.id), ['4']);
+    });
+
     test('MinimServer root containers', () {
       final objs = parseDidlLite(didlFromEnvelope(fixture('minimserver-browse-root.xml')));
       expect(objs, everyElement(isA<DidlContainer>()));

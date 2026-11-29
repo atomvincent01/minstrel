@@ -6,6 +6,7 @@ import '../cache/cache_store.dart';
 import '../download/save_copy.dart';
 import '../pages/settings_page.dart' show formatBytes;
 import 'menu_sheet.dart';
+import 'playlist_picker.dart';
 import 'relay_prompt.dart';
 
 enum QueueAction {
@@ -19,6 +20,23 @@ enum QueueAction {
   unpin,
   removeFromPhone,
   saveCopy,
+}
+
+/// Opens the playlist picker for the server which supplied this track.
+/// An item ID from a renderer or a cached queue without its origin is ambiguous.
+VoidCallback? serverPlaylistAction(BuildContext context, DidlItem? track) {
+  final udn = track?.serverUdn;
+  if (track == null || !track.isAudio || track.id.isEmpty || udn == null) return null;
+  return () {
+    final server = AppServices.instance.registry.server(udn);
+    if (server == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('The music server is unavailable')),
+      );
+      return;
+    }
+    showPlaylistPicker(context, server, track);
+  };
 }
 
 /// Bottom sheet offering what can be done with a track or a folder.
@@ -40,9 +58,11 @@ Future<void> showQueueActions(
   Future<List<DidlItem>> Function()? fromHere,
   Future<void> Function()? playFromHere,
   VoidCallback? info,
+  DidlItem? track,
   bool? pinned,
   bool audio = true,
 }) async {
+  final addToPlaylist = serverPlaylistAction(context, track);
   final action = await showMenuSheet<QueueAction>(
     context,
     builder: (context) => Column(
@@ -81,6 +101,15 @@ Future<void> showQueueActions(
             title: Text(fromHere == null ? 'Add to queue' : 'Enqueue'),
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
+          if (addToPlaylist != null)
+            ListTile(
+              leading: const Icon(Icons.playlist_add_outlined),
+              title: const Text('Add to server playlist'),
+              onTap: () {
+                Navigator.pop(context);
+                addToPlaylist();
+              },
+            ),
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),

@@ -125,6 +125,7 @@ class _SearchPageState extends State<SearchPage> {
                               onTap: () => playTracks(context, [t], 0),
                               onMore: () => showQueueActions(context,
                                   title: t.title,
+                                  track: t,
                                   playNowLabel: 'Play',
                                   playNow: () => playTracks(context, [t], 0),
                                   fromHere: () async => r.tracks.sublist(i),

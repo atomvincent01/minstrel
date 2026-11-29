@@ -10,6 +10,7 @@ import '../playback/system_volume.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/format_chip.dart';
 import '../widgets/output_picker.dart';
+import '../widgets/queue_actions.dart';
 import '../widgets/track_info.dart';
 
 class NowPlayingPage extends StatelessWidget {
@@ -28,11 +29,21 @@ class NowPlayingPage extends StatelessWidget {
               final i = snap.data?.queueIndex;
               final entries = player.entries;
               if (i == null || i < 0 || i >= entries.length) return const SizedBox.shrink();
-              return IconButton(
-                tooltip: 'Track info',
-                icon: const Icon(Icons.info_outline),
-                onPressed: () => showTrackInfo(context, entries[i].item, resource: entries[i].resource),
-              );
+              final entry = entries[i];
+              final addToPlaylist = serverPlaylistAction(context, entry.item);
+              return Row(mainAxisSize: MainAxisSize.min, children: [
+                if (addToPlaylist != null)
+                  IconButton(
+                    tooltip: 'Add to server playlist',
+                    icon: const Icon(Icons.playlist_add),
+                    onPressed: addToPlaylist,
+                  ),
+                IconButton(
+                  tooltip: 'Track info',
+                  icon: const Icon(Icons.info_outline),
+                  onPressed: () => showTrackInfo(context, entry.item, resource: entry.resource),
+                ),
+              ]);
             },
           ),
           IconButton(

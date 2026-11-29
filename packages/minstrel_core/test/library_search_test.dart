@@ -74,6 +74,7 @@ class FakeLibrary {
   LibrarySearch get search => LibrarySearch(ContentDirectory(
       SoapClient(client),
       UpnpService(
+        deviceUdn: 'uuid:library',
         serviceType: 'urn:schemas-upnp-org:service:ContentDirectory:1',
         serviceId: 'cd',
         controlUrl: Uri.parse('http://s/cd'),
@@ -101,6 +102,7 @@ void main() {
     expect(r.artists, isEmpty); // the artist's name has no "berg"
     expect(r.albums.map((a) => a.id), ['al1']);
     expect(r.tracks.map((t) => t.id), ['t1']);
+    expect(r.tracks.single.serverUdn, 'uuid:library');
     // "berg" matches fewer objects than "cherkassky".
     expect(lib.criteria.where((c) => c.contains('derivedfrom')), everyElement(contains('"berg"')));
     expect(lib.criteria.last, contains('upnp:artist[@role="Composer"] contains'));
