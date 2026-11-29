@@ -20,13 +20,15 @@ import 'search_page.dart';
 typedef BrowseCrumb = ({String id, String title});
 
 class BrowsePage extends StatefulWidget {
+  static const _musicAlbumClass = '${LibrarySearch.albumClass}.musicAlbum';
+
   final MediaServer server;
   final String containerId;
   final String title;
+  final bool isAlbum;
 
-  /// Artwork for this container, handed down by whoever pushed the page so the
-  /// album image can be shown before the tracks have loaded. Falls back to the
-  /// first track's art when the caller had none (search, car, a deep link).
+  /// Artwork for the page header. Falls back to the first track's art when
+  /// the server provides no container image.
   final Uri? albumArt;
 
   /// Ancestors, outermost first, excluding this page. Empty means there is
@@ -39,7 +41,25 @@ class BrowsePage extends StatefulWidget {
       required this.containerId,
       required this.title,
       this.albumArt,
+      this.isAlbum = false,
       this.path = const []});
+
+  BrowsePage.fromContainer({
+    Key? key,
+    required MediaServer server,
+    required DidlContainer container,
+    List<BrowseCrumb> path = const [],
+  }) : this(
+          key: key,
+          server: server,
+          containerId: container.id,
+          title: container.title,
+          albumArt: container.albumArt,
+          isAlbum: container.upnpClass == LibrarySearch.albumClass ||
+              container.upnpClass == _musicAlbumClass ||
+              container.upnpClass.startsWith('$_musicAlbumClass.'),
+          path: path,
+        );
 
   @override
   State<BrowsePage> createState() => _BrowsePageState();
@@ -150,10 +170,7 @@ class _BrowsePageState extends State<BrowsePage> {
     final hasItems = items.any((i) => i.isAudio);
     final shown = _shown;
     final filtering = _filter != null;
-    // A leaf - an album's tracks, with nothing to browse into - gets one image
-    // at the top, the way BubbleUPnP does it. Listings that contain containers
-    // (performers, composers) keep their per-row thumbnails and get no header,
-    // which is the same rule seen from the other side.
+    // Show the header only on a page of tracks with nothing to browse into.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final headerArt = widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final showHeader = isLeaf && headerArt != null;
@@ -265,11 +282,9 @@ class _BrowsePageState extends State<BrowsePage> {
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute<void>(
-                            builder: (_) => BrowsePage(
+                            builder: (_) => BrowsePage.fromContainer(
                               server: widget.server,
-                              containerId: c.id,
-                              title: c.title,
-                              albumArt: c.albumArt,
+                              container: c,
                               path: [
                                 ...widget.path,
                                 (id: widget.containerId, title: widget.title)
@@ -284,6 +299,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
                         enabled: item.isAudio,
+                        showArtwork: widget.isAlbum,
                         onTap: () => _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
@@ -463,6 +479,7 @@ class ContainerTile extends StatelessWidget {
 class ItemTile extends StatelessWidget {
   /// Whether the row can be played. Video is shown but not offered.
   final bool enabled;
+  final bool showArtwork;
 
   final DidlItem item;
   final VoidCallback onTap;
@@ -473,6 +490,7 @@ class ItemTile extends StatelessWidget {
       required this.item,
       required this.onTap,
       required this.onMore,
+      this.showArtwork = false,
       this.enabled = true});
 
   @override
@@ -487,14 +505,17 @@ class ItemTile extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
-      leading: SizedBox(
-        width: 24,
-        child: Text(
-          item.trackNumber?.toString() ?? '',
-          textAlign: TextAlign.right,
-          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (showArtwork && item.isAudio) CoverArt(item.albumArt, size: 32),
+        SizedBox(
+          width: 24,
+          child: Text(
+            item.trackNumber?.toString() ?? '',
+            textAlign: TextAlign.right,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
         ),
-      ),
+      ]),
       title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),

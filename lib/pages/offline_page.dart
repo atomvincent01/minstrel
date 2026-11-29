@@ -182,6 +182,7 @@ class _AlbumTile extends StatelessWidget {
         children: [
           for (final (index, (entry, item)) in album.tracks.indexed)
             ItemTile(
+              showArtwork: true,
               item: item,
               onTap: () => playTracks(context, [item], 0),
               onMore: () => showQueueActions(
