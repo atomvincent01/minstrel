@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
@@ -280,7 +281,7 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     DidlItem item => ItemTile(
                         item: item,
-                        showDetails: AppServices.instance.prefs.showTrackDetails,
+                        trackDetails: AppServices.instance.trackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
@@ -466,21 +467,27 @@ class ItemTile extends StatelessWidget {
   final bool enabled;
 
   final DidlItem item;
-  final bool showDetails;
+  final ValueListenable<bool> trackDetails;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
   const ItemTile(
       {super.key,
       required this.item,
-      required this.showDetails,
+      required this.trackDetails,
       required this.onTap,
       required this.onMore,
       this.enabled = true});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: trackDetails,
+        builder: _buildRow,
+      );
+
+  Widget _buildRow(BuildContext context, bool showDetails, Widget? _) {
     final theme = Theme.of(context);
+    // Title only by default: listeners asked to fit more tracks on a phone screen.
     final details = showDetails && item.isAudio ? item.artistAndAlbum : '';
     return ListTile(
       dense: true,

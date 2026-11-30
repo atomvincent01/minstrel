@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:minstrel/app_services.dart';
+import 'package:minstrel/boolean_preference.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/settings_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
@@ -33,6 +33,8 @@ void main() {
   testWidgets('track lists show available details only when enabled', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
+    final details = BoolPreference(prefs, 'showTrackDetails');
+    addTearDown(details.dispose);
     final cases = {
       '<upnp:artist>Soloist</upnp:artist><upnp:album>Recital</upnp:album>': 'Soloist · Recital',
       '<dc:creator>Soloist</dc:creator>': 'Soloist',
@@ -46,23 +48,21 @@ void main() {
     ];
     final tracks = parseDidlLite(wrapDidlLite(items.join())).whereType<DidlItem>();
 
-    Future<void> showTracks() => tester.pumpWidget(MaterialApp(
-          home: Scaffold(body: Column(children: [
-            for (final track in tracks)
-              ItemTile(item: track, showDetails: prefs.showTrackDetails, onTap: () {}, onMore: () {}),
-          ])),
-        ));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Column(children: [
+        for (final track in tracks)
+          ItemTile(item: track, trackDetails: details, onTap: () {}, onMore: () {}),
+      ])),
+    ));
     Iterable<Widget?> subtitles() =>
         tester.widgetList<ListTile>(find.byType(ListTile)).map((row) => row.subtitle);
 
-    await showTracks();
     expect(subtitles(), orderedEquals(List.filled(cases.length, null)));
-    await prefs.setShowTrackDetails(true);
-    await prefs.reload();
-    await showTracks();
+    await details.setEnabled(true);
+    await tester.pump();
     expect(subtitles().map((s) => (s as Text?)?.data), orderedEquals(cases.values));
-    await prefs.setShowTrackDetails(false);
-    await showTracks();
+    await details.setEnabled(false);
+    await tester.pump();
     expect(subtitles(), everyElement(isNull));
   });
 

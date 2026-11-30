@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'boolean_preference.dart';
 import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
@@ -24,21 +25,20 @@ import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
 
-extension TrackListPreferences on SharedPreferences {
-  static const _key = 'showTrackDetails';
+mixin AppPreferences {
+  SharedPreferences get prefs;
 
-  bool get showTrackDetails => getBool(_key) ?? false;
-
-  Future<bool> setShowTrackDetails(bool value) => setBool(_key, value);
+  late final trackDetails = BoolPreference(prefs, 'showTrackDetails');
 }
 
 /// App-wide singletons, created once in main().
-class AppServices {
+class AppServices with AppPreferences {
   static late final AppServices instance;
 
   final http.Client http_;
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
+  @override
   final SharedPreferences prefs;
   final Homes homes;
   final CarLibrary car;

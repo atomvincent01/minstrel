@@ -3,6 +3,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../cache/cache_store.dart';
 import '../cache/device_storage.dart';
 import 'diagnostics_page.dart';
@@ -39,16 +40,6 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         children: [
-          SwitchListTile(
-            title: const Text('Show artist and album'),
-            subtitle: const Text('Add a second line to tracks in lists'),
-            value: _app.prefs.showTrackDetails,
-            onChanged: (value) {
-              _app.prefs.setShowTrackDetails(value);
-              setState(() {});
-            },
-          ),
-          const Divider(),
           const ListTile(title: Text('Quality'), dense: true),
           RadioGroup<QualityPreference>(
             groupValue: player.preference,
@@ -122,6 +113,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 context, MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage())),
           ),
           const AppVersion(),
+          const Divider(),
+          const ListTile(title: Text('Optional features'), dense: true),
+          PreferenceSwitch(
+            preference: _app.trackDetails,
+            title: 'Show artist and album',
+            subtitle: 'Add a second line to tracks in lists',
+          ),
         ],
       ),
     );

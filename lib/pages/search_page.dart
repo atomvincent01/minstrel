@@ -121,7 +121,7 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
-                              showDetails: AppServices.instance.prefs.showTrackDetails,
+                              trackDetails: AppServices.instance.trackDetails,
                               // One result plays alone; the rest of the list
                               // follows only if asked for from here.
                               onTap: () => playTracks(context, [t], 0),
