@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minstrel/boolean_preference.dart';
+import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/settings_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('formatDuration', () {
@@ -25,6 +28,42 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: AppVersion())));
     await tester.pump();
     expect(find.text('Minstrel 1.0.1 (build 11)'), findsOneWidget);
+  });
+
+  testWidgets('track lists show available details only when enabled', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final details = BoolPreference(prefs, 'showTrackDetails');
+    addTearDown(details.dispose);
+    final cases = {
+      '<upnp:artist>Soloist</upnp:artist><upnp:album>Recital</upnp:album>': 'Soloist · Recital',
+      '<dc:creator>Soloist</dc:creator>': 'Soloist',
+      '<upnp:album>Recital</upnp:album>': 'Recital',
+      '': null,
+    };
+    final items = [
+      for (final (index, tags) in cases.keys.indexed)
+        '<item id="$index" parentID="0"><dc:title>Track $index</dc:title>'
+            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>$tags</item>',
+    ];
+    final tracks = parseDidlLite(wrapDidlLite(items.join())).whereType<DidlItem>();
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Column(children: [
+        for (final track in tracks)
+          ItemTile(item: track, trackDetails: details, onTap: () {}, onMore: () {}),
+      ])),
+    ));
+    Iterable<Widget?> subtitles() =>
+        tester.widgetList<ListTile>(find.byType(ListTile)).map((row) => row.subtitle);
+
+    expect(subtitles(), orderedEquals(List.filled(cases.length, null)));
+    await details.setEnabled(true);
+    await tester.pump();
+    expect(subtitles().map((s) => (s as Text?)?.data), orderedEquals(cases.values));
+    await details.setEnabled(false);
+    await tester.pump();
+    expect(subtitles(), everyElement(isNull));
   });
 
   test('track info lists the tags and the format', () {

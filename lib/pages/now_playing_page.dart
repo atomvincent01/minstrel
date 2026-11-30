@@ -28,10 +28,11 @@ class NowPlayingPage extends StatelessWidget {
               final i = snap.data?.queueIndex;
               final entries = player.entries;
               if (i == null || i < 0 || i >= entries.length) return const SizedBox.shrink();
+              final entry = entries[i];
               return IconButton(
                 tooltip: 'Track info',
                 icon: const Icon(Icons.info_outline),
-                onPressed: () => showTrackInfo(context, entries[i].item, resource: entries[i].resource),
+                onPressed: () => showTrackInfo(context, entry.item, resource: entry.resource),
               );
             },
           ),

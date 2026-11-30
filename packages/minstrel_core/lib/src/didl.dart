@@ -212,12 +212,15 @@ sealed class DidlObject {
 /// interest to a listener.
 const _ownFields = {
   'title', 'artist', 'creator', 'album', 'originalTrackNumber', 'genre', 'date', //
-  'res', 'class', 'albumArtURI', 'writeStatus',
+  'res', 'class', 'albumArtURI', 'writeStatus', 'createClass',
 };
 
 class DidlContainer extends DidlObject {
+  static const playlistClass = 'object.container.playlistContainer';
   final int? childCount;
   final bool searchable;
+  final bool restricted;
+  final bool canCreatePlaylist;
 
   const DidlContainer({
     required super.id,
@@ -233,12 +236,25 @@ class DidlContainer extends DidlObject {
     required super.rawXml,
     required this.childCount,
     required this.searchable,
+    this.restricted = true,
+    this.canCreatePlaylist = false,
   });
+
+  bool get isPlaylist => _isClassOrDerived(upnpClass, playlistClass);
+
+  /// A reference can be added to this specific server object.
+  bool get isWritablePlaylist => !restricted && isPlaylist;
 }
+
+bool _isClassOrDerived(String actual, String base) =>
+    actual == base || actual.startsWith('$base.');
 
 class DidlItem extends DidlObject {
   final List<DidlResource> resources;
   final int? trackNumber;
+
+  /// The server that supplied this item ID. Renderer metadata alone doesn't identify it.
+  final String? serverUdn;
 
   const DidlItem({
     required super.id,
@@ -254,9 +270,13 @@ class DidlItem extends DidlObject {
     required super.rawXml,
     required this.resources,
     required this.trackNumber,
+    this.serverUdn,
   });
 
   bool get isAudio => upnpClass.startsWith('object.item.audioItem');
+
+  /// The available credits for a compact track subtitle.
+  String get artistAndAlbum => [performer, album].nonNulls.join(' · ');
 
   /// The other formats the server offers this item in, besides [played]:
   /// a transcoded MP3, say, or, with MinimStreamer told to offer it
@@ -326,7 +346,7 @@ String wrapDidlLite(String inner) => '$_didlOpen$inner</DIDL-Lite>';
 
 /// Parses a DIDL-Lite document. Relative URLs are resolved against [base].
 /// Malformed objects are skipped rather than failing the whole page.
-List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
+List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
   final doc = XmlDocument.parse(xml);
   final root = doc.rootElement;
   final result = <DidlObject>[];
@@ -364,6 +384,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
     );
 
     if (kind == 'container') {
+      final restricted = !const {'0', 'false'}.contains(e.attr('restricted'));
       result.add(DidlContainer(
         id: common.id,
         parentId: common.parentId,
@@ -378,9 +399,17 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
         rawXml: raw,
         childCount: int.tryParse(e.attr('childCount') ?? ''),
         searchable: e.attr('searchable') == '1' || e.attr('searchable') == 'true',
+        restricted: restricted,
+        canCreatePlaylist: !restricted && e.children$('createClass').any((c) {
+          final base = c.innerText.trim();
+          return base == DidlContainer.playlistClass ||
+              (const {'1', 'true'}.contains(c.attr('includeDerived')) &&
+                  _isClassOrDerived(DidlContainer.playlistClass, base));
+        }),
       ));
     } else {
       result.add(DidlItem(
+        serverUdn: serverUdn,
         id: common.id,
         parentId: common.parentId,
         title: common.title,

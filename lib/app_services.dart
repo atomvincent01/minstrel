@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'boolean_preference.dart';
 import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
@@ -24,13 +25,21 @@ import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
 
+mixin AppPreferences {
+  SharedPreferences get prefs;
+  late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
+  late final trackDetails = BoolPreference(prefs, 'showTrackDetails');
+  late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+}
+
 /// App-wide singletons, created once in main().
-class AppServices {
+class AppServices with AppPreferences {
   static late final AppServices instance;
 
   final http.Client http_;
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
+  @override
   final SharedPreferences prefs;
   final Homes homes;
   final CarLibrary car;
@@ -291,7 +300,7 @@ class AppServices {
   Future<void> _restoreQueue() async {
     final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
     player.onSnapshot = (snap) {
-      file.writeAsString(snap.encode()).catchError((Object _) => file);
+      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value)).catchError((Object _) => file);
     };
     final QueueSnapshot? snap;
     try {

@@ -6,6 +6,7 @@ import '../cache/cache_store.dart';
 import '../download/save_copy.dart';
 import '../pages/settings_page.dart' show formatBytes;
 import 'menu_sheet.dart';
+import 'playlist_picker.dart';
 import 'relay_prompt.dart';
 
 enum QueueAction {
@@ -32,7 +33,7 @@ enum QueueAction {
 /// different wishes — this one track, or the rest of the album from it —
 /// and guessing between them is what made tapping a track play the lot.
 Future<void> showQueueActions(
-  BuildContext context, {
+  BuildContext pageContext, {
   required String title,
   required Future<List<DidlItem>> Function() tracks,
   String playNowLabel = 'Play now',
@@ -40,11 +41,12 @@ Future<void> showQueueActions(
   Future<List<DidlItem>> Function()? fromHere,
   Future<void> Function()? playFromHere,
   VoidCallback? info,
+  DidlItem? track,
   bool? pinned,
   bool audio = true,
 }) async {
   final action = await showMenuSheet<QueueAction>(
-    context,
+    pageContext,
     builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -81,6 +83,7 @@ Future<void> showQueueActions(
             title: Text(fromHere == null ? 'Add to queue' : 'Enqueue'),
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
+          ?serverPlaylistAction(pageContext, track),
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),
@@ -154,8 +157,8 @@ Future<void> showQueueActions(
         ],
       ),
   );
-  if (action == null || !context.mounted) return;
-  await runQueueAction(context, action,
+  if (action == null || !pageContext.mounted) return;
+  await runQueueAction(pageContext, action,
       tracks: tracks, playNow: playNow, fromHere: fromHere, playFromHere: playFromHere);
 }
 
