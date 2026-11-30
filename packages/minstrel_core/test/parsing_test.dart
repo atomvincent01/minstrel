@@ -70,9 +70,14 @@ void main() {
         expect(playlist.title, 'März <Live> & Mix');
         expect(playlist.isWritablePlaylist, isTrue);
         output = '<ObjectID>play-1</ObjectID>';
-      } else {
+      } else if (action == 'CreateReference') {
         expect(args, {'ContainerID': 'play-1', 'ObjectID': 'track&42'});
         output = '<NewID>ref-1</NewID>';
+      } else {
+        expect(args, action == ContentDirectory.reorderPlaylistAction
+            ? {'ContainerID': 'play-1', 'ExpectedOrder': '3,5,4', 'NewOrder': '5,4,3'}
+            : {'ObjectID': 'play-1'});
+        output = '';
       }
       return http.Response('<Envelope><Body><${action}Response>$output</${action}Response></Body></Envelope>', 200);
     })), service);
@@ -84,7 +89,9 @@ void main() {
     expect(descriptions, 2);
     final playlist = await cd.createPlaylist('folder&1', 'März <Live> & Mix');
     expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
-    expect(requests, ['CreateObject', 'CreateReference']);
+    await cd.reorderPlaylist(playlist, ['3', '5', '4'], ['5', '4', '3']);
+    await cd.deletePlaylist(playlist);
+    expect(requests, ['CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'DestroyObject']);
   });
 
   group('DIDL-Lite', () {

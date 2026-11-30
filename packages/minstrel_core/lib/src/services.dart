@@ -21,6 +21,8 @@ class BrowseResult {
 
 /// ContentDirectory:1 client.
 class ContentDirectory {
+  static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
+  static const deletePlaylistAction = 'DestroyObject';
   final SoapClient _soap;
   final UpnpService service;
   Future<Set<String>>? _playlistActions;
@@ -129,8 +131,7 @@ class ContentDirectory {
   }
 
   Future<String> searchCapabilities() async =>
-      (await _soap.invoke(service.controlUrl, service.serviceType,
-              'GetSearchCapabilities', const {}))['SearchCaps'] ??
+      (await _invoke('GetSearchCapabilities', const {}))['SearchCaps'] ??
           '';
 
   /// The server may support appending to playlists without creating them.
@@ -157,8 +158,25 @@ class ContentDirectory {
         'CreateReference', {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
       );
 
+  /// Reorders individual entries in one request. A track can occur more than once.
+  Future<void> reorderPlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder) async {
+    await _invoke(reorderPlaylistAction, {
+      'ContainerID': playlistId,
+      'ExpectedOrder': expectedOrder.join(','),
+      'NewOrder': newOrder.join(','),
+    });
+  }
+
+  /// Deletes this playlist container on its originating server.
+  Future<void> deletePlaylist(String playlistId) async {
+    await _invoke(deletePlaylistAction, {'ObjectID': playlistId});
+  }
+
+  Future<Map<String, String>> _invoke(String action, Map<String, Object> args) =>
+      _soap.invoke(service.controlUrl, service.serviceType, action, args);
+
   Future<String> _writePlaylist(String action, Map<String, Object> args, String idField) async {
-    final response = await _soap.invoke(service.controlUrl, service.serviceType, action, args);
+    final response = await _invoke(action, args);
     final id = response[idField];
     if (id == null || id.trim().isEmpty) {
       throw UpnpActionException(action, description: 'server returned no $idField');
@@ -167,8 +185,7 @@ class ContentDirectory {
   }
 
   Future<BrowseResult> _query(String action, Map<String, Object> args) async {
-    final r = await _soap.invoke(
-        service.controlUrl, service.serviceType, action, args);
+    final r = await _invoke(action, args);
     final xml = r['Result'] ?? '';
     return BrowseResult(
       xml.trim().isEmpty ? const [] : parseDidlLite(xml, base: service.controlUrl, serverUdn: service.deviceUdn),

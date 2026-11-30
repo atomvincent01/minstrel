@@ -118,7 +118,7 @@ class _SettingsPageState extends State<SettingsPage> {
           PreferenceSwitch(
             preference: _app.serverPlaylists,
             title: 'Edit server playlists',
-            subtitle: 'Create playlists and add tracks on compatible media servers',
+            subtitle: 'Create playlists and add tracks on compatible servers. Edit or delete playlists on your local network.',
           ),
         ],
       ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../pages/playlist_editor.dart';
 
 /// A menu entry for a track that can be referenced on its originating server.
 Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
@@ -11,21 +12,55 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
   if (!app.serverPlaylists.value) return null;
   final server = app.registry.server(udn);
   if (server == null) return null;
-  return FutureBuilder<Set<String>>(
-    future: server.contentDirectory.playlistActions(),
+  return _playlistAction(context, server.contentDirectory.playlistActions(),
+      supports: (actions) => actions.contains('CreateReference'),
+      icon: Icons.playlist_add_outlined, label: 'Add to server playlist',
+      open: (_) => showPlaylistPicker(context, server, track));
+}
+
+/// The folder's More menu edits this specific playlist from a direct local connection.
+Widget? editServerPlaylistAction(BuildContext context, MediaServer server, DidlContainer playlist,
+    VoidCallback onDeleted) {
+  if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value ||
+      server.homeId != null || server.via != null) {
+    return null;
+  }
+  final directory = server.contentDirectory;
+  final actions = isLocalAddress(directory.service.controlUrl.authority)
+      .then<Set<String>>((local) => local ? directory.playlistActions() : const <String>{});
+  return _playlistAction(context, actions,
+      supports: (names) => names.contains(ContentDirectory.reorderPlaylistAction) ||
+          names.contains(ContentDirectory.deletePlaylistAction),
+      icon: Icons.edit_outlined, label: 'Edit server playlist',
+      open: (names) async {
+        final result = await Navigator.push<PlaylistEditResult>(context, MaterialPageRoute(
+          builder: (_) => PlaylistEditor(playlist: playlist, directory: directory, actions: names),
+        ));
+        if (context.mounted && result == PlaylistEditResult.deleted) onDeleted();
+      });
+}
+
+Widget _playlistAction(BuildContext context, Future<Set<String>> actions, {
+  required bool Function(Set<String>) supports,
+  required IconData icon,
+  required String label,
+  required void Function(Set<String>) open,
+}) =>
+    FutureBuilder<Set<String>>(
+    future: actions,
     builder: (sheet, snapshot) {
-      if (snapshot.data?.contains('CreateReference') != true) return const SizedBox.shrink();
+      final names = snapshot.data;
+      if (names == null || !supports(names)) return const SizedBox.shrink();
       return ListTile(
-        leading: const Icon(Icons.playlist_add_outlined),
-        title: const Text('Add to server playlist'),
+        leading: Icon(icon),
+        title: Text(label),
         onTap: () {
           Navigator.pop(sheet);
-          if (context.mounted && app.serverPlaylists.value) showPlaylistPicker(context, server, track);
+          if (context.mounted && AppServices.instance.serverPlaylists.value) open(names);
         },
       );
     },
   );
-}
 
 /// Pick a destination on the server that supplied the playing track.
 Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlItem track) async {

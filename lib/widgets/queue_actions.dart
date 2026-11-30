@@ -42,6 +42,7 @@ Future<void> showQueueActions(
   Future<void> Function()? playFromHere,
   VoidCallback? info,
   DidlItem? track,
+  Widget? playlistEditor,
   bool? pinned,
   bool audio = true,
 }) async {
@@ -84,6 +85,7 @@ Future<void> showQueueActions(
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
           ?serverPlaylistAction(pageContext, track),
+          ?playlistEditor,
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),

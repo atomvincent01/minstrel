@@ -8,6 +8,7 @@ import '../playback/audio_handler.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
+import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/relay_prompt.dart';
 import '../widgets/track_info.dart';
@@ -260,6 +261,8 @@ class _BrowsePageState extends State<BrowsePage> {
                         container: c,
                         onMore: () => showQueueActions(context,
                             title: c.title,
+                            playlistEditor: editServerPlaylistAction(context, widget.server, c,
+                                () => setState(() => _objects.remove(c))),
                             tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
                         onTap: () => Navigator.push(
                           context,
