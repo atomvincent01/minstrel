@@ -213,7 +213,7 @@ class CarLibrary {
       }
       for (final t in r.tracks) {
         out.add(CarNode(_id(['a', s.udn, t.id]), t.title,
-            subtitle: [t.performer, t.album].nonNulls.join(' · '), art: t.albumArt, playable: true));
+            subtitle: t.artistAndAlbum, art: t.albumArt, playable: true));
       }
     }
     return out;
