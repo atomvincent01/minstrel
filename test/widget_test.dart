@@ -30,40 +30,93 @@ void main() {
     expect(find.text('Minstrel 1.0.1 (build 11)'), findsOneWidget);
   });
 
-  testWidgets('track lists show available details only when enabled', (tester) async {
+  Future<void> tapSetting(WidgetTester tester, String label) async {
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('track rows show only the selected, available details on a phone', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final details = BoolPreference(prefs, 'showTrackDetails');
+    final details = TrackDetailsPreference(await SharedPreferences.getInstance());
     addTearDown(details.dispose);
-    final cases = {
-      '<upnp:artist>Soloist</upnp:artist><upnp:album>Recital</upnp:album>': 'Soloist · Recital',
-      '<dc:creator>Soloist</dc:creator>': 'Soloist',
-      '<upnp:album>Recital</upnp:album>': 'Recital',
-      '': null,
-    };
+    const composer = '<upnp:artist role="Composer">Berg</upnp:artist>';
+    const tags = [
+      '<upnp:artist>Soloist</upnp:artist><upnp:album>Recital</upnp:album>$composer',
+      '<dc:creator>Soloist</dc:creator>',
+      '<upnp:album>Recital</upnp:album>',
+      composer,
+      '',
+    ];
     final items = [
-      for (final (index, tags) in cases.keys.indexed)
+      for (final (index, credits) in tags.indexed)
         '<item id="$index" parentID="0"><dc:title>Track $index</dc:title>'
-            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>$tags</item>',
+            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>$credits</item>',
     ];
     final tracks = parseDidlLite(wrapDidlLite(items.join())).whereType<DidlItem>();
 
     await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(platform: TargetPlatform.iOS),
       home: Scaffold(body: Column(children: [
+        TrackDetailsSettings(preference: details),
         for (final track in tracks)
           ItemTile(item: track, trackDetails: details, onTap: () {}, onMore: () {}),
       ])),
     ));
-    Iterable<Widget?> subtitles() =>
-        tester.widgetList<ListTile>(find.byType(ListTile)).map((row) => row.subtitle);
+    final rows = find.descendant(of: find.byType(ItemTile), matching: find.byType(ListTile));
+    Iterable<String?> subtitles() =>
+        tester.widgetList<ListTile>(rows).map((row) => (row.subtitle as Text?)?.data);
 
-    expect(subtitles(), orderedEquals(List.filled(cases.length, null)));
-    await details.setEnabled(true);
-    await tester.pump();
-    expect(subtitles().map((s) => (s as Text?)?.data), orderedEquals(cases.values));
-    await details.setEnabled(false);
-    await tester.pump();
-    expect(subtitles(), everyElement(isNull));
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
+    expect(subtitles(), List.filled(tags.length, null));
+    final compactHeight = tester.getSize(rows.first).height;
+
+    await tapSetting(tester, 'Show track details');
+    expect(subtitles(), ['Soloist · Recital', 'Soloist', 'Recital', null, null]);
+    await tapSetting(tester, 'Composer');
+    expect(subtitles(), ['Soloist · Recital · Berg', 'Soloist', 'Recital', 'Berg', null]);
+    final subtitle = tester.widget<Text>(find.text('Soloist · Recital · Berg'));
+    expect(subtitle.maxLines, 1);
+    expect(subtitle.overflow, TextOverflow.ellipsis);
+    expect(tester.getSize(rows.last).height, compactHeight);
+
+    await tapSetting(tester, 'Artist');
+    expect(subtitles(), ['Recital · Berg', null, 'Recital', 'Berg', null]);
+    await tapSetting(tester, 'Album');
+    expect(subtitles(), ['Berg', null, null, 'Berg', null]);
+    await tapSetting(tester, 'Show track details');
+    expect(subtitles(), List.filled(tags.length, null));
+    await tapSetting(tester, 'Show track details');
+    await tapSetting(tester, 'Composer');
+    expect(subtitles(), List.filled(tags.length, null));
+    expect(tester.getSize(rows.first).height, compactHeight);
+  });
+
+  testWidgets('existing track details keep their defaults and remember later field choices', (tester) async {
+    SharedPreferences.setMockInitialValues({'showTrackDetails': true});
+    final prefs = await SharedPreferences.getInstance();
+    Future<void> openSettings() async {
+      final details = TrackDetailsPreference(prefs);
+      addTearDown(details.dispose);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: TrackDetailsSettings(preference: details))));
+    }
+
+    Iterable<bool?> checks() => tester.widgetList<Checkbox>(find.byType(Checkbox)).map((box) => box.value);
+
+    await openSettings();
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+    expect(checks(), [true, true, false]);
+    await tapSetting(tester, 'Artist');
+    await tapSetting(tester, 'Album');
+    await tapSetting(tester, 'Composer');
+    await tapSetting(tester, 'Show track details');
+    await prefs.reload();
+    await openSettings();
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
+    await tapSetting(tester, 'Show track details');
+    expect(checks(), [false, false, true]);
   });
 
   test('track info lists the tags and the format', () {

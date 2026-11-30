@@ -28,7 +28,7 @@ import 'playback/renderer_output.dart';
 mixin AppPreferences {
   SharedPreferences get prefs;
 
-  late final trackDetails = BoolPreference(prefs, 'showTrackDetails');
+  late final trackDetails = TrackDetailsPreference(prefs);
 }
 
 /// App-wide singletons, created once in main().

@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../playback/audio_handler.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
@@ -467,7 +467,7 @@ class ItemTile extends StatelessWidget {
   final bool enabled;
 
   final DidlItem item;
-  final ValueListenable<bool> trackDetails;
+  final TrackDetailsPreference trackDetails;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
@@ -480,15 +480,15 @@ class ItemTile extends StatelessWidget {
       this.enabled = true});
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: trackDetails,
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: trackDetails.changes,
         builder: _buildRow,
       );
 
-  Widget _buildRow(BuildContext context, bool showDetails, Widget? _) {
+  Widget _buildRow(BuildContext context, Widget? _) {
     final theme = Theme.of(context);
     // Title only by default: listeners asked to fit more tracks on a phone screen.
-    final details = showDetails && item.isAudio ? item.artistAndAlbum : '';
+    final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,

@@ -236,6 +236,18 @@ class DidlContainer extends DidlObject {
   });
 }
 
+/// Credits available for an optional second line in track lists.
+enum TrackDetailField {
+  artist('Artist'),
+  album('Album'),
+  composer('Composer');
+
+  const TrackDetailField(this.label);
+  final String label;
+
+  static const defaults = [artist, album];
+}
+
 class DidlItem extends DidlObject {
   final List<DidlResource> resources;
   final int? trackNumber;
@@ -258,8 +270,17 @@ class DidlItem extends DidlObject {
 
   bool get isAudio => upnpClass.startsWith('object.item.audioItem');
 
-  /// The available credits for a compact track subtitle.
-  String get artistAndAlbum => [performer, album].nonNulls.join(' · ');
+  String get artistAndAlbum => trackSubtitle(TrackDetailField.defaults);
+
+  /// Join the selected credits that the server supplied, in display order.
+  String trackSubtitle(Iterable<TrackDetailField> fields) => [
+        for (final field in fields)
+          switch (field) {
+            TrackDetailField.artist => performer,
+            TrackDetailField.album => album,
+            TrackDetailField.composer => composer,
+          },
+      ].nonNulls.join(' · ');
 
   /// The other formats the server offers this item in, besides [played]:
   /// a transcoded MP3, say, or, with MinimStreamer told to offer it
