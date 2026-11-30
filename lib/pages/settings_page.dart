@@ -116,6 +116,11 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
           TrackDetailsSettings(preference: _app.trackDetails),
+          PreferenceSwitch(
+            preference: _app.trackArtwork,
+            title: 'Show track artwork',
+            subtitle: 'Display a thumbnail next to each track in album lists',
+          ),
         ],
       ),
     );
