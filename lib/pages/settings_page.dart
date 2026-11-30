@@ -105,15 +105,6 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(),
           const _OfflineCache(),
           const Divider(),
-          ListTile(
-            leading: const Icon(Icons.network_check),
-            title: const Text('Network diagnostics'),
-            subtitle: const Text('A report to send when servers or a home don\'t show up'),
-            onTap: () => Navigator.push(
-                context, MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage())),
-          ),
-          const AppVersion(),
-          const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
           TrackDetailsSettings(preference: _app.trackDetails),
           PreferenceSwitch(
@@ -121,6 +112,16 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'Show track artwork',
             subtitle: 'Display a thumbnail next to each track in album lists',
           ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.network_check),
+            title: const Text('Network diagnostics'),
+            subtitle: const Text('A report to send when servers or a home don\'t show up'),
+            onTap: () => Navigator.push(
+                context, MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage())),
+          ),
+          // The version stays last, below every setting.
+          const AppVersion(),
         ],
       ),
     );
