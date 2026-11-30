@@ -49,7 +49,6 @@ class _BrowsePageState extends State<BrowsePage> {
   static const _pageSize = 100;
 
   final _objects = <DidlObject>[];
-  int _total = 0;
 
   /// The page being fetched, which callers wait for rather than start
   /// another.
@@ -103,11 +102,11 @@ class _BrowsePageState extends State<BrowsePage> {
 
   Future<void> _fetchPage() async {
     try {
+      final start = _objects.length;
       final page = await widget.server.contentDirectory
-          .browse(widget.containerId, start: _objects.length, count: _pageSize);
+          .browse(widget.containerId, start: start, count: _pageSize);
       _objects.addAll(page.objects);
-      _total = page.totalMatches;
-      _done = page.objects.isEmpty || (_total > 0 && _objects.length >= _total);
+      _done = page.nextStart(start) == null;
       _error = null;
     } on Object catch (e) {
       _error = e;

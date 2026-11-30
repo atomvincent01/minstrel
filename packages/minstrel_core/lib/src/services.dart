@@ -11,12 +11,19 @@ class BrowseResult {
   final int updateId;
 
   const BrowseResult(this.objects, this.totalMatches, this.updateId);
+
+  /// Some servers return short pages or report 0 when the total is unknown.
+  int? nextStart(int start) {
+    final next = start + objects.length;
+    return objects.isEmpty || (totalMatches > 0 && next >= totalMatches) ? null : next;
+  }
 }
 
 /// ContentDirectory:1 client.
 class ContentDirectory {
   final SoapClient _soap;
   final UpnpService service;
+  Future<Set<String>>? _playlistActions;
 
   ContentDirectory(this._soap, this.service);
 
@@ -70,10 +77,10 @@ class ContentDirectory {
     var start = 0;
     while (true) {
       final page = await browse(objectId, start: start, count: pageSize);
-      if (page.objects.isEmpty) return;
-      yield page.objects;
-      start += page.objects.length;
-      if (page.totalMatches > 0 && start >= page.totalMatches) return;
+      if (page.objects.isNotEmpty) yield page.objects;
+      final next = page.nextStart(start);
+      if (next == null) return;
+      start = next;
     }
   }
 
@@ -100,8 +107,9 @@ class ContentDirectory {
         requests++;
         final page = await browse(id, start: start);
         children.addAll(page.objects);
-        start += page.objects.length;
-        if (page.objects.isEmpty || (page.totalMatches > 0 && start >= page.totalMatches)) break;
+        final next = page.nextStart(start);
+        if (next == null) break;
+        start = next;
       }
       for (final c in children) {
         if (tracks.length >= maxTracks) return;
@@ -126,7 +134,11 @@ class ContentDirectory {
           '';
 
   /// The server may support appending to playlists without creating them.
-  Future<Set<String>> playlistActions() => _soap.actionNames(service.scpdUrl);
+  Future<Set<String>> playlistActions() =>
+      _playlistActions ??= _soap.actionNames(service.scpdUrl).onError((Object error, StackTrace stack) {
+        _playlistActions = null; // The next menu can retry after a network failure.
+        Error.throwWithStackTrace(error, stack);
+      });
 
   /// Creates an empty playlist and returns its server-assigned object ID.
   Future<String> createPlaylist(String folderId, String title) => _writePlaylist(

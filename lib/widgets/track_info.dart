@@ -3,13 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'cover_art.dart' show formatDuration;
+import 'playlist_picker.dart';
 
 /// Everything the server sent about a track: the usual fields first, then
 /// any other tags it carried. [resource] is the format being played, when
 /// there is one; otherwise the first the server lists.
-Future<void> showTrackInfo(BuildContext context, DidlItem item, {DidlResource? resource}) =>
+Future<void> showTrackInfo(BuildContext pageContext, DidlItem item, {DidlResource? resource}) =>
     showModalBottomSheet<void>(
-      context: context,
+      context: pageContext,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => DraggableScrollableSheet(
@@ -23,6 +24,7 @@ Future<void> showTrackInfo(BuildContext context, DidlItem item, {DidlResource? r
             children: [
               Text(item.title, style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 8),
+              ?serverPlaylistAction(pageContext, item),
               for (final (label, value) in trackInfoRows(item, resource: resource))
                 _Row(label: label, value: value),
             ],

@@ -26,7 +26,7 @@ class QueueSnapshot {
     required this.position,
   });
 
-  String encode() => jsonEncode({
+  String encode({bool includeServerUdn = false}) => jsonEncode({
         'v': _version,
         'output': outputId,
         'index': index,
@@ -36,7 +36,7 @@ class QueueSnapshot {
             {
               'didl': e.item.rawXml,
               'res': e.resource.uri.toString(),
-              if (e.item.serverUdn != null) 'serverUdn': e.item.serverUdn,
+              if (includeServerUdn && e.item.serverUdn != null) 'serverUdn': e.item.serverUdn,
             },
         ],
       });

@@ -46,9 +46,11 @@ void main() {
     final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
         .single.service('ContentDirectory')!;
     final requests = <String>[];
+    var descriptions = 0;
     final cd = ContentDirectory(SoapClient(MockClient((req) async {
       if (req.method == 'GET') {
         expect(req.url, service.scpdUrl);
+        if (++descriptions == 1) return http.Response('temporarily unavailable', 503);
         return http.Response('<scpd><actionList><action><name>CreateObject</name></action>'
             '<action><name>CreateReference</name></action></actionList>'
             '<serviceStateTable><stateVariable><name>DestroyObject</name></stateVariable></serviceStateTable>'
@@ -74,7 +76,12 @@ void main() {
       }
       return http.Response('<Envelope><Body><${action}Response>$output</${action}Response></Body></Envelope>', 200);
     })), service);
-    expect(await cd.playlistActions(), {'CreateObject', 'CreateReference'});
+    await expectLater(cd.playlistActions(), throwsA(isA<http.ClientException>()));
+    final pending = cd.playlistActions();
+    expect(cd.playlistActions(), same(pending));
+    expect(await pending, {'CreateObject', 'CreateReference'});
+    expect(cd.playlistActions(), same(pending));
+    expect(descriptions, 2);
     final playlist = await cd.createPlaylist('folder&1', 'März <Live> & Mix');
     expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
     expect(requests, ['CreateObject', 'CreateReference']);

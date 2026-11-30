@@ -487,7 +487,8 @@ void main() {
       final snap = QueueSnapshot(
           outputId: 'uuid:x', entries: [entry(1, serverUdn: 'uuid:library'), entry(2)], index: 1,
           position: const Duration(seconds: 42));
-      final back = QueueSnapshot.decode(snap.encode())!;
+      expect(snap.encode(), isNot(contains('serverUdn')));
+      final back = QueueSnapshot.decode(snap.encode(includeServerUdn: true))!;
       expect(back.outputId, 'uuid:x');
       expect(back.index, 1);
       expect(back.position, const Duration(seconds: 42));

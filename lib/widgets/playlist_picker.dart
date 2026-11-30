@@ -1,6 +1,32 @@
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../app_services.dart';
+
+/// A menu entry for a track that can be referenced on its originating server.
+Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
+  final udn = track?.serverUdn;
+  if (track == null || !track.isAudio || track.id.isEmpty || udn == null) return null;
+  final app = AppServices.instance;
+  if (!app.serverPlaylists.value) return null;
+  final server = app.registry.server(udn);
+  if (server == null) return null;
+  return FutureBuilder<Set<String>>(
+    future: server.contentDirectory.playlistActions(),
+    builder: (sheet, snapshot) {
+      if (snapshot.data?.contains('CreateReference') != true) return const SizedBox.shrink();
+      return ListTile(
+        leading: const Icon(Icons.playlist_add_outlined),
+        title: const Text('Add to server playlist'),
+        onTap: () {
+          Navigator.pop(sheet);
+          if (context.mounted && app.serverPlaylists.value) showPlaylistPicker(context, server, track);
+        },
+      );
+    },
+  );
+}
+
 /// Pick a destination on the server that supplied the playing track.
 Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlItem track) async {
   final name = await Navigator.of(context).push<String>(
@@ -22,7 +48,7 @@ class _PlaylistPicker extends StatefulWidget {
   State<_PlaylistPicker> createState() => _PlaylistPickerState();
 }
 
-typedef _FolderContents = ({bool canCreate, List<DidlContainer> entries});
+typedef _FolderContents = ({bool canCreate, List<DidlContainer> entries, int? nextStart});
 
 class _PlaylistPickerState extends State<_PlaylistPicker> {
   ContentDirectory get _directory => widget.server.contentDirectory;
@@ -31,22 +57,26 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   late Future<_FolderContents> _listing = _load();
   bool _writing = false;
 
-  Future<_FolderContents> _load() async {
+  Future<_FolderContents> _load([_FolderContents? previous]) async {
     final current = _path.lastOrNull;
     final ancestors = {'0', ..._path.map((f) => f.id)};
     final actions = await _actions;
     if (!actions.contains('CreateReference')) {
       throw UnsupportedError('This server does not support adding tracks to playlists.');
     }
-    final folder = current ?? await _directory.metadata('0');
-    final entries = await _directory
-        .browseAll(folder?.id ?? '0')
-        .expand((page) => page.whereType<DidlContainer>())
-        .where((entry) => !ancestors.contains(entry.id) && (!entry.isPlaylist || entry.isWritablePlaylist))
-        .toList();
+    final folder = previous == null && actions.contains('CreateObject')
+        ? current ?? await _directory.metadata('0')
+        : null;
+    final start = previous?.nextStart ?? 0;
+    final page = await _directory.browse(current?.id ?? '0', start: start);
     return (
-      entries: entries,
-      canCreate: actions.contains('CreateObject') && folder is DidlContainer && folder.canCreatePlaylist,
+      entries: [
+        ...?previous?.entries,
+        for (final entry in page.objects.whereType<DidlContainer>())
+          if (!ancestors.contains(entry.id) && (!entry.isPlaylist || entry.isWritablePlaylist)) entry,
+      ],
+      canCreate: previous?.canCreate ?? (folder is DidlContainer && folder.canCreatePlaylist),
+      nextStart: page.nextStart(start),
     );
   }
 
@@ -99,11 +129,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       if (mounted) Navigator.pop(context, name);
     } on Object catch (e) {
       if (!mounted) return;
+      debugPrint('Server playlist write failed: $e');
       // A lost response can follow a successful write. Never replay it automatically.
       final detail = playlist == null && id != null ? 'Created “$name”. ' : '';
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('${detail}Check the playlist before retrying. $e')));
+      ).showSnackBar(SnackBar(content: Text('${detail}Could not finish saving. Check the playlist before retrying.')));
       setState(() {
         _writing = false;
         _listing = _load();
@@ -137,13 +168,14 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                 if (_writing || snapshot.connectionState != ConnectionState.done) {
                   return const Center(child: CircularProgressIndicator());
                 }
-                if (snapshot.hasError) return Center(child: Text('${snapshot.error}'));
-                final (:entries, :canCreate) = snapshot.requireData;
-                if (entries.isEmpty && !canCreate) {
+                if (snapshot.hasError) return const Center(child: Text('Could not load this folder.'));
+                final contents = snapshot.requireData;
+                final (:entries, :canCreate, :nextStart) = contents;
+                if (entries.isEmpty && !canCreate && nextStart == null) {
                   return const Center(child: Text('No writable playlists here'));
                 }
                 return ListView.builder(
-                  itemCount: entries.length + (canCreate ? 1 : 0),
+                  itemCount: entries.length + (canCreate ? 1 : 0) + (nextStart == null ? 0 : 1),
                   itemBuilder: (context, index) {
                     if (canCreate && index == 0) {
                       return ListTile(
@@ -152,7 +184,16 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                         onTap: () => _save(),
                       );
                     }
-                    final entry = entries[index - (canCreate ? 1 : 0)];
+                    final entryIndex = index - (canCreate ? 1 : 0);
+                    if (entryIndex == entries.length) {
+                      return ListTile(
+                        title: const Text('Load more'),
+                        onTap: () => setState(() {
+                          _listing = _load(contents);
+                        }),
+                      );
+                    }
+                    final entry = entries[entryIndex];
                     return ListTile(
                       title: Text(entry.title),
                       leading: Icon(entry.isWritablePlaylist ? Icons.playlist_add : Icons.folder_outlined),
