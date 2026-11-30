@@ -10,7 +10,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'car_library_test.dart' show FakeSource, container, didl, track;
+import 'library_fixtures.dart';
 
 class _Directory extends Fake implements ContentDirectory {
   final tracks = didl([
@@ -21,19 +21,15 @@ class _Directory extends Fake implements ContentDirectory {
         '<upnp:originalTrackNumber>3</upnp:originalTrackNumber></item>',
     track('film', 'Film', cls: 'object.item.videoItem.movie'),
   ]);
-  late final source = FakeSource({
-    '0': didl([
-      container('album', 'The album'),
-      container('playlist', 'The playlist', cls: 'object.container.playlistContainer'),
-    ]),
-    'album': tracks,
-    'playlist': tracks,
-  });
+  final root = didl([
+    container('album', 'The album', cls: 'object.container'),
+    track('loose', 'Loose track'),
+  ]);
 
   @override
   Future<BrowseResult> browse(String objectId,
-          {int start = 0, int count = 200, String filter = '*', String sort = ''}) =>
-      source.browse('uuid:server', objectId, start: start, count: count);
+          {int start = 0, int count = 200, String filter = '*', String sort = ''}) async =>
+      browsePage(objectId == '0' ? root : tracks, start, count);
 
   @override
   Future<String> searchCapabilities() async => '';
@@ -55,7 +51,7 @@ class _Player extends Fake implements MinstrelAudioHandler {
   Output get output => outputListenable.value;
 }
 
-class _Services extends Fake implements AppServices {
+class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final player = _Player();
   @override
@@ -65,7 +61,7 @@ class _Services extends Fake implements AppServices {
 }
 
 void main() {
-  testWidgets('album tracks have their own artwork beside the number and playlists keep their compact rows', (tester) async {
+  testWidgets('opt-in artwork follows each track on a plain server folder with no subfolders', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final services = _Services(await SharedPreferences.getInstance());
     AppServices.instance = services;
@@ -76,7 +72,6 @@ void main() {
         '<UDN>uuid:server</UDN><friendlyName>Library</friendlyName></device></root>',
         Uri.parse('http://server/description.xml')).single;
     final directory = _Directory();
-    addTearDown(directory.source.changesController.close);
     final server = MediaServer(device, directory);
     await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: server.name)));
     await tester.pumpAndSettle();
@@ -86,6 +81,10 @@ void main() {
 
     await tester.tap(find.text('The album'));
     await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
+    final compactHeight = tester.getSize(row('Third')).height;
+    await services.trackArtwork.setEnabled(true);
+    await tester.pumpAndSettle();
     expect(tester.widget<CoverArt>(artwork('First')).uri, Uri.parse('http://192.168.1.9:9790/art/one.jpg'));
     expect(tester.widget<CoverArt>(artwork('Second')).uri, Uri.parse('http://192.168.1.9:9790/art/two.jpg'));
     expect(tester.widget<CoverArt>(artwork('Third')).uri, isNull);
@@ -93,15 +92,20 @@ void main() {
     expect(tester.getRect(artwork('Third')).right, lessThanOrEqualTo(tester.getRect(find.text('3')).left));
     expect(tester.getRect(find.text('3')).right, lessThanOrEqualTo(tester.getRect(find.text('Third')).left));
     expect(artwork('Film'), findsNothing);
-    final albumRowHeight = tester.getSize(row('Third')).height;
+    expect(tester.getSize(row('Third')).height, compactHeight);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('The playlist'));
+    expect(row('Loose track'), findsOneWidget);
+    expect(artwork('Loose track'), findsNothing);
+    await tester.tap(find.text('The album'));
+    await tester.pumpAndSettle();
+    expect(artwork('First'), findsOneWidget);
+    await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
     expect(find.text('3'), findsOneWidget);
-    expect(tester.getSize(row('Third')).height, albumRowHeight);
+    expect(tester.getSize(row('Third')).height, compactHeight);
   });
 }

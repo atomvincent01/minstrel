@@ -3,6 +3,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../cache/cache_store.dart';
 import '../cache/device_storage.dart';
 import 'diagnostics_page.dart';
@@ -112,6 +113,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 context, MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage())),
           ),
           const AppVersion(),
+          const Divider(),
+          const ListTile(title: Text('Optional features'), dense: true),
+          PreferenceSwitch(
+            preference: _app.trackArtwork,
+            title: 'Show track artwork',
+            subtitle: 'Display a thumbnail next to each track in album lists',
+          ),
         ],
       ),
     );

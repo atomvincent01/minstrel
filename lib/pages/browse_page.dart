@@ -20,15 +20,13 @@ import 'search_page.dart';
 typedef BrowseCrumb = ({String id, String title});
 
 class BrowsePage extends StatefulWidget {
-  static const _musicAlbumClass = '${LibrarySearch.albumClass}.musicAlbum';
-
   final MediaServer server;
   final String containerId;
   final String title;
-  final bool isAlbum;
 
-  /// Artwork for the page header. Falls back to the first track's art when
-  /// the server provides no container image.
+  /// Artwork for this container, handed down by whoever pushed the page so the
+  /// album image can be shown before the tracks have loaded. Falls back to the
+  /// first track's art when the caller had none (search, car, a deep link).
   final Uri? albumArt;
 
   /// Ancestors, outermost first, excluding this page. Empty means there is
@@ -41,25 +39,7 @@ class BrowsePage extends StatefulWidget {
       required this.containerId,
       required this.title,
       this.albumArt,
-      this.isAlbum = false,
       this.path = const []});
-
-  BrowsePage.fromContainer({
-    Key? key,
-    required MediaServer server,
-    required DidlContainer container,
-    List<BrowseCrumb> path = const [],
-  }) : this(
-          key: key,
-          server: server,
-          containerId: container.id,
-          title: container.title,
-          albumArt: container.albumArt,
-          isAlbum: container.upnpClass == LibrarySearch.albumClass ||
-              container.upnpClass == _musicAlbumClass ||
-              container.upnpClass.startsWith('$_musicAlbumClass.'),
-          path: path,
-        );
 
   @override
   State<BrowsePage> createState() => _BrowsePageState();
@@ -165,12 +145,19 @@ class _BrowsePageState extends State<BrowsePage> {
   Future<void> _playFromHere(DidlItem item) async => _start(await _from(item));
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: AppServices.instance.trackArtwork,
+        builder: _buildPage,
+      );
+
+  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
     final items = _objects.whereType<DidlItem>().where((i) => i.isPlayable).toList();
     final hasItems = items.any((i) => i.isAudio);
     final shown = _shown;
     final filtering = _filter != null;
-    // Show the header only on a page of tracks with nothing to browse into.
+    // A page of tracks with no folders shows the album art once at the top.
+    // Listeners can opt in to thumbnails on these tracks as well. Using the
+    // page contents also covers servers that report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final headerArt = widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final showHeader = isLeaf && headerArt != null;
@@ -282,9 +269,11 @@ class _BrowsePageState extends State<BrowsePage> {
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute<void>(
-                            builder: (_) => BrowsePage.fromContainer(
+                            builder: (_) => BrowsePage(
                               server: widget.server,
-                              container: c,
+                              containerId: c.id,
+                              title: c.title,
+                              albumArt: c.albumArt,
                               path: [
                                 ...widget.path,
                                 (id: widget.containerId, title: widget.title)
@@ -299,7 +288,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
                         enabled: item.isAudio,
-                        showArtwork: widget.isAlbum,
+                        showArtwork: isLeaf && trackArtwork,
                         onTap: () => _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
