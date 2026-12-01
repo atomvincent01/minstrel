@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -24,24 +25,23 @@ void main() {
   final requests = <String>[];
   // A null response simulates a socket closing before the HTTP status arrives.
   final replies = <String, List<int?>>{};
-  late Duration hold;
-  late int active;
-  late int peak;
+  final active = <int, int>{};
+  final peak = <int, int>{};
+  Completer<void>? release;
   final decoded = find.byWidgetPredicate((w) => w is RawImage && w.image != null);
 
-  setUp(() async {
-    hold = Duration.zero;
-    active = 0;
-    peak = 0;
-    requests.clear();
-    replies.clear();
-    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.listen((request) async {
+  Future<HttpServer> startServer() async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final port = origin.port;
+    active[port] = 0;
+    peak[port] = 0;
+    origin.listen((request) async {
       final path = request.uri.path;
       requests.add(path);
-      peak = math.max(peak, ++active);
+      active[port] = active[port]! + 1;
+      peak[port] = math.max(peak[port]!, active[port]!);
       try {
-        if (hold != Duration.zero) await Future<void>.delayed(hold);
+        await release?.future;
         final statuses = replies[path] ?? const [200];
         final status = statuses.length > 1 ? statuses.removeAt(0) : statuses.single;
         final response = request.response;
@@ -57,13 +57,22 @@ void main() {
         }
         await response.close();
       } finally {
-        active--;
+        active[port] = active[port]! - 1;
       }
     });
-  });
-  tearDown(() => server.close(force: true));
+    addTearDown(() => origin.close(force: true));
+    return origin;
+  }
 
-  Uri url(String path) => Uri.http('127.0.0.1:${server.port}', path);
+  setUp(() async {
+    requests.clear();
+    replies.clear();
+    active.clear();
+    peak.clear();
+    server = await startServer();
+  });
+
+  Uri url(String path, [HttpServer? origin]) => Uri.http('127.0.0.1:${(origin ?? server).port}', path);
 
   Future<void> show(WidgetTester tester, Widget content) =>
       tester.pumpWidget(MaterialApp(home: Center(child: content)));
@@ -80,8 +89,23 @@ void main() {
   }
 
   Future<void> waitForResponse(WidgetTester tester, int count) async {
-    await until(tester, () => requests.length == count && active == 0 && tester.binding.imageCache.pendingImageCount == 0);
+    await until(tester, () => requests.length == count &&
+        active.values.every((n) => n == 0) && tester.binding.imageCache.pendingImageCount == 0);
     await tester.pump(); // Paint the error and arm any retry before advancing.
+  }
+
+  Widget covers(Iterable<Uri> urls) => Wrap(children: [for (final uri in urls) CoverArt(uri)]);
+
+  Future<void> displayBurst(WidgetTester tester, List<Uri> urls, bool Function() admitted) async {
+    release = Completer<void>();
+    try {
+      await show(tester, covers(urls));
+      await until(tester, admitted);
+    } finally {
+      release!.complete();
+      release = null;
+    }
+    await until(tester, () => decoded.evaluate().length == urls.length);
   }
 
   for (final status in <int?>[503, null]) {
@@ -97,20 +121,35 @@ void main() {
     });
   }
 
-  testWidgets('visible covers share a four-connection limit and all display on first opening', (tester) async {
-    hold = const Duration(milliseconds: 80);
+  testWidgets('a healthy origin loads all covers concurrently and reuses their decoded frames', (tester) async {
     final paths = List.generate(16, (i) => '/cover-$i');
-    final covers = Wrap(children: [for (final path in paths) CoverArt(url(path))]);
-    await show(tester, covers);
-    await until(tester, () => decoded.evaluate().length == paths.length);
-    expect(peak, inInclusiveRange(2, 4));
+    final urls = paths.map((path) => url(path)).toList();
+    await displayBurst(tester, urls, () => active[server.port] == urls.length);
     expect(requests, unorderedEquals(paths));
 
     await show(tester, const SizedBox.shrink());
-    await show(tester, covers);
+    await show(tester, covers(urls));
     await tester.pump();
     expect(decoded, findsNWidgets(paths.length));
     expect(requests, unorderedEquals(paths));
+  });
+
+  testWidgets('a dropped connection limits only its origin; 404 and 503 leave another port unrestricted', (tester) async {
+    final other = (await tester.runAsync(startServer))!;
+    replies['/drop'] = [null];
+    replies['/missing'] = [404];
+    replies['/busy'] = [503];
+    await show(tester, covers([url('/drop'), url('/missing', other), url('/busy', other)]));
+    await waitForResponse(tester, 3);
+
+    final limited = List.generate(12, (i) => url('/limited-$i'));
+    final normal = List.generate(12, (i) => url('/normal-$i', other));
+    await displayBurst(tester, [...limited, ...normal],
+        () => active[server.port]! >= 4 && active[other.port] == normal.length);
+    expect(peak[server.port], 4);
+    expect(requests, unorderedEquals([
+      '/drop', '/missing', '/busy', ...limited.map((u) => u.path), ...normal.map((u) => u.path),
+    ]));
   });
 
   testWidgets('404 stays a placeholder and a permanently busy server is retried only twice', (tester) async {
