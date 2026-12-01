@@ -5,16 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
-String container(String id, String title, {String cls = 'object.container.album.musicAlbum'}) =>
-    '<container id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class></container>';
-
-String track(String id, String title, {String cls = 'object.item.audioItem.musicTrack', String album = 'Album'}) =>
-    '<item id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class>'
-    '<upnp:album>$album</upnp:album><upnp:artist>Walter</upnp:artist>'
-    '<upnp:albumArtURI>http://192.168.1.9:9790/art/$id.jpg</upnp:albumArtURI>'
-    '<res protocolInfo="http-get:*:audio/flac:*">http://192.168.1.9:9790/$id.flac</res></item>';
-
-List<DidlObject> didl(List<String> parts) => parseDidlLite(wrapDidlLite(parts.join()));
+import 'library_fixtures.dart';
 
 class FakeSource implements CarSource {
   final Map<String, List<DidlObject>> tree;
@@ -40,9 +31,7 @@ class FakeSource implements CarSource {
   @override
   Future<BrowseResult> browse(String udn, String objectId, {int start = 0, int count = 200}) async {
     if (failWith != null) throw failWith!;
-    final all = tree[objectId] ?? const [];
-    final page = all.skip(start).take(count).toList();
-    return BrowseResult(page, all.length, 1);
+    return browsePage(tree[objectId] ?? const [], start, count);
   }
 
   @override

@@ -29,7 +29,7 @@ class _OfflinePageState extends State<OfflinePage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([_app.cache, _app.cacheFetcher]),
+        listenable: Listenable.merge([_app.cache, _app.cacheFetcher, _app.trackArtwork]),
         builder: (context, _) {
           final albums = _albums(_app.cache.entries);
           final tracks = [
@@ -103,7 +103,7 @@ class _OfflinePageState extends State<OfflinePage> {
             subtitle: const Text('Keeps going while Minstrel is open'),
           ),
         const Divider(height: 1),
-        for (final album in albums) _AlbumTile(album: album),
+        for (final album in albums) _AlbumTile(album: album, showArtwork: _app.trackArtwork.value),
       ],
     );
   }
@@ -146,8 +146,9 @@ class _Album {
 
 class _AlbumTile extends StatelessWidget {
   final _Album album;
+  final bool showArtwork;
 
-  const _AlbumTile({required this.album});
+  const _AlbumTile({required this.album, required this.showArtwork});
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
@@ -182,7 +183,9 @@ class _AlbumTile extends StatelessWidget {
         children: [
           for (final (index, (entry, item)) in album.tracks.indexed)
             ItemTile(
+              showArtwork: showArtwork,
               item: item,
+              trackDetails: AppServices.instance.trackDetails,
               onTap: () => playTracks(context, [item], 0),
               onMore: () => showQueueActions(
                 context,

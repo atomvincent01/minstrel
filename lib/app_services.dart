@@ -29,6 +29,8 @@ mixin AppPreferences {
   SharedPreferences get prefs;
 
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
+  late final trackDetails = TrackDetailsPreference(prefs);
+  late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
 }
 
 /// App-wide singletons, created once in main().

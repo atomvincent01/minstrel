@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../playback/audio_handler.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
@@ -145,15 +146,19 @@ class _BrowsePageState extends State<BrowsePage> {
   Future<void> _playFromHere(DidlItem item) async => _start(await _from(item));
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: AppServices.instance.trackArtwork,
+        builder: _buildPage,
+      );
+
+  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
     final items = _objects.whereType<DidlItem>().where((i) => i.isPlayable).toList();
     final hasItems = items.any((i) => i.isAudio);
     final shown = _shown;
     final filtering = _filter != null;
-    // A leaf - an album's tracks, with nothing to browse into - gets one image
-    // at the top, the way BubbleUPnP does it. Listings that contain containers
-    // (performers, composers) keep their per-row thumbnails and get no header,
-    // which is the same rule seen from the other side.
+    // A page of tracks with no folders shows the album art once at the top.
+    // Listeners can opt in to thumbnails on these tracks as well. Using the
+    // page contents also covers servers that report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final headerArt = widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final showHeader = isLeaf && headerArt != null;
@@ -282,10 +287,12 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     DidlItem item => ItemTile(
                         item: item,
+                        trackDetails: AppServices.instance.trackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
                         enabled: item.isAudio,
+                        showArtwork: isLeaf && trackArtwork,
                         onTap: () => _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
@@ -466,39 +473,52 @@ class ContainerTile extends StatelessWidget {
 class ItemTile extends StatelessWidget {
   /// Whether the row can be played. Video is shown but not offered.
   final bool enabled;
+  final bool showArtwork;
 
   final DidlItem item;
+  final TrackDetailsPreference trackDetails;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
   const ItemTile(
       {super.key,
       required this.item,
+      required this.trackDetails,
       required this.onTap,
       required this.onMore,
+      this.showArtwork = false,
       this.enabled = true});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: trackDetails.changes,
+        builder: _buildRow,
+      );
+
+  Widget _buildRow(BuildContext context, Widget? _) {
     final theme = Theme.of(context);
-    // Title only. Composer, performer and format used to sit under every row,
-    // which pushed each track to three lines and fitted three tracks on a
-    // phone screen; the same information is one tap away under Info. Testers
-    // asked for denser listings and this is most of the space back.
+    // Title only by default: listeners asked to fit more tracks on a phone screen.
+    final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
-      leading: SizedBox(
-        width: 24,
-        child: Text(
-          item.trackNumber?.toString() ?? '',
-          textAlign: TextAlign.right,
-          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (showArtwork && item.isAudio) CoverArt(item.albumArt, size: 32),
+        SizedBox(
+          width: 24,
+          child: Text(
+            item.trackNumber?.toString() ?? '',
+            textAlign: TextAlign.right,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
         ),
-      ),
+      ]),
       title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      subtitle: details.isEmpty
+          ? null
+          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
         IconButton(

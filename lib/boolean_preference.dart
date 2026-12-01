@@ -1,18 +1,55 @@
 import 'package:flutter/material.dart';
+import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// A device preference that stays off until the listener enables it.
+/// A device preference that notifies open pages after a change is saved.
 class BoolPreference extends ValueNotifier<bool> {
   final SharedPreferences _prefs;
   final String _key;
 
-  BoolPreference(this._prefs, this._key) : super(_prefs.getBool(_key) ?? false);
+  BoolPreference(this._prefs, this._key, {bool defaultValue = false}) : super(_prefs.getBool(_key) ?? defaultValue);
 
   Future<void> setEnabled(bool enabled) async {
     if (!await _prefs.setBool(_key, enabled)) {
       throw Exception('Could not save $_key');
     }
     if (_prefs.getBool(_key) == enabled) value = enabled;
+  }
+
+  Future<void> saveFrom(BuildContext context, bool enabled) async {
+    try {
+      await setEnabled(enabled);
+    } on Exception {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
+      }
+    }
+  }
+}
+
+class TrackDetailsPreference {
+  final BoolPreference enabled;
+  final Map<TrackDetailField, BoolPreference> fields;
+  late final changes = Listenable.merge([enabled, ...fields.values]);
+
+  TrackDetailsPreference(SharedPreferences prefs)
+      : enabled = BoolPreference(prefs, 'showTrackDetails'),
+        fields = {
+          for (final field in TrackDetailField.values)
+            field: BoolPreference(prefs, 'trackDetail.${field.name}',
+                defaultValue: TrackDetailField.defaults.contains(field)),
+        };
+
+  Iterable<TrackDetailField> get selected => [
+        for (final entry in fields.entries)
+          if (entry.value.value) entry.key,
+      ];
+
+  void dispose() {
+    enabled.dispose();
+    for (final preference in fields.values) {
+      preference.dispose();
+    }
   }
 }
 
@@ -35,15 +72,7 @@ class PreferenceSwitch extends StatelessWidget {
           title: Text(title),
           subtitle: Text(subtitle),
           value: enabled,
-          onChanged: (value) async {
-            try {
-              await preference.setEnabled(value);
-            } on Exception {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Couldn\'t save this setting.')));
-              }
-            }
-          },
+          onChanged: (value) => preference.saveFrom(context, value),
         ),
       );
 }

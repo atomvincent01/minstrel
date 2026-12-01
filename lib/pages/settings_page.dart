@@ -105,6 +105,19 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(),
           const _OfflineCache(),
           const Divider(),
+          const ListTile(title: Text('Optional features'), dense: true),
+          TrackDetailsSettings(preference: _app.trackDetails),
+          PreferenceSwitch(
+            preference: _app.trackArtwork,
+            title: 'Show track artwork',
+            subtitle: 'Display a thumbnail next to each track in album lists',
+          ),
+          PreferenceSwitch(
+            preference: _app.serverPlaylists,
+            title: 'Edit server playlists',
+            subtitle: 'Create playlists and add tracks on compatible servers. Edit or delete playlists on your local network.',
+          ),
+          const Divider(),
           ListTile(
             leading: const Icon(Icons.network_check),
             title: const Text('Network diagnostics'),
@@ -112,18 +125,38 @@ class _SettingsPageState extends State<SettingsPage> {
             onTap: () => Navigator.push(
                 context, MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage())),
           ),
+          // The version stays last, below every setting.
           const AppVersion(),
-          const Divider(),
-          const ListTile(title: Text('Optional features'), dense: true),
-          PreferenceSwitch(
-            preference: _app.serverPlaylists,
-            title: 'Edit server playlists',
-            subtitle: 'Create playlists and add tracks on compatible servers. Edit or delete playlists on your local network.',
-          ),
         ],
       ),
     );
   }
+}
+
+class TrackDetailsSettings extends StatelessWidget {
+  final TrackDetailsPreference preference;
+
+  const TrackDetailsSettings({super.key, required this.preference});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: preference.changes,
+        builder: (context, _) => Column(children: [
+          PreferenceSwitch(
+            preference: preference.enabled,
+            title: 'Show track details',
+            subtitle: 'Add a second line to tracks in lists',
+          ),
+          if (preference.enabled.value)
+            for (final entry in preference.fields.entries)
+              CheckboxListTile(
+                title: Text(entry.key.label),
+                dense: true,
+                value: entry.value.value,
+                onChanged: (value) => entry.value.saveFrom(context, value == true),
+              ),
+        ]),
+      );
 }
 
 /// Music kept on this phone, so it plays away from home and when home
