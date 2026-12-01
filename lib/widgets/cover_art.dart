@@ -5,21 +5,33 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show consolidateHttpClientResponseBytes;
 import 'package:flutter/material.dart';
 
-/// Keep artwork transfers within the connection budget of a media server.
-/// ExactAssetImage shares decoded frames through Flutter's normal image cache.
+bool _isConnectionError(Object error) =>
+    error is SocketException || (error is HttpException && error is! RedirectException);
+
+/// Use normal parallelism until an artwork server drops a connection.
 class _ArtworkBundle extends AssetBundle {
-  final _client = HttpClient()..maxConnectionsPerHost = 4;
+  final _client = HttpClient();
+  late final _limitedClient = HttpClient()..maxConnectionsPerHost = 4;
+  final _limitedOrigins = <String>{};
 
   @override
   Future<ByteData> load(String key) async {
     final uri = Uri.parse(key);
-    final request = await _client.getUrl(uri);
-    final response = await request.close();
-    if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>();
-      throw NetworkImageLoadException(statusCode: response.statusCode, uri: uri);
+    final origin = uri.origin;
+    final client = _limitedOrigins.contains(origin) ? _limitedClient : _client;
+    // A failure to connect (e.g. DNS) tells us nothing about the server's capacity.
+    final request = await client.getUrl(uri);
+    try {
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>();
+        throw NetworkImageLoadException(statusCode: response.statusCode, uri: uri);
+      }
+      return ByteData.sublistView(await consolidateHttpClientResponseBytes(response));
+    } on IOException catch (error) {
+      if (_isConnectionError(error)) _limitedOrigins.add(origin);
+      rethrow;
     }
-    return ByteData.sublistView(await consolidateHttpClientResponseBytes(response));
   }
 }
 
@@ -64,8 +76,7 @@ class _CoverArtState extends State<CoverArt> {
     final temporary = switch (error) {
       NetworkImageLoadException(:final statusCode) =>
         statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode < 600),
-      SocketException() || HttpException() || TimeoutException() => true,
-      _ => false,
+      _ => _isConnectionError(error) || error is TimeoutException,
     };
     if (temporary) {
       _timer = Timer(_delays[_retries], () {
