@@ -41,6 +41,15 @@ abstract interface class PlaylistBackend {
   /// reloaded from [to].
   Future<bool> jump(int from, int to, int toId);
 
+  /// Starts playing list position [position] (track id [id]) from a
+  /// stop. Returns false if the backend can't, and the queue is reloaded
+  /// from there instead.
+  Future<bool> startAt(int position, int id);
+
+  /// Asks the renderer to go round its list by itself. Returns false if it
+  /// can't, and the queue then starts it again when it stops at the end.
+  Future<bool> setRepeat(bool on);
+
   Future<void> play();
   Future<void> pause();
   Future<void> stop();
@@ -75,6 +84,11 @@ class RendererHeldQueue implements RendererQueue {
   int _unknownPolls = 0;
   bool _polling = false;
   Timer? _timer;
+  QueueRepeat _repeat = QueueRepeat.off;
+  bool _renderRepeats = false; // the renderer goes round the list itself
+  bool _stopped = true; // stopped by us, not by reaching the end
+  TransportState _lastState = TransportState.noMediaPresent;
+  int _moves = 0; // bumped whenever we move playback; see [_poll]
 
   /// Playlist edits run one at a time, in order: each depends on the ids
   /// the previous one produced.
@@ -158,6 +172,8 @@ class RendererHeldQueue implements RendererQueue {
 
   Future<void> _load(int start) async {
     final generation = ++_generation;
+    _stopped = false;
+    _moves++;
     _base = start;
     _ids.clear();
     await backend.prepare();
@@ -182,9 +198,18 @@ class RendererHeldQueue implements RendererQueue {
       while (await _serial(() async {
         if (generation != _generation) return false;
         final end = (_base + maxLoaded).clamp(0, _queue.length);
-        if (_loadedEnd >= end) return false;
-        _ids.add(await backend.insert(_ids.isEmpty ? 0 : _ids.last, _queue[_loadedEnd]));
-        return true;
+        if (_loadedEnd < end) {
+          _ids.add(await backend.insert(_ids.isEmpty ? 0 : _ids.last, _queue[_loadedEnd]));
+          return true;
+        }
+        // Going round the queue needs the tracks before the one it was
+        // loaded from, too: put them in front.
+        if (_repeat == QueueRepeat.all && _base > 0 && _ids.isNotEmpty && _ids.length < maxLoaded) {
+          _ids.insert(0, await backend.insert(0, _queue[_base - 1]));
+          _base--;
+          return true;
+        }
+        return false;
       })) {}
     } on Object {
       // The renderer refused a track or went away; it keeps what it has,
@@ -254,11 +279,56 @@ class RendererHeldQueue implements RendererQueue {
       });
 
   @override
+  Future<void> reorder(List<QueueEntry> entries, int index) {
+    final generation = ++_generation; // stop a fill in the old order
+    return _serial(() async {
+      final at = _index - _base;
+      if (at < 0 || at >= _ids.length || index < 0 || index >= entries.length) {
+        // Nothing loaded to keep playing; the next load uses the new order.
+        _queue = List.of(entries);
+        _index = index;
+        return;
+      }
+      _moves++;
+      final current = _ids[at];
+      final old = [..._ids]..removeAt(at);
+      _queue = List.of(entries);
+      _index = index;
+      _base = index;
+      _ids
+        ..clear()
+        ..add(current);
+      _emit(_last.copyWith(index: index));
+      // The new next track first, so that the renderer never moves on to
+      // one from the old order; then out with the old, in with the rest.
+      if (index + 1 < _queue.length) _ids.add(await backend.insert(current, _queue[index + 1]));
+      for (final id in old) {
+        await backend.remove(id);
+      }
+      unawaited(_fill(generation));
+    });
+  }
+
+  @override
+  Future<void> setRepeat(QueueRepeat mode) => _serial(() async {
+        _repeat = mode;
+        try {
+          _renderRepeats = await backend.setRepeat(mode == QueueRepeat.all);
+        } on Object {
+          _renderRepeats = false;
+        }
+        if (mode == QueueRepeat.all && _ids.isNotEmpty) unawaited(_fill(_generation));
+      });
+
+  @override
   Future<void> skipTo(int i) => _serial(() async {
+        _stopped = false;
         if (i < 0 || i >= _queue.length) return;
+        _moves++;
         final from = _index - _base;
         final to = i - _base;
         if (to >= 0 && to < _ids.length && from >= 0 && await backend.jump(from, to, _ids[to])) {
+          _moves++; // and again: a poll may have started during the jump
           _index = i;
           _emit(_last.copyWith(index: i, position: Duration.zero));
         } else {
@@ -281,6 +351,7 @@ class RendererHeldQueue implements RendererQueue {
   @override
   Future<void> play() async {
     if (_index < 0) return;
+    _stopped = false;
     await backend.play();
     _timer ??= Timer.periodic(pollInterval, (_) => _poll());
   }
@@ -288,7 +359,11 @@ class RendererHeldQueue implements RendererQueue {
   @override
   Future<void> pause() => backend.pause();
   @override
-  Future<void> stop() => backend.stop();
+  Future<void> stop() {
+    _stopped = true;
+    return backend.stop();
+  }
+
   @override
   Future<void> seek(Duration position) => backend.seek(position);
 
@@ -296,11 +371,22 @@ class RendererHeldQueue implements RendererQueue {
     if (_polling) return;
     _polling = true;
     try {
+      final moves = _moves;
       final p = await backend.poll();
+      // We moved playback while asking: what came back may be from before.
+      if (moves != _moves) return;
       final at = p.currentId != null ? _ids.indexOf(p.currentId!) : _positionOfUri(p.currentUri);
+      final before = _index;
+      final wasPlaying = _lastState == TransportState.playing;
+      _lastState = p.state;
       if (at >= 0) {
         _index = _base + at;
         _unknownPolls = 0;
+        if (_repeat == QueueRepeat.one && before >= 0 && _index != before && wasPlaying && !_stopped) {
+          // Moved on by itself: the renderer has no repeat for one track.
+          unawaited(skipTo(before));
+          return;
+        }
       } else if ((p.currentId ?? 0) != 0 || (p.currentUri ?? '').isNotEmpty) {
         _unknownPolls++;
       }
@@ -312,12 +398,38 @@ class RendererHeldQueue implements RendererQueue {
         duration: p.duration ?? (_index >= 0 ? _queue[_index].item.duration : null),
         detached: detached,
       ));
+      if (!detached && p.state == TransportState.stopped && wasPlaying && !_stopped) {
+        unawaited(_ended());
+      }
     } on Object {
       // Transient; try again next poll.
     } finally {
       _polling = false;
     }
   }
+
+  /// The renderer stopped by itself at the end of its list: start again
+  /// if repeating and it didn't do so by itself.
+  Future<void> _ended() => _serial(() async {
+        if (_stopped || _ids.isEmpty) return;
+        final int target;
+        if (_repeat == QueueRepeat.one) {
+          target = _index;
+        } else if (_repeat == QueueRepeat.all && !_renderRepeats && _index == _queue.length - 1) {
+          target = 0;
+        } else {
+          return;
+        }
+        final at = target - _base;
+        _moves++;
+        if (at >= 0 && at < _ids.length && await backend.startAt(at, _ids[at])) {
+          _moves++;
+          _index = target;
+          _emit(_last.copyWith(index: target, position: Duration.zero));
+        } else {
+          await _load(target);
+        }
+      });
 
   int _positionOfUri(String? uri) {
     if (uri == null || uri.isEmpty) return -1;
@@ -361,7 +473,29 @@ class OpenHomeBackend implements PlaylistBackend {
   }
 
   @override
-  Future<void> clear() => playlist.deleteAll();
+  Future<void> clear() async {
+    // The app shuffles by itself; the renderer's own would put it out of
+    // step with what the app shows.
+    try {
+      await playlist.setShuffle(false);
+    } on Object {
+      // Optional.
+    }
+    await playlist.deleteAll();
+  }
+
+  @override
+  Future<bool> startAt(int position, int id) async {
+    await playlist.seekId(id);
+    return true;
+  }
+
+  @override
+  Future<bool> setRepeat(bool on) async {
+    await playlist.setRepeat(on);
+    return on;
+  }
+
   @override
   Future<int> insert(int afterId, QueueEntry e) =>
       playlist.insert(afterId, e.resource.uri, e.didl);
@@ -439,6 +573,18 @@ class PlaylistExtensionBackend implements PlaylistBackend {
 
   @override
   Future<void> clear() => list.deleteAll();
+
+  /// Play from a stop starts at the top of the list; nowhere else.
+  @override
+  Future<bool> startAt(int position, int id) async {
+    if (position != 0) return false;
+    await play();
+    return true;
+  }
+
+  @override
+  Future<bool> setRepeat(bool on) async => false;
+
   @override
   Future<int> insert(int afterId, QueueEntry e) =>
       list.insert(afterId, e.resource.uri, e.didl);

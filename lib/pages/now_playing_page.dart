@@ -38,8 +38,7 @@ class NowPlayingPage extends StatelessWidget {
           IconButton(
             tooltip: 'Queue',
             icon: const Icon(Icons.queue_music),
-            onPressed: () => Navigator.push(
-                context, MaterialPageRoute<void>(builder: (_) => const _QueuePage())),
+            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _QueuePage())),
           ),
         ],
       ),
@@ -57,53 +56,58 @@ class NowPlayingPage extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
-                  child: LayoutBuilder(builder: (context, box) {
-                    final size = math.min(box.maxWidth, box.maxHeight - 16).clamp(0.0, 420.0);
-                    return size < 80
-                        ? const SizedBox.shrink()
-                        : Center(child: CoverArt(item.artUri, size: size));
-                  }),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final size = math.min(box.maxWidth, box.maxHeight - 16).clamp(0.0, 420.0);
+                      return size < 80 ? const SizedBox.shrink() : Center(child: CoverArt(item.artUri, size: size));
+                    },
+                  ),
                 ),
                 if (composer != null)
-                  Text(composer,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary)),
-                Text(item.title,
-                    maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
+                  Text(
+                    composer,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary),
+                  ),
+                Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
                 if (item.artist != null)
-                  Text(item.artist!,
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+                  Text(item.artist!, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
                 if (item.album != null)
-                  Text(item.album!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium
-                          ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                  Text(
+                    item.album!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
                 const SizedBox(height: 8),
                 _Progress(duration: item.duration),
                 const _Controls(),
                 ListenableBuilder(
                   listenable: player.outputListenable,
-                  builder: (context, _) => Column(children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (item.extras?['format'] case final String format)
-                          Flexible(child: FormatChip(format: format, others: item.extras?['otherFormats'] as String?)),
-                        const SizedBox(width: 8),
-                        ActionChip(
-                          avatar: Icon(player.output.isLocal ? Icons.smartphone : Icons.speaker, size: 18),
-                          label: Text(player.output.name),
-                          onPressed: () => showOutputPicker(context),
-                        ),
-                      ],
-                    ),
-                    if (player.output is RendererOutput)
-                      _Volume(key: ValueKey(player.output.id), output: player.output as RendererOutput)
-                    else if (player.output.isLocal)
-                      const _PhoneVolume(),
-                  ]),
+                  builder: (context, _) => Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (item.extras?['format'] case final String format)
+                            Flexible(
+                              child: FormatChip(format: format, others: item.extras?['otherFormats'] as String?),
+                            ),
+                          const SizedBox(width: 8),
+                          ActionChip(
+                            avatar: Icon(player.output.isLocal ? Icons.smartphone : Icons.speaker, size: 18),
+                            label: Text(player.output.name),
+                            onPressed: () => showOutputPicker(context),
+                          ),
+                        ],
+                      ),
+                      if (player.output is RendererOutput)
+                        _Volume(key: ValueKey(player.output.id), output: player.output as RendererOutput)
+                      else if (player.output.isLocal)
+                        const _PhoneVolume(),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -136,27 +140,29 @@ class _ProgressState extends State<_Progress> {
         final dur = widget.duration ?? Duration.zero;
         final max = dur.inMilliseconds.toDouble();
         final value = _dragging ?? pos.inMilliseconds.toDouble().clamp(0.0, max);
-        return Column(children: [
-          Slider(
-            value: max == 0 ? 0 : value,
-            max: max == 0 ? 1 : max,
-            onChanged: max == 0 ? null : (v) => setState(() => _dragging = v),
-            onChangeEnd: (v) {
-              player.seek(Duration(milliseconds: v.round()));
-              setState(() => _dragging = null);
-            },
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(formatDuration(Duration(milliseconds: value.round()))),
-                Text(formatDuration(widget.duration)),
-              ],
+        return Column(
+          children: [
+            Slider(
+              value: max == 0 ? 0 : value,
+              max: max == 0 ? 1 : max,
+              onChanged: max == 0 ? null : (v) => setState(() => _dragging = v),
+              onChangeEnd: (v) {
+                player.seek(Duration(milliseconds: v.round()));
+                setState(() => _dragging = null);
+              },
             ),
-          ),
-        ]);
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(formatDuration(Duration(milliseconds: value.round()))),
+                  Text(formatDuration(widget.duration)),
+                ],
+              ),
+            ),
+          ],
+        );
       },
     );
   }
@@ -174,24 +180,71 @@ class _Controls extends StatelessWidget {
         final s = snap.data;
         final playing = s?.playing ?? false;
         final buffering = s?.processingState == AudioProcessingState.buffering;
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            IconButton(
-                iconSize: 40, icon: const Icon(Icons.skip_previous), onPressed: player.skipToPrevious),
-            const SizedBox(width: 16),
-            buffering
-                ? const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
-                : IconButton.filled(
-                    iconSize: 56,
-                    icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                    onPressed: playing ? player.pause : player.play,
-                  ),
-            const SizedBox(width: 16),
-            IconButton(iconSize: 40, icon: const Icon(Icons.skip_next), onPressed: player.skipToNext),
-          ],
+        return ValueListenableBuilder<bool>(
+          valueListenable: AppServices.instance.shuffleAndRepeat,
+          builder: (context, offered, _) => Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (offered) ...[
+                _ModeButton(
+                  icon: Icons.shuffle,
+                  on: s?.shuffleMode == AudioServiceShuffleMode.all,
+                  tooltip: s?.shuffleMode == AudioServiceShuffleMode.all ? 'Shuffle off' : 'Shuffle',
+                  onPressed: player.toggleShuffle,
+                ),
+                const SizedBox(width: 4),
+              ],
+              IconButton(iconSize: 40, icon: const Icon(Icons.skip_previous), onPressed: player.skipToPrevious),
+              const SizedBox(width: 16),
+              buffering
+                  ? const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
+                  : IconButton.filled(
+                      iconSize: 56,
+                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                      onPressed: playing ? player.pause : player.play,
+                    ),
+              const SizedBox(width: 16),
+              IconButton(iconSize: 40, icon: const Icon(Icons.skip_next), onPressed: player.skipToNext),
+              if (offered) ...[
+                const SizedBox(width: 4),
+                _ModeButton(
+                  icon: s?.repeatMode == AudioServiceRepeatMode.one ? Icons.repeat_one : Icons.repeat,
+                  on: (s?.repeatMode ?? AudioServiceRepeatMode.none) != AudioServiceRepeatMode.none,
+                  tooltip: switch (s?.repeatMode) {
+                    AudioServiceRepeatMode.all => 'Repeat all; tap for repeat one',
+                    AudioServiceRepeatMode.one => 'Repeat one; tap for off',
+                    _ => 'Repeat',
+                  },
+                  onPressed: player.cycleRepeat,
+                ),
+              ],
+            ],
+          ),
         );
       },
+    );
+  }
+}
+
+/// Shuffle or repeat: in the accent colour while on, faded while off.
+class _ModeButton extends StatelessWidget {
+  final IconData icon;
+  final bool on;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  const _ModeButton({required this.icon, required this.on, required this.tooltip, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      iconSize: 26,
+      tooltip: tooltip,
+      isSelected: on,
+      color: on ? scheme.primary : scheme.onSurfaceVariant.withValues(alpha: 0.6),
+      icon: Icon(icon),
+      onPressed: onPressed,
     );
   }
 }
@@ -216,22 +269,24 @@ class _VolumeState extends State<_Volume> {
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-        valueListenable: widget.output.volume,
-        builder: (context, volume, _) {
-          if (volume == null) return const SizedBox.shrink();
-          return Row(children: [
-            const Icon(Icons.volume_down),
-            Expanded(
-              child: Slider(
-                value: RendererOutput.volumeToSlider(volume),
-                onChanged: (v) => widget.output.setVolume(RendererOutput.sliderToVolume(v)),
-              ),
+    valueListenable: widget.output.volume,
+    builder: (context, volume, _) {
+      if (volume == null) return const SizedBox.shrink();
+      return Row(
+        children: [
+          const Icon(Icons.volume_down),
+          Expanded(
+            child: Slider(
+              value: RendererOutput.volumeToSlider(volume),
+              onChanged: (v) => widget.output.setVolume(RendererOutput.sliderToVolume(v)),
             ),
-            const Icon(Icons.volume_up),
-            SizedBox(width: 32, child: Text('$volume', textAlign: TextAlign.end)),
-          ]);
-        },
+          ),
+          const Icon(Icons.volume_up),
+          SizedBox(width: 32, child: Text('$volume', textAlign: TextAlign.end)),
+        ],
       );
+    },
+  );
 }
 
 /// The phone's media volume, kept in step with the side buttons.
@@ -267,24 +322,26 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
   @override
   Widget build(BuildContext context) {
     if (_volume == null) return const SizedBox.shrink();
-    return Row(children: [
-      const Icon(Icons.volume_down),
-      Expanded(
-        child: Slider(
-          value: _volume!.clamp(0, 1),
-          onChangeStart: (_) => _dragging = true,
-          onChanged: (v) {
-            setState(() => _volume = v);
-            SystemVolume.set(v);
-          },
-          onChangeEnd: (v) {
-            _dragging = false;
-            SystemVolume.set(v);
-          },
+    return Row(
+      children: [
+        const Icon(Icons.volume_down),
+        Expanded(
+          child: Slider(
+            value: _volume!.clamp(0, 1),
+            onChangeStart: (_) => _dragging = true,
+            onChanged: (v) {
+              setState(() => _volume = v);
+              SystemVolume.set(v);
+            },
+            onChangeEnd: (v) {
+              _dragging = false;
+              SystemVolume.set(v);
+            },
+          ),
         ),
-      ),
-      const Icon(Icons.volume_up),
-    ]);
+        const Icon(Icons.volume_up),
+      ],
+    );
   }
 }
 
@@ -340,21 +397,24 @@ class _QueuePage extends StatelessWidget {
                         child: Center(child: playing ? const Icon(Icons.graphic_eq) : Text('${i + 1}')),
                       ),
                       title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(item.displaySubtitle ?? item.artist ?? '',
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Text(formatDuration(item.duration)),
-                        // The playing track stays where it is.
-                        playing
-                            ? const SizedBox(width: 48)
-                            : ReorderableDragStartListener(
-                                index: i,
-                                child: const Padding(
-                                  padding: EdgeInsets.all(12),
-                                  child: Icon(Icons.drag_handle),
+                      subtitle: Text(
+                        item.displaySubtitle ?? item.artist ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(formatDuration(item.duration)),
+                          // The playing track stays where it is.
+                          playing
+                              ? const SizedBox(width: 48)
+                              : ReorderableDragStartListener(
+                                  index: i,
+                                  child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
                                 ),
-                              ),
-                      ]),
+                        ],
+                      ),
                       onTap: () => player.skipToQueueItem(i),
                       onLongPress: () {
                         final entries = player.entries;

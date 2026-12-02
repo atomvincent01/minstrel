@@ -165,6 +165,68 @@ void main() {
     await s.dispose();
   });
 
+  test('repeat all queues the first track after the last', () async {
+    final s = session(setNext: true);
+    await s.playQueue([entry(1), entry(2)], startIndex: 1);
+    expect(r.next, isNull);
+    await s.setRepeat(QueueRepeat.all);
+    expect(r.next, 'http://server/track1.flac');
+    r.finishTrack();
+    await settle();
+    expect(s.index, 0);
+    expect(r.next, 'http://server/track2.flac');
+    await s.setRepeat(QueueRepeat.off);
+    await s.dispose();
+  });
+
+  test('repeat all without SetNext starts again from the top', () async {
+    final s = session(setNext: false);
+    await s.playQueue([entry(1), entry(2)], startIndex: 1);
+    await s.setRepeat(QueueRepeat.all);
+    await settle();
+    r.finishTrack();
+    await settle();
+    expect(s.index, 0);
+    expect(r.current, 'http://server/track1.flac');
+    expect(r.state, 'PLAYING');
+    await s.dispose();
+  });
+
+  test('repeat one plays the track again and takes back the next', () async {
+    final s = session(setNext: true);
+    await s.playQueue([entry(1), entry(2)]);
+    expect(r.next, 'http://server/track2.flac');
+    await s.setRepeat(QueueRepeat.one);
+    expect(r.next, isNull);
+    await settle();
+    r.finishTrack();
+    await settle();
+    expect(s.index, 0);
+    expect(r.current, 'http://server/track1.flac');
+    expect(r.state, 'PLAYING');
+    await s.skipTo(1);
+    expect(s.index, 1, reason: 'skipping still moves on');
+    await s.dispose();
+  });
+
+  test('removing the last track after the current one takes it back from the renderer', () async {
+    final s = session(setNext: true);
+    await s.playQueue([entry(1), entry(2)]);
+    await s.removeAt(1);
+    expect(r.next, isNull);
+    await s.dispose();
+  });
+
+  test('reorder sends the new next track', () async {
+    final s = session(setNext: true);
+    final e = [entry(1), entry(2), entry(3)];
+    await s.playQueue(e);
+    await s.reorder([e[0], e[2], e[1]], 0);
+    expect(r.next, 'http://server/track3.flac');
+    expect(r.calls.where((c) => c == 'SetAVTransportURI'), hasLength(1));
+    await s.dispose();
+  });
+
   test('removing the playing track starts the next one', () async {
     final s = session(setNext: true);
     await s.playQueue([entry(1), entry(2), entry(3)]);
