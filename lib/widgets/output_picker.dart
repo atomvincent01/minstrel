@@ -2,12 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../pages/browse_page.dart';
 import 'menu_sheet.dart';
 
 /// Bottom sheet for choosing where audio plays. Switching carries the queue
 /// and position over to the new output.
 Future<void> showOutputPicker(BuildContext context) async {
   final app = AppServices.instance;
+  // The sheet's own context is gone once it closes; questions after the
+  // switch are asked from the page that opened it.
+  final outer = context;
   await app.registry.refresh();
   if (!context.mounted) return;
   await showMenuSheet<void>(
@@ -57,7 +61,7 @@ Future<void> showOutputPicker(BuildContext context) async {
                   onTap: () async {
                     Navigator.pop(context);
                     final out = app.outputFor(id);
-                    if (out != null) await app.player.switchOutput(out);
+                    if (out != null && outer.mounted) await switchOutputAsking(outer, out);
                   },
                 ),
             ],

@@ -101,6 +101,21 @@ void main() {
       expect(sent.trackNumber, 6);
     });
 
+    test('metadata for a home track sent by its server address names that address', () {
+      const xml = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+          'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+          '<item id="track/1" parentID="album/2"><dc:title>T</dc:title>'
+          '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+          '<res protocolInfo="http-get:*:audio/flac:*" size="1000" duration="0:02:05.000">'
+          'http://127.0.0.1:47380/h/abc/u/192.168.1.126:7445/m/tok.sig/s/1</res></item></DIDL-Lite>';
+      final item = parseDidlLite(xml).single as DidlItem;
+      final lan = HomeProxy.lanParts(item.resources.single.uri)!.url;
+      final sent = parseDidlLite(QueueEntry(item, item.resources.single.withUri(lan)).didl).single as DidlItem;
+      expect(sent.resources.single.uri, Uri.parse('http://192.168.1.126:7445/m/tok.sig/s/1'),
+          reason: 'the loopback URL means nothing to the player');
+      expect(sent.resources.single.size, 1000);
+    });
+
     test('metadata for a track the player fetches itself is passed through', () {
       final item = parseDidlLite(didlFromEnvelope(fixture('minimserver-browse-items.xml')))
           .whereType<DidlItem>()

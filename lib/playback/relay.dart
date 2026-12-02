@@ -100,6 +100,11 @@ class Relay extends ChangeNotifier {
     });
   }
 
+  /// The home network URL to give a renderer for a home track, when this
+  /// phone is at that home: the renderer fetches it itself and nothing
+  /// passes through here. Null otherwise.
+  Uri? directUrlFor(Uri homeUrl) => proxy.lanUrlFor(homeUrl);
+
   /// The URL to give a renderer for a home track, or null when relaying
   /// isn't allowed here.
   Uri? urlFor(Uri homeUrl) => _base == null ? null : proxy.relayFor(homeUrl);

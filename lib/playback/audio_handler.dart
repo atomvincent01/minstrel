@@ -382,9 +382,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         chosen = copy;
       } else if (!local && HomeProxy.isHomeUrl(res.uri)) {
         // A home URL is loopback: it means this phone, so to a renderer it
-        // would mean the renderer itself. It needs one this phone serves on
-        // the local network, which takes the user's permission.
-        final via = relay?.urlFor(res.uri);
+        // would mean the renderer itself. At that home, the renderer can
+        // fetch the server's own address. Elsewhere it needs one this phone
+        // serves on the local network, which takes the user's permission.
+        final direct = relay?.directUrlFor(res.uri);
+        final via = direct ?? relay?.urlFor(res.uri);
         if (via == null) {
           needRelay.add(items[i]);
           continue;
@@ -449,16 +451,44 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final r = _resolve(items, index, await next.sinks(), local: next.isLocal);
     skipped = r.unplayable;
     needRelay = r.needRelay;
+    // Kept so that agreeing to the relay afterwards can bring back what was
+    // left out (see [carryOverLeftOut]).
+    _leftOutSwitch =
+        r.needRelay.isEmpty ? null : (items: items, index: index, position: position, playing: wasPlaying);
+    // The track that was playing is among them: start nothing yet, rather
+    // than the next track at this one's position, until the question about
+    // the relay is answered.
+    final currentLeftOut = index >= 0 && index < items.length && r.needRelay.contains(items[index]);
+    await _carryOver(r, position, wasPlaying && !currentLeftOut);
+  }
+
+  /// What the last output switch carried over, while part of it was left
+  /// out for want of this phone's relay.
+  ({List<DidlItem> items, int index, Duration position, bool playing})? _leftOutSwitch;
+
+  /// Moves over again what the last output switch left out, once the relay
+  /// has been allowed. Does nothing if the switch left nothing out.
+  Future<void> carryOverLeftOut() async {
+    final s = _leftOutSwitch;
+    _leftOutSwitch = null;
+    if (s == null) return;
+    final r = _resolve(s.items, s.index, await _output.sinks(), local: _output.isLocal);
+    skipped = r.unplayable;
+    needRelay = r.needRelay;
+    await _carryOver(r, s.position, s.playing);
+  }
+
+  Future<void> _carryOver(_Resolved r, Duration position, bool play) async {
     _setEntries(r.entries);
     if (r.entries.isEmpty) return;
-    if (wasPlaying) {
+    if (play) {
       _pendingIndex = -1;
-      await next.load(r.entries, r.index, position: position);
+      await _output.load(r.entries, r.index, position: position);
     } else {
       // Paused or not yet started: move it over, start when asked.
       _pendingIndex = r.index;
       _pendingPosition = position;
-      _publish(next.state);
+      _publish(_output.state);
     }
   }
 
