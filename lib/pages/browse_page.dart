@@ -52,6 +52,7 @@ class _BrowsePageState extends State<BrowsePage> {
   static const _pageSize = 100;
 
   final _objects = <DidlObject>[];
+  final _playlistSiblings = <(String, Uri), List<DidlObject>>{};
 
   /// The page being fetched, which callers wait for rather than start
   /// another.
@@ -61,11 +62,33 @@ class _BrowsePageState extends State<BrowsePage> {
 
   /// What the list is filtered by; null while the filter field is closed.
   String? _filter;
+  late StreamSubscription<void> _playlistChanges;
 
   @override
   void initState() {
     super.initState();
+    _watchPlaylist();
     _loadMore();
+  }
+
+  void _watchPlaylist() {
+    _playlistChanges = widget.server.changesToPlaylistFolder(widget.containerId).listen((_) => _reload());
+  }
+
+  @override
+  void didUpdateWidget(BrowsePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.server != oldWidget.server || widget.containerId != oldWidget.containerId) {
+      _playlistChanges.cancel();
+      _watchPlaylist();
+      _reload();
+    }
+  }
+
+  @override
+  void dispose() {
+    _playlistChanges.cancel();
+    super.dispose();
   }
 
   void _setFilter(String? text) {
@@ -81,9 +104,18 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   List<DidlObject> get _shown {
+    // Keep every raw server object for paging. Collapse only a unique container/file
+    // pair exposing the same playlist file in the same folder, even across pages.
+    final pairedFiles = {
+      for (final group in _playlistSiblings.values)
+        if (group.length == 2 && group.any((o) => o is DidlContainer))
+          ...group.whereType<DidlItem>(),
+    };
     final words = foldForSearch(_filter ?? '').split(' ').where((w) => w.isNotEmpty).toList();
-    if (words.isEmpty) return _objects;
+    if (words.isEmpty && pairedFiles.isEmpty) return _objects;
     return _objects.where((o) {
+      if (pairedFiles.contains(o)) return false;
+      if (words.isEmpty) return true;
       final text = foldForSearch([
         o.title,
         if (o is DidlItem) ...[?o.performer, ?o.composer, ?o.album],
@@ -91,6 +123,18 @@ class _BrowsePageState extends State<BrowsePage> {
       ].join(' '));
       return words.every(text.contains);
     }).toList();
+  }
+
+  Future<void> _reload() async {
+    await _loading;
+    if (!mounted) return;
+    setState(() {
+      _objects.clear();
+      _playlistSiblings.clear();
+      _done = false;
+      _error = null;
+    });
+    await _loadMore();
   }
 
   /// Fetches the next page. While one is on its way this returns it, so
@@ -109,6 +153,12 @@ class _BrowsePageState extends State<BrowsePage> {
       final page = await widget.server.contentDirectory
           .browse(widget.containerId, start: start, count: _pageSize);
       _objects.addAll(page.objects);
+      for (final o in page.objects) {
+        final resource = o.playlistResource;
+        if (resource != null && o.parentId.isNotEmpty) {
+          (_playlistSiblings[(o.parentId, resource.uri)] ??= []).add(o);
+        }
+      }
       _done = page.nextStart(start) == null;
       _error = null;
     } on Object catch (e) {
@@ -257,6 +307,10 @@ class _BrowsePageState extends State<BrowsePage> {
                         ]),
                       );
                     }
+                    // A server can return a short page that does not fill the screen.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && _error == null) _loadMore();
+                    });
                     return const Padding(
                       padding: EdgeInsets.all(24),
                       child: Center(child: CircularProgressIndicator()),
@@ -265,10 +319,11 @@ class _BrowsePageState extends State<BrowsePage> {
                   return switch (shown[i]) {
                     DidlContainer c => ContainerTile(
                         container: c,
+                        placeholder: c.isPlaylist ? Icons.queue_music : Icons.folder,
                         onMore: () => showQueueActions(context,
                             title: c.title,
-                            playlistEditor: editServerPlaylistAction(context, widget.server, c,
-                                () => setState(() => _objects.remove(c))),
+                            playlist: c,
+                            playlistActions: serverPlaylistMenu(context, widget.server, c),
                             tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
                         onTap: () => Navigator.push(
                           context,

@@ -4,6 +4,38 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 enum PlaylistEditResult { saved, deleted }
 
+/// Confirms and submits a single deletion from either the folder menu or the editor.
+Future<bool> deleteServerPlaylist(BuildContext context, ContentDirectory directory, DidlContainer playlist) async {
+  var deleting = false;
+  Object? failure;
+  final deleted = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialog) => StatefulBuilder(builder: (_, update) => PopScope(
+      canPop: !deleting,
+      child: AlertDialog(
+        title: const Text('Delete playlist?'),
+        content: Text('Delete “${playlist.title}” from the server?'),
+        actions: [
+          TextButton(onPressed: deleting ? null : () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: deleting ? null : () async {
+            if (deleting) return;
+            update(() => deleting = true);
+            try {
+              await directory.deletePlaylist(playlist.id);
+            } on Object catch (e) {
+              failure = e;
+            }
+            if (dialog.mounted) Navigator.pop(dialog, failure == null);
+          }, child: Text(deleting ? 'Deleting…' : 'Delete')),
+        ],
+      ),
+    )),
+  );
+  if (failure case final error?) throw error;
+  return deleted == true;
+}
+
 /// Edits one server playlist. Reordering working rows never changes the playback queue.
 class PlaylistEditor extends StatefulWidget {
   final DidlContainer playlist;
@@ -21,7 +53,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   List<DidlItem> _tracks = [];
   List<DidlItem>? _intended;
   bool _loading = false;
-  bool _writing = false;
+  PlaylistEditResult? _pending;
+  bool get _writing => _pending != null;
   bool _unsupportedOrder = false;
   String? _error;
 
@@ -71,24 +104,13 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
 
   Future<void> _write(PlaylistEditResult operation) async {
     if (_writing || _loading || _error != null) return;
-    if (operation == PlaylistEditResult.deleted) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Delete playlist?'),
-          content: Text('Delete “${widget.playlist.title}” from the server?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-    setState(() => _writing = true);
+    setState(() => _pending = operation);
     try {
       if (operation == PlaylistEditResult.deleted) {
-        await widget.directory.deletePlaylist(widget.playlist.id);
+        if (!await deleteServerPlaylist(context, widget.directory, widget.playlist)) {
+          if (mounted) setState(() => _pending = null);
+          return;
+        }
       } else if (_nativeReorder) {
         await widget.directory.reorderPlaylist(widget.playlist.id, _ids(_original), _ids(_tracks));
       } else {
@@ -99,7 +121,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       debugPrint('Could not confirm playlist change: $e');
       if (!mounted) return;
       setState(() {
-        _writing = false;
+        _pending = null;
         if (operation == PlaylistEditResult.saved && !_nativeReorder) {
           _intended = List.of(_tracks);
           _error = switch (e) {
@@ -179,7 +201,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
           ],
         ),
         body: Column(children: [
-          if (_loading || _writing) const LinearProgressIndicator(),
+          if (_loading || _pending == PlaylistEditResult.saved) const LinearProgressIndicator(),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),

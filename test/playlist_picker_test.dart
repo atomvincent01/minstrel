@@ -9,8 +9,8 @@ import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-String _playlistXml(String id, {bool restricted = false}) =>
-    '<container id="$id" restricted="${restricted ? 1 : 0}"><dc:title>Mix</dc:title>'
+String _playlistXml(String id, {bool restricted = false, String title = 'Mix'}) =>
+    '<container id="$id" parentID="${id.split("/").first}" restricted="${restricted ? 1 : 0}"><dc:title>$title</dc:title>'
     '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>';
 
 class _Directory extends ContentDirectory {
@@ -21,12 +21,16 @@ class _Directory extends ContentDirectory {
   bool refuseAppend = false;
   bool prependReferences = false;
   bool shortPages = false;
+  bool wholeTreeWritable = false;
+  String? emptyFolder;
+  String? browseFailure;
   final entries = ['101', '102', '103', '104'];
   final sources = {'101': '42', '102': '17', '103': '42', '104': '29'};
   String? restrictedEntry;
   void Function()? afterRemoval;
   Object? writeError;
   Completer<void>? reading;
+  Completer<void>? appending;
 
   _Directory({String host = '192.168.1.42'})
       : super(
@@ -42,8 +46,16 @@ class _Directory extends ContentDirectory {
     return actions;
   }
 
+  String _folderXml(String id, String parent, String title) {
+    final writable = wholeTreeWritable || ['Party', 'Private', 'Empty'].contains(id);
+    return '<container id="$id" parentID="$parent" restricted="${writable ? 0 : 1}"><dc:title>$title</dc:title>'
+        '<upnp:class>object.container.storageFolder</upnp:class>'
+        '${writable ? "<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass>" : ""}</container>';
+  }
+
   @override
   Future<DidlObject?> metadata(String id) async {
+    if (id == '0') return parseDidlLite(wrapDidlLite(_folderXml('0', '-1', 'Server'))).single;
     final playlist = id.endsWith('/mix');
     if (!playlist && !entries.contains(id)) return null;
     final xml = playlist ? _playlistXml(id) : _entryXml('Private/mix', id);
@@ -61,22 +73,20 @@ class _Directory extends ContentDirectory {
   @override
   Future<BrowseResult> browse(String id, {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
     browseRequests.add((id, start));
+    if (id == browseFailure) throw StateError('Folder temporarily unavailable');
     if (reading != null) await reading!.future;
-    final children = parseDidlLite(
-      wrapDidlLite(
-        id == '0'
-            ? ['Party', 'Private']
-                  .map(
-                    (name) =>
-                        '<container id="$name" restricted="0"><dc:title>$name</dc:title>'
-                        '<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass></container>',
-                  )
-                  .join()
-            : id.endsWith('/mix')
-              ? entries.map((entry) => _entryXml(id, entry)).join()
-              : _playlistXml('$id/mix'),
-      ),
-    );
+    final xml = switch (id) {
+      '0' => _folderXml('pc', '0', 'PC Directory'),
+      'pc' => _folderXml('Party', 'pc', 'Party') + _folderXml('Private', 'pc', 'Private') +
+          _folderXml('Music', 'pc', 'Music'),
+      'Private' || 'Party' when id != emptyFolder => _playlistXml('$id/mix') +
+          (shortPages ? _playlistXml('$id/more', title: 'More songs') : ''),
+      'Music' when wholeTreeWritable => _folderXml('Empty', 'Music', 'Empty'),
+      'Music' => _playlistXml('Music/mix'),
+      _ when id.endsWith('/mix') => entries.map((entry) => _entryXml(id, entry)).join(),
+      _ => '',
+    };
+    final children = parseDidlLite(wrapDidlLite(xml));
     return BrowseResult(children.skip(start).take(shortPages ? 1 : count).toList(), children.length, 1);
   }
 
@@ -89,6 +99,7 @@ class _Directory extends ContentDirectory {
   @override
   Future<String> addToPlaylist(String playlistId, String trackId) async {
     writes.add(('append', playlistId, trackId));
+    if (appending != null) await appending!.future;
     if (refuseAppend) throw UpnpActionException('CreateReference', code: 713);
     final id = 'reference-${writes.length}';
     entries.insert(prependReferences ? 0 : entries.length, id);
@@ -180,10 +191,18 @@ void main() {
     await tap(tester, 'Open');
   }
 
+  Future<void> choose<T>(WidgetTester tester, String option) async {
+    await tester.tap(find.byType(DropdownButtonFormField<T>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(option).hitTestable().first);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> open(WidgetTester tester, String folder) async {
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    expect(find.text('New playlist here'), findsNothing);
-    await tap(tester, folder);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
+    await choose<String>(tester, folder);
   }
 
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
@@ -192,14 +211,19 @@ void main() {
     final playlist = parseDidlLite(wrapDidlLite(_playlistXml('Private/mix', restricted: restricted))).single
         as DidlContainer;
     await launch(tester, (context) {
-      final action = editServerPlaylistAction(context, target ?? server, playlist, onDeleted ?? () {});
+      final source = target ?? server;
+      if (onDeleted != null) {
+        final subscription = source.changesToPlaylistFolder(playlist.id).listen((_) => onDeleted());
+        addTearDown(subscription.cancel);
+      }
+      final action = serverPlaylistMenu(context, source, playlist);
       showDialog<void>(context: context, builder: (_) => SimpleDialog(children: [?action]));
     });
   }
 
   Future<void> edit(WidgetTester tester, {VoidCallback? onDeleted}) async {
     await editMenu(tester, onDeleted: onDeleted);
-    await tap(tester, 'Edit server playlist');
+    await tap(tester, 'Edit playlist');
   }
 
   Future<void> move(WidgetTester tester, String id, String pastId) async {
@@ -383,12 +407,14 @@ void main() {
     directory.actions.add(ContentDirectory.deletePlaylistAction);
     directory.entries.clear();
     var removed = false;
-    await edit(tester, onDeleted: () => removed = true);
-    expect(find.text('Empty playlist'), findsOneWidget);
-    expect(find.text('Save'), findsNothing);
-    await tester.tap(find.byTooltip('Delete playlist'));
-    await tester.pumpAndSettle();
+    await editMenu(tester, onDeleted: () => removed = true);
+    expect(find.text('Edit playlist'), findsNothing);
+    await tap(tester, 'Delete playlist');
+    await tap(tester, 'Cancel');
     expect(directory.writes, isEmpty);
+    expect(removed, isFalse);
+    await tap(tester, 'Open');
+    await tap(tester, 'Delete playlist');
     await tap(tester, 'Delete');
     expect(directory.writes, [('delete', 'Private/mix', '')]);
     expect(removed, isTrue);
@@ -420,7 +446,7 @@ void main() {
     directory.shortPages = true;
     directory.reading = Completer<void>();
     await editMenu(tester);
-    await tester.tap(find.text('Edit server playlist'));
+    await tester.tap(find.text('Edit playlist'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byTooltip('Cancel'));
@@ -450,13 +476,15 @@ void main() {
     expect(directory.writes.last, ('delete', 'Private/mix', ''));
   });
 
-  for (final blocked in ['off', 'restricted', 'home', 'public', 'unsupported']) {
+  for (final blocked in ['off', 'restricted', 'home', 'via', 'public', 'unsupported']) {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
       if (blocked == 'public') directory = _Directory(host: 'player.example.org');
       if (blocked != 'unsupported') directory.actions.add(ContentDirectory.deletePlaylistAction);
-      final target = MediaServer(server.device, directory, homeId: blocked == 'home' ? 'remote' : null);
+      final target = MediaServer(server.device, directory,
+          homeId: blocked == 'home' ? 'remote' : null, via: blocked == 'via' ? 'remote' : null);
       await editMenu(tester, target: target, optIn: blocked != 'off', restricted: blocked == 'restricted');
-      expect(find.text('Edit server playlist'), findsNothing);
+      expect(find.text('Edit playlist'), findsNothing);
+      expect(find.text('Delete playlist'), findsNothing);
       expect(directory.probes, blocked == 'unsupported' ? 1 : 0);
     });
   }
@@ -479,38 +507,123 @@ void main() {
     directory.actions.add('CreateReference');
     await tap(tester, 'Open');
     await tap(tester, 'Add to server playlist');
-    await tap(tester, 'Party');
-    await tap(tester, 'Mix');
+    await choose<String>(tester, 'Party');
+    await choose<DidlContainer>(tester, 'Mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
     expect(directory.writes, [('append', 'Party/mix', '42')]);
   });
 
-  testWidgets('adds to the copy of Mix in the selected folder', (tester) async {
-    await open(tester, 'Private');
-    await tap(tester, 'Mix');
+  testWidgets('changing folders clears the selection and adds only to the confirmed Mix', (tester) async {
+    await open(tester, 'Party');
+    await choose<DidlContainer>(tester, 'Mix');
+    await choose<String>(tester, 'Private');
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
+    await choose<DidlContainer>(tester, 'Mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
     expect(directory.writes, [('append', 'Private/mix', '42')]);
     expect(find.text('Added “Track” to “Mix”'), findsOneWidget);
   });
 
-  testWidgets('browses nested destinations one page at a time on demand', (tester) async {
+  testWidgets('a pending append keeps its dialog open until the server replies', (tester) async {
+    directory.appending = Completer<void>();
+    await open(tester, 'Private');
+    await choose<DidlContainer>(tester, 'Mix');
+    await tester.tap(find.text('Add'));
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Cancel')).onPressed, isNull);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(directory.writes, [('append', 'Private/mix', '42')]);
+    directory.appending!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Added “Track” to “Mix”'), findsOneWidget);
+  });
+
+  testWidgets('only writable folders are offered directly, including an empty target', (tester) async {
     directory.shortPages = true;
+    directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    expect(directory.browseRequests, [('0', 0)]);
-    expect(find.text('Private'), findsNothing);
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    expect(find.text('Party').hitTestable(), findsOneWidget);
+    expect(find.text('Private').hitTestable(), findsOneWidget);
+    for (final hidden in ['Server', 'Music', 'PC Directory']) {
+      expect(find.text(hidden).hitTestable(), findsNothing);
+    }
+    await tester.tap(find.text('Party').hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNotNull);
+    await choose<String>(tester, 'Private');
     await tap(tester, 'Load more');
-    expect(directory.browseRequests, [('0', 0), ('0', 1)]);
-    expect(find.text('Load more'), findsNothing);
-    await tap(tester, 'Private');
-    await tap(tester, 'Mix');
-    expect(directory.browseRequests.last, ('Private', 0));
+    await choose<DidlContainer>(tester, 'More songs');
+    await tap(tester, 'Add');
+    expect(directory.browseRequests, contains(('Private', 1)));
+    expect(directory.writes, [('append', 'Private/more', '42')]);
+  });
+
+  testWidgets('an entirely writable tree opens each level through to an empty leaf', (tester) async {
+    directory.wholeTreeWritable = true;
+    await open(tester, 'Server');
+    expect(directory.browseRequests, isNot(contains(('Music', 0))));
+    await choose<String>(tester, 'Server / PC Directory');
+    await choose<String>(tester, 'Server / PC Directory / Music');
+    await choose<String>(tester, 'Server / PC Directory / Music / Empty');
+    await tap(tester, 'New');
+    await tester.enterText(find.byType(TextField), 'Deep');
+    await tester.pump();
+    await tap(tester, 'Create and add');
+    expect(directory.writes, [('create', 'Empty', 'Deep'), ('append', 'Empty/new', '42')]);
+  });
+
+  testWidgets('a failed destination search retains the writable folders and can retry', (tester) async {
+    directory.browseFailure = 'Music';
+    await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    expect(find.text('Could not load all destination folders.'), findsOneWidget);
+    directory.browseFailure = null;
+    await tap(tester, 'Retry folders');
+    expect(find.text('Retry folders'), findsNothing);
+    await choose<String>(tester, 'Private');
+    await choose<DidlContainer>(tester, 'Mix');
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('append-only targets require an unrestricted folder and a directly writable playlist', (tester) async {
+    directory.actions.remove('CreateObject');
+    directory.emptyFolder = 'Party';
+    await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    final chooser = tester.widget<DropdownButton<String>>(find.byType(DropdownButton<String>));
+    expect(chooser.items!.map((item) => item.value), ['Private']);
+    await choose<String>(tester, 'Private');
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
+    expect(find.text('Choose an existing playlist in this folder.'), findsOneWidget);
+    await choose<DidlContainer>(tester, 'Mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
     expect(directory.writes, [('append', 'Private/mix', '42')]);
   });
 
-  testWidgets('cancelling the name dialog leaves the server untouched', (tester) async {
+  testWidgets('cancelling the new playlist on a phone leaves the server untouched', (tester) async {
+    tester.view.physicalSize = const Size(375, 667);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await open(tester, 'Party');
-    await tap(tester, 'New playlist here');
+    await tap(tester, 'New');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.enterText(find.byType(TextField), '   ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Create and add')).onPressed, isNull);
+    await tester.enterText(find.byType(TextField), 'Night');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(directory.writes, isEmpty);
     await tap(tester, 'Cancel');
     expect(directory.writes, isEmpty);
-    expect(find.text('New playlist here'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
   for (final refuseAppend in [false, true]) {
@@ -519,13 +632,15 @@ void main() {
     ) async {
       directory.refuseAppend = refuseAppend;
       await open(tester, 'Party');
-      await tap(tester, 'New playlist here');
-      await tester.enterText(find.byType(TextField), 'Late Night');
+      await tap(tester, 'New');
+      await tester.enterText(find.byType(TextField), ' Late Night ');
+      await tester.pump();
+      expect(directory.writes, isEmpty);
       await tap(tester, 'Create and add');
       expect(directory.writes, [('create', 'Party', 'Late Night'), ('append', 'Party/new', '42')]);
       if (refuseAppend) {
         expect(find.textContaining('Created “Late Night”'), findsOneWidget);
-        expect(find.text('New playlist here'), findsOneWidget);
+        expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
       } else {
         expect(find.text('Added “Track” to “Late Night”'), findsOneWidget);
       }

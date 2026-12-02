@@ -42,6 +42,72 @@ void main() {
 
   _videoSinkTests();
 
+  test('destination browsing limits Gerbera to its visible physical tree and follows short pages safely', () async {
+    final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
+        .single.service('ContentDirectory')!;
+    final device = UpnpDevice.parseAll('<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+        '<UDN>uuid:gerbera</UDN><modelName>Gerbera</modelName><manufacturer>Gerbera Contributors</manufacturer>'
+        '</device></root>', Uri.parse('http://server/')).single;
+    String folder(String id, String parent, {bool writable = false}) =>
+        '<container id="$id" parentID="$parent" restricted="${writable ? 0 : 1}"><dc:title>Folder $id</dc:title>'
+        '<upnp:class>object.container</upnp:class>${writable ? "<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass>" : ""}</container>';
+    final roots = [folder('virtual', '0'), folder('1', '0')];
+    final contents = {
+      '0': roots,
+      'virtual': [folder('other', 'virtual', writable: true)],
+      '1': [folder('parent', '1')],
+      'parent': [folder('1', 'parent'), folder('4', 'parent', writable: true), folder('5', 'parent', writable: true)],
+    };
+    final browsed = <String>[];
+    var refuseRootMetadata = false;
+    final directory = ContentDirectory(SoapClient(MockClient((request) async {
+      if (request.method == 'GET') {
+        return http.Response('<scpd><actionList><action><name>CreateObject</name></action>'
+            '<action><name>CreateReference</name></action></actionList></scpd>', 200);
+      }
+      final call = XmlDocument.parse(request.body).rootElement.descendantElements.singleWhere((e) => e.name.local == 'Browse');
+      final args = {for (final e in call.childElements) e.name.local: e.innerText};
+      final id = args['ObjectID']!;
+      browsed.add(id);
+      if (id == 'vanished' || (refuseRootMetadata && id == '0' && args['BrowseFlag'] == 'BrowseMetadata')) {
+        return http.Response('<Envelope><Body/></Envelope>', 503);
+      }
+      final entries = args['BrowseFlag'] == 'BrowseMetadata' ? [folder(id, '-1')] : contents[id]!;
+      final page = entries.skip(int.parse(args['StartingIndex']!)).take(1);
+      final response = '<BrowseResponse><Result>${XmlText(wrapDidlLite(page.join())).toXmlString()}</Result>'
+          '<NumberReturned>${page.length}</NumberReturned><TotalMatches>${entries.length}</TotalMatches></BrowseResponse>';
+      return http.Response('<Envelope><Body>$response</Body></Envelope>', 200);
+    })), service);
+
+    final destinations = await directory.playlistDestinations(device: device).toList();
+    expect(destinations.map((d) => d.folder.id), ['4', '5']);
+    expect(destinations.first.ancestors.map((d) => d.id), ['1', 'parent']);
+    expect(browsed, ['0', '0', '0', '1', 'parent', 'parent', 'parent']);
+
+    roots.removeLast(); // This client cannot see Gerbera's standard filesystem root.
+    browsed.clear();
+    expect(await directory.playlistDestinations(device: device).map((d) => d.folder.id).toList(), ['other']);
+    expect(browsed, ['0', '0', 'virtual']);
+
+    final firstPage = BrowseResult(parseDidlLite(wrapDidlLite(folder('vanished', 'selection') + folder('virtual', 'selection'))), 2, 0);
+    final failures = <Object>[];
+    browsed.clear();
+    final partial = await directory.playlistDestinations(below: 'selection', firstPage: firstPage)
+        .handleError((Object error) => failures.add(error)).toList();
+    expect(partial.map((d) => d.folder.id), ['other']);
+    expect(failures.single, isA<UpnpActionException>());
+    expect(browsed, ['vanished', 'virtual']);
+
+    refuseRootMetadata = true;
+    failures.clear();
+    browsed.clear();
+    final children = await directory.playlistDestinations(device: device)
+        .handleError((Object error) => failures.add(error)).toList();
+    expect(children.map((d) => d.folder.id), ['other']);
+    expect(failures.single, isA<UpnpActionException>());
+    expect(browsed, ['0', '0', 'virtual']);
+  });
+
   test('server playlists use advertised actions and returned object IDs', () async {
     final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
         .single.service('ContentDirectory')!;

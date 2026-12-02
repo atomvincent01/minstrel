@@ -39,6 +39,20 @@ void main() {
   });
 
   group('what to call it', () {
+    test('playlist export keeps the container title and the source playlist extension', () {
+      for (final title in ['Hörprobe. Live', 'Hörprobe. Live.m3u8']) {
+        final playlist = parseDidlLite(wrapDidlLite(
+            '<container id="109"><dc:title>$title</dc:title><upnp:class>${DidlContainer.playlistClass}</upnp:class>'
+            '<res protocolInfo="http-get:*:image/jpeg:*">http://s/cover.jpg</res>'
+            '<res protocolInfo="http-get:*:audio/x-mpegurl:*">http://s/media/object_id/109/res_id/0/group/default</res>'
+            '<res protocolInfo="http-get:*:audio/x-mpegurl:*">http://s/media/object_id/108/res_id/0/group/default/ext/file.m3u8</res>'
+            '</container>')).single;
+        final source = playlist.playlistResource!;
+        expect(source.uri.path, contains('/108/'));
+        expect(saveFileName(playlist, source), 'Hörprobe. Live.m3u8');
+      }
+    });
+
     test("the server's own file name, which is what it is called at home", () {
       final r = res('http://s/movies/The%20Film%20(1954).mkv', mime: 'video/x-matroska');
       expect(saveFileName(video('The Film', [r]), r), 'The Film (1954).mkv');

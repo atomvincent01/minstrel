@@ -1,9 +1,13 @@
+import 'dart:collection';
+
 import 'didl.dart';
 import 'device.dart';
 import 'protocol_info.dart';
 import 'soap.dart';
 import 'upnp_time.dart';
 import 'xml_util.dart';
+
+typedef PlaylistDestination = ({DidlContainer folder, List<DidlContainer> ancestors, bool canCreate});
 
 class BrowseResult {
   final List<DidlObject> objects;
@@ -92,14 +96,96 @@ class ContentDirectory {
   Stream<List<DidlObject>> browseAll(String objectId, {int pageSize = 200}) =>
       _browsePages(objectId, pageSize).map((page) => page.objects).where((objects) => objects.isNotEmpty);
 
-  Stream<BrowseResult> _browsePages(String objectId, int pageSize) async* {
+  Stream<BrowseResult> _browsePages(String objectId, int pageSize, {String filter = '*', BrowseResult? firstPage}) async* {
     var start = 0;
     while (true) {
-      final page = await browse(objectId, start: start, count: pageSize);
+      final page = start == 0 && firstPage != null ? firstPage :
+          await browse(objectId, start: start, count: pageSize, filter: filter);
       yield page;
       final next = page.nextStart(start);
       if (next == null) return;
       start = next;
+    }
+  }
+
+  /// The next selectable folders below [below]. Read-only ancestors stay in the
+  /// path to distinguish equally named folders. A writable subtree is explored
+  /// only when selected, including empty folders that advertise playlist creation.
+  Stream<PlaylistDestination> playlistDestinations({
+    String? below,
+    UpnpDevice? device,
+    bool Function()? active,
+    BrowseResult? firstPage,
+  }) async* {
+    final actions = await playlistActions();
+    if (active?.call() == false || !actions.contains(createReferenceAction)) return;
+    final create = actions.contains('CreateObject');
+    final start = below ?? '0';
+    (Object, StackTrace)? failure;
+    DidlContainer? root;
+    if (below == null) {
+      try {
+        final object = await metadata(start);
+        if (object is DidlContainer && object.id == start && !object.isPlaylist) root = object;
+      } on Object catch (e, stack) {
+        failure = (e, stack); // A server can still allow browsing the children.
+      }
+      if (active?.call() == false) return;
+      if (create && root != null && root.canCreatePlaylist) {
+        yield (folder: root, ancestors: const [], canCreate: true);
+        return;
+      }
+    }
+    final seen = {start};
+    final pending = Queue<({String id, DidlContainer? owner, List<DidlContainer> ancestors})>()
+      ..add((id: start, owner: root, ancestors: const []));
+    while (pending.isNotEmpty && active?.call() != false) {
+      final (:id, :owner, :ancestors) = pending.removeFirst();
+      try {
+        var pages = _browsePages(id, 200, firstPage: id == start ? firstPage : null,
+            filter: '@childCount,upnp:createClass,upnp:createClass@includeDerived')
+            .map((page) => page.objects.whereType<DidlContainer>());
+        final gerberaRoot = below == null && id == '0' && device?.modelName == 'Gerbera' &&
+            device?.manufacturer == 'Gerbera Contributors';
+        final appendOnly = !create && owner != null && !owner.restricted;
+        if (gerberaRoot || appendOnly) {
+          final folders = <DidlContainer>[];
+          var canAppend = false;
+          await for (final page in pages) {
+            if (active?.call() == false) return;
+            if (appendOnly && page.any((c) => c.isWritablePlaylist)) {
+              canAppend = true;
+              break;
+            }
+            folders.addAll(page);
+          }
+          if (canAppend) {
+            yield (folder: owner!, ancestors: ancestors, canCreate: false);
+            continue;
+          }
+          // Gerbera grants playlist creation only on the physical tree. Its
+          // filesystem root is ID 1; honor its visibility in normal Browse.
+          final physical = gerberaRoot ? folders.where((c) => c.id == '1' && c.parentId == '0' && !c.isPlaylist).singleOrNull : null;
+          pages = Stream.value(physical == null ? folders : [physical]);
+        }
+        final path = owner == null || id == '0' ? ancestors : [...ancestors, owner];
+        await for (final page in pages) {
+          if (active?.call() == false) return;
+          for (final folder in page) {
+            if (folder.isPlaylist || folder.id.isEmpty || !seen.add(folder.id)) continue;
+            if (create && folder.canCreatePlaylist) {
+              yield (folder: folder, ancestors: path, canCreate: true);
+            } else if (folder.childCount != 0) {
+              pending.add((id: folder.id, owner: folder, ancestors: path));
+            }
+          }
+        }
+      } on Object catch (e, stack) {
+        failure ??= (e, stack); // Finish the other branches before reporting a partial result.
+      }
+    }
+    if (failure case (final error, final stack) when active?.call() != false) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 

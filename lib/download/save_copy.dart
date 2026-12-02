@@ -18,9 +18,9 @@ import '../cache/device_storage.dart';
 /// Not the share sheet either, which was tried first and cannot do this:
 /// it copies the whole file on the main thread before offering anywhere to
 /// put it, so a film froze the app and never reached a sheet at all.
-Future<void> saveACopy(BuildContext context, DidlItem item) async {
+Future<void> saveACopy(BuildContext context, DidlObject item) async {
   final messenger = ScaffoldMessenger.of(context);
-  final res = biggestResource(item);
+  final res = item.playlistResource ?? biggestResource(item);
   if (res == null) {
     messenger.showSnackBar(const SnackBar(content: Text('Nothing here to save')));
     return;
@@ -116,10 +116,8 @@ Future<void> cleanSaveScratch() async {
 /// The largest copy the server offers, since this is for keeping rather
 /// than streaming and a thumbnail is not what anybody means by "save".
 @visibleForTesting
-DidlResource? biggestResource(DidlItem item) {
-  final http = item.resources
-      .where((r) => r.uri.isScheme('http') || r.uri.isScheme('https'))
-      .toList();
+DidlResource? biggestResource(DidlObject item) {
+  final http = item.resources.where((r) => r.isHttp).toList();
   if (http.isEmpty) return null;
   http.sort((a, b) => (b.size ?? 0).compareTo(a.size ?? 0));
   return http.first;
@@ -139,9 +137,14 @@ String? _refusedBy(Uri uri) {
 /// A file name the save sheet can offer: the server's own where it has
 /// one, since that is what the file is called at home.
 @visibleForTesting
-String saveFileName(DidlItem item, DidlResource res) {
-  final last = Uri.decodeComponent(res.uri.pathSegments.lastOrNull ?? '');
+String saveFileName(DidlObject item, DidlResource res) {
+  final last = res.uri.pathSegments.lastOrNull ?? '';
   final dot = last.lastIndexOf('.');
+  final playlistExt = item.isPlaylist ? res.playlistExtension : null;
+  if (playlistExt != null && (dot < 1 || last.toLowerCase() == 'file.$playlistExt')) {
+    final title = _safe(item.title);
+    return title.toLowerCase().endsWith('.$playlistExt') ? title : '$title.$playlistExt';
+  }
   if (dot > 0 && dot < last.length - 1 && dot >= last.length - 6) return _safe(last);
   final ext = switch (res.mimeType) {
     'video/mp4' => '.mp4',
