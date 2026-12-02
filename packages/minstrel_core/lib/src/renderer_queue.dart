@@ -13,12 +13,16 @@ class QueueEntry {
 
   /// The metadata to send the renderer along with [resource]'s URL.
   ///
-  /// Normally the server's own metadata, verbatim. For a track relayed
-  /// through this phone its `<res>` names a loopback URL the renderer can't
-  /// fetch, and players that trust the metadata over the URI they were
-  /// handed would fail, so that one element is replaced.
-  String get didl =>
-      item.toDidlLite(resource: HomeProxy.isRelayUrl(resource.uri) ? resource : null);
+  /// Normally the server's own metadata, verbatim. For a track from a
+  /// paired home its `<res>` names a loopback URL the renderer can't fetch,
+  /// whether the track is relayed through this phone or sent at home by
+  /// its server's own address, and players that trust the metadata over
+  /// the URI they were handed would fail, so that one element is replaced.
+  String get didl => item.toDidlLite(resource: _replacesRes ? resource : null);
+
+  bool get _replacesRes =>
+      HomeProxy.isRelayUrl(resource.uri) ||
+      (!HomeProxy.isHomeUrl(resource.uri) && item.resources.any((r) => HomeProxy.isHomeUrl(r.uri)));
 }
 
 class RendererStatus {

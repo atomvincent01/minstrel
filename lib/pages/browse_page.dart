@@ -6,6 +6,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import '../app_services.dart';
 import '../boolean_preference.dart';
 import '../playback/audio_handler.dart';
+import '../playback/output.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
@@ -345,6 +346,29 @@ Future<bool> playTracks(BuildContext context, List<DidlItem> items, int start) a
   }
   reportLeftOut(messenger, player, offer);
   return true;
+}
+
+/// Moves playback to [out], and when tracks from a paired home can only
+/// reach it through this phone, asks about that and brings them back if
+/// allowed. Switching used to leave them out without a word, so a switch in
+/// the middle of a track from such a home simply stopped.
+Future<void> switchOutputAsking(BuildContext context, Output out) async {
+  final player = AppServices.instance.player;
+  final messenger = ScaffoldMessenger.of(context);
+  await player.switchOutput(out);
+  var offer = RelayOffer.declined;
+  if (player.needRelay.isNotEmpty && context.mounted) {
+    offer = await offerRelay(context);
+    if (offer == RelayOffer.allowed) {
+      try {
+        await player.carryOverLeftOut();
+        warnIfPlayerCannotReachUs(messenger);
+      } on Object catch (e) {
+        if (!isConnectionError(e)) rethrow;
+      }
+    }
+  }
+  reportLeftOut(messenger, player, offer);
 }
 
 /// Says what was left out of the queue and why. Three different reasons,

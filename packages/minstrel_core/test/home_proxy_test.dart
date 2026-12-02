@@ -192,6 +192,9 @@ void main() {
 
       final url = Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/a.flac');
       expect(HomeProxy.isHomeUrl(url), isTrue);
+      // Reached at a loopback address here, so not "at home": a renderer
+      // seen from this device needn't be on the server's network.
+      expect(proxy.lanUrlFor(url), isNull);
       final client = HttpClient();
       final rq = await client.getUrl(url);
       rq.headers.set('range', 'bytes=100-199');
@@ -617,6 +620,28 @@ void main() {
       expect(proxy.rehome(old).port, proxy.port);
       final lan = Uri.parse('http://192.168.1.9:9790/a.flac');
       expect(proxy.rehome(lan), lan);
+    });
+  });
+
+  group('lanParts', () {
+    test('turns a relayed home URL back into the server address', () {
+      final p = HomeProxy.lanParts(
+          Uri.parse('http://127.0.0.1:47380/h/home1/u/192.168.1.126:7445/m/a%2Bb.sig/s/x%20y?size=300'))!;
+      expect(p.home, 'home1');
+      expect(p.url.toString(), 'http://192.168.1.126:7445/m/a%2Bb.sig/s/x%20y?size=300',
+          reason: 'escapes kept as they were');
+    });
+
+    test('leaves anything else alone', () {
+      for (final u in [
+        'http://192.168.1.9:9790/a.flac', // not a home URL
+        'http://127.0.0.1:47380/h/home1/x/192.168.1.9:9790/a', // not relayed
+        'http://127.0.0.1:47380/h/home1/u/8.8.8.8:80/a', // public origin
+        'http://127.0.0.1:47380/h/home1/u/192.168.1.9/a', // no port
+        'http://127.0.0.1:47380/h/home1', // nothing after the home
+      ]) {
+        expect(HomeProxy.lanParts(Uri.parse(u)), isNull, reason: u);
+      }
     });
   });
 }

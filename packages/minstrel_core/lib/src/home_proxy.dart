@@ -341,6 +341,49 @@ class HomeProxy {
   /// can fetch it: a renderer can't).
   static bool isHomeUrl(Uri uri) => uri.host == '127.0.0.1' && uri.pathSegments.firstOrNull == 'h';
 
+  /// The home network URL a loopback home URL stands for, for a renderer
+  /// on that network: `/h/<home>/u/<ip:port>/<path>` is `http://<ip:port>/<path>`
+  /// as the launchpad relays it. Null unless this device is connected to
+  /// that home from inside it, since only then is the renderer it sees on
+  /// the same network as the server.
+  ///
+  /// Without this, every track from a server known only through a
+  /// launchpad -- a Subsonic account on the bridge, a server discovery here
+  /// misses -- would have to pass through this phone to reach a player
+  /// standing next to the server.
+  Uri? lanUrlFor(Uri homeUrl) {
+    final parts = lanParts(homeUrl);
+    if (parts == null) return null;
+    final s = status(parts.home);
+    if (s.state != HomeState.connected || !s.atHome) return null;
+    return parts.url;
+  }
+
+  /// Splits a loopback home URL into its home id and the home network URL
+  /// it relays, when the origin is a private IPv4 address and port (what
+  /// launchpads relay). Null otherwise.
+  static ({String home, Uri url})? lanParts(Uri homeUrl) {
+    if (!isHomeUrl(homeUrl)) return null;
+    final seg = homeUrl.pathSegments;
+    if (seg.length < 4 || seg[2] != 'u') return null;
+    final hostPort = seg[3].split(':');
+    if (hostPort.length != 2) return null;
+    final ip = InternetAddress.tryParse(hostPort[0]);
+    final port = int.tryParse(hostPort[1]);
+    if (ip == null || ip.type != InternetAddressType.IPv4 || port == null || port < 1 || port > 65535) return null;
+    final b = ip.rawAddress;
+    final private = b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] < 32) || (b[0] == 192 && b[1] == 168);
+    if (!private) return null;
+    // Keep the path exactly as escaped: tokens and ids in it must not be
+    // re-encoded on the way.
+    final raw = homeUrl.toString();
+    final marker = '/u/${seg[3]}';
+    final at = raw.indexOf(marker);
+    if (at < 0) return null;
+    final rest = raw.substring(at + marker.length);
+    return (home: seg[1], url: Uri.parse('http://${seg[3]}${rest.isEmpty ? '/' : rest}'));
+  }
+
   /// Connects to a home and lists its media servers.
   Future<LaunchpadInfo> info(String id) async {
     final link = _links[id];

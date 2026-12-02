@@ -240,7 +240,7 @@ class _OutputTile extends StatelessWidget {
         trailing: app.player.output.id == id ? const Icon(Icons.check) : null,
         onTap: () async {
           final out = app.outputFor(id);
-          if (out != null) await app.player.switchOutput(out);
+          if (out != null) await switchOutputAsking(context, out);
         },
       ),
     );
