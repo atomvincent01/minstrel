@@ -140,6 +140,7 @@ class DidlResource {
 sealed class DidlObject {
   final String id;
   final String parentId;
+  final bool restricted;
   final String title;
   final String upnpClass;
   final List<Contributor> artists;
@@ -156,6 +157,7 @@ sealed class DidlObject {
   const DidlObject({
     required this.id,
     required this.parentId,
+    this.restricted = true,
     required this.title,
     required this.upnpClass,
     required this.artists,
@@ -219,7 +221,6 @@ class DidlContainer extends DidlObject {
   static const playlistClass = 'object.container.playlistContainer';
   final int? childCount;
   final bool searchable;
-  final bool restricted;
   final bool canCreatePlaylist;
 
   const DidlContainer({
@@ -236,7 +237,7 @@ class DidlContainer extends DidlObject {
     required super.rawXml,
     required this.childCount,
     required this.searchable,
-    this.restricted = true,
+    super.restricted,
     this.canCreatePlaylist = false,
   });
 
@@ -265,12 +266,16 @@ class DidlItem extends DidlObject {
   final List<DidlResource> resources;
   final int? trackNumber;
 
+  /// The original ContentDirectory item ID for a reference occurrence.
+  final String? refId;
+
   /// The server that supplied this item ID. Renderer metadata alone doesn't identify it.
   final String? serverUdn;
 
   const DidlItem({
     required super.id,
     required super.parentId,
+    super.restricted,
     required super.title,
     required super.upnpClass,
     required super.artists,
@@ -282,6 +287,7 @@ class DidlItem extends DidlObject {
     required super.rawXml,
     required this.resources,
     required this.trackNumber,
+    this.refId,
     this.serverUdn,
   });
 
@@ -404,8 +410,10 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
       albumArt: art == null ? null : (base?.resolveUri(art) ?? art),
     );
 
+    // Only the standard DIDL attributes authorize reference edits. Vendors
+    // can use the same local names in their own namespaces.
+    final restricted = !const {'0', 'false'}.contains(e.getAttribute('restricted'));
     if (kind == 'container') {
-      final restricted = !const {'0', 'false'}.contains(e.attr('restricted'));
       result.add(DidlContainer(
         id: common.id,
         parentId: common.parentId,
@@ -431,6 +439,8 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
     } else {
       result.add(DidlItem(
         serverUdn: serverUdn,
+        restricted: restricted,
+        refId: e.getAttribute('refID'),
         id: common.id,
         parentId: common.parentId,
         title: common.title,

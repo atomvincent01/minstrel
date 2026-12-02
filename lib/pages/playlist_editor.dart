@@ -19,12 +19,15 @@ class PlaylistEditor extends StatefulWidget {
 class _PlaylistEditorState extends State<PlaylistEditor> {
   List<DidlItem> _original = const [];
   List<DidlItem> _tracks = [];
+  List<DidlItem>? _intended;
   bool _loading = false;
   bool _writing = false;
   bool _unsupportedOrder = false;
   String? _error;
 
-  bool get _canReorder => !_unsupportedOrder && widget.actions.contains(ContentDirectory.reorderPlaylistAction);
+  bool get _nativeReorder => widget.actions.contains(ContentDirectory.reorderPlaylistAction);
+  bool get _canReorder => !_unsupportedOrder && (_nativeReorder ||
+      (_original.length > 1 && ContentDirectory.supportsReferenceReorder(widget.actions)));
   bool get _canDelete => widget.actions.contains(ContentDirectory.deletePlaylistAction);
   static List<String> _ids(List<DidlItem> tracks) => [for (final track in tracks) track.id];
 
@@ -42,18 +45,20 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     });
     try {
       final tracks = <DidlItem>[];
-      final ids = <String>{};
-      await for (final page in widget.directory.browseAll(id)) {
+      await for (final entry in widget.directory.playlistEntries(id)) {
         if (!mounted) return;
-        for (final entry in page) {
-          if (entry is! DidlItem || entry.parentId != id || entry.id.isEmpty ||
-              entry.id.contains(',') || !ids.add(entry.id)) {
-            throw const FormatException('Missing or ambiguous playlist entry ID');
-          }
-          tracks.add(entry);
-        }
+        tracks.add(entry);
       }
       if (!mounted) return;
+      _unsupportedOrder = _nativeReorder
+          ? tracks.any((entry) => entry.id.contains(','))
+          : ContentDirectory.supportsReferenceReorder(widget.actions) &&
+              !ContentDirectory.canReorderReferences(id, tracks);
+      final intended = _intended;
+      if (intended != null && listEquals(
+          [for (final entry in intended) entry.refId], [for (final entry in tracks) entry.refId])) {
+        _intended = null;
+      }
       _original = tracks;
       _tracks = [...tracks];
     } on Object catch (e) {
@@ -84,8 +89,10 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     try {
       if (operation == PlaylistEditResult.deleted) {
         await widget.directory.deletePlaylist(widget.playlist.id);
-      } else {
+      } else if (_nativeReorder) {
         await widget.directory.reorderPlaylist(widget.playlist.id, _ids(_original), _ids(_tracks));
+      } else {
+        await widget.directory.reorderPlaylistReferences(widget.playlist.id, _original, _tracks);
       }
       if (mounted) Navigator.pop(context, operation);
     } on Object catch (e) {
@@ -93,6 +100,19 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       if (!mounted) return;
       setState(() {
         _writing = false;
+        if (operation == PlaylistEditResult.saved && !_nativeReorder) {
+          _intended = List.of(_tracks);
+          _error = switch (e) {
+            PlaylistReferenceException(failure: PlaylistReferenceFailure.stale) =>
+              'The playlist changed on the server. Reload to see its current order.',
+            PlaylistReferenceException(failure: PlaylistReferenceFailure.unsupported) =>
+              'This server cannot reorder these playlist entries. Reload to check the playlist.',
+            PlaylistReferenceException(failure: PlaylistReferenceFailure.unconfirmed) =>
+              'The save may be incomplete. Reload to see which entries are on the server.',
+            _ => 'Could not read the playlist before saving. Reload to check the playlist.',
+          };
+          return;
+        }
         final reorderError = e is UpnpActionException && e.action == ContentDirectory.reorderPlaylistAction
             ? e.code : null;
         if (reorderError == 801) {
@@ -106,6 +126,29 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       });
     }
   }
+
+  ListTile _trackRow(DidlItem track, int index, {Widget? handle}) => ListTile(
+    key: ValueKey(track.id),
+    leading: Text('${index + 1}'),
+    title: Text(track.title),
+    subtitle: track.performer == null ? null : Text(track.performer!),
+    trailing: handle,
+  );
+
+  Future<void> _showIntendedOrder(List<DidlItem> draft) => showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('Intended order'),
+      content: SizedBox(
+        width: 420,
+        height: 360,
+        child: ListView.builder(itemCount: draft.length, itemBuilder: (_, i) => _trackRow(draft[i], i)),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -142,6 +185,9 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
               content: Text(_error!),
               actions: [TextButton(onPressed: _load, child: const Text('Reload'))],
             ),
+          if (_intended case final draft?)
+            Align(alignment: Alignment.centerRight,
+                child: TextButton(onPressed: () => _showIntendedOrder(draft), child: const Text('Intended order'))),
           if (_unsupportedOrder)
             const Padding(padding: EdgeInsets.all(16), child: Text('The server cannot reorder this playlist format.')),
           if (ready && _tracks.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('Empty playlist')),
@@ -154,12 +200,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
               },
               itemBuilder: (context, index) {
                 final track = _tracks[index];
-                return ListTile(
-                  key: ValueKey(track.id),
-                  leading: Text('${index + 1}'),
-                  title: Text(track.title),
-                  subtitle: track.performer == null ? null : Text(track.performer!),
-                  trailing: !_canReorder ? null : ReorderableDragStartListener(
+                return _trackRow(track, index,
+                  handle: !_canReorder ? null : ReorderableDragStartListener(
                     key: ValueKey('drag-${track.id}'),
                     index: index,
                     enabled: reorder,

@@ -13,7 +13,7 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
   final server = app.registry.server(udn);
   if (server == null) return null;
   return _playlistAction(context, server.contentDirectory.playlistActions(),
-      supports: (actions) => actions.contains('CreateReference'),
+      supports: (actions) => actions.contains(ContentDirectory.createReferenceAction),
       icon: Icons.playlist_add_outlined, label: 'Add to server playlist',
       open: (_) => showPlaylistPicker(context, server, track));
 }
@@ -96,7 +96,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     final current = _path.lastOrNull;
     final ancestors = {'0', ..._path.map((f) => f.id)};
     final actions = await _actions;
-    if (!actions.contains('CreateReference')) {
+    if (!actions.contains(ContentDirectory.createReferenceAction)) {
       throw UnsupportedError('This server does not support adding tracks to playlists.');
     }
     final folder = previous == null && actions.contains('CreateObject')

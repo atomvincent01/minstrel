@@ -9,8 +9,9 @@ class BrowseResult {
   final List<DidlObject> objects;
   final int totalMatches;
   final int updateId;
+  final int? numberReturned;
 
-  const BrowseResult(this.objects, this.totalMatches, this.updateId);
+  const BrowseResult(this.objects, this.totalMatches, this.updateId, {this.numberReturned});
 
   /// Some servers return short pages or report 0 when the total is unknown.
   int? nextStart(int start) {
@@ -19,10 +20,23 @@ class BrowseResult {
   }
 }
 
+enum PlaylistReferenceFailure { stale, unsupported, unconfirmed }
+
+class PlaylistReferenceException implements Exception {
+  final PlaylistReferenceFailure failure;
+  final Object? cause;
+
+  const PlaylistReferenceException(this.failure, [this.cause]);
+
+  @override
+  String toString() => 'Playlist reference reorder: ${failure.name}${cause == null ? '' : ' ($cause)'}';
+}
+
 /// ContentDirectory:1 client.
 class ContentDirectory {
   static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
   static const deletePlaylistAction = 'DestroyObject';
+  static const createReferenceAction = 'CreateReference';
   final SoapClient _soap;
   final UpnpService service;
   Future<Set<String>>? _playlistActions;
@@ -75,14 +89,38 @@ class ContentDirectory {
   /// All children of [objectId], fetched page by page. Servers may return
   /// fewer than requested per page, and some report TotalMatches as 0 when
   /// unknown, so paging stops on an empty page.
-  Stream<List<DidlObject>> browseAll(String objectId, {int pageSize = 200}) async* {
+  Stream<List<DidlObject>> browseAll(String objectId, {int pageSize = 200}) =>
+      _browsePages(objectId, pageSize).map((page) => page.objects).where((objects) => objects.isNotEmpty);
+
+  Stream<BrowseResult> _browsePages(String objectId, int pageSize) async* {
     var start = 0;
     while (true) {
       final page = await browse(objectId, start: start, count: pageSize);
-      if (page.objects.isNotEmpty) yield page.objects;
+      yield page;
       final next = page.nextStart(start);
       if (next == null) return;
       start = next;
+    }
+  }
+
+  /// Complete, ordered occurrences. Stopping the stream also stops paging.
+  Stream<DidlItem> playlistEntries(String playlistId) async* {
+    final seen = <String>{};
+    BrowseResult? first;
+    await for (final page in _browsePages(playlistId, 200)) {
+      first ??= page;
+      if (page.updateId != first.updateId || page.totalMatches != first.totalMatches ||
+          (page.numberReturned != null && page.numberReturned != page.objects.length) ||
+          (page.totalMatches > 0 && (seen.length + page.objects.length > page.totalMatches || page.objects.isEmpty))) {
+        throw const FormatException('Playlist changed or the server returned an incomplete page');
+      }
+      for (final entry in page.objects) {
+        if (entry is! DidlItem || entry.parentId != playlistId ||
+            entry.id.trim().isEmpty || entry.id == playlistId || !seen.add(entry.id)) {
+          throw const FormatException('Missing or ambiguous playlist entry ID');
+        }
+        yield entry;
+      }
     }
   }
 
@@ -141,6 +179,21 @@ class ContentDirectory {
         Error.throwWithStackTrace(error, stack);
       });
 
+  static bool supportsReferenceReorder(Set<String> actions) =>
+      actions.contains(createReferenceAction) && actions.contains(deletePlaylistAction);
+
+  static bool canReorderReferences(String playlistId, List<DidlItem> entries) {
+    final unavailable = {'0', '-1'};
+    if (playlistId.trim().isEmpty || !unavailable.add(playlistId)) return false;
+    for (final entry in entries) {
+      if (entry.restricted || entry.parentId != playlistId || entry.id.trim().isEmpty ||
+          !unavailable.add(entry.id) || (entry.refId?.trim().isEmpty ?? true)) {
+        return false;
+      }
+    }
+    return entries.every((entry) => !unavailable.contains(entry.refId));
+  }
+
   /// Creates an empty playlist and returns its server-assigned object ID.
   Future<String> createPlaylist(String folderId, String title) => _writePlaylist(
         'CreateObject',
@@ -155,7 +208,7 @@ class ContentDirectory {
 
   /// Appends a track from this server and returns the new reference's ID.
   Future<String> addToPlaylist(String playlistId, String trackId) => _writePlaylist(
-        'CreateReference', {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
+        createReferenceAction, {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
       );
 
   /// Reorders individual entries in one request. A track can occur more than once.
@@ -167,9 +220,91 @@ class ContentDirectory {
     });
   }
 
+  /// Keeps the longest prefix of the requested order that already occurs in
+  /// sequence. Appends and verifies the other references before deleting any
+  /// originals. A lost response can mean a write succeeded; never retry it.
+  Future<void> reorderPlaylistReferences(String playlistId, List<DidlItem> original, List<DidlItem> ordered) async {
+    if (!canReorderReferences(playlistId, original)) {
+      throw const PlaylistReferenceException(PlaylistReferenceFailure.unsupported);
+    }
+    final expected = {for (final entry in original) entry.id: entry.refId!};
+    final order = [for (final entry in ordered) entry.id];
+    if (order.length != expected.length || order.toSet().length != order.length ||
+        !order.every(expected.containsKey)) {
+      throw ArgumentError('The requested order must contain each original occurrence once');
+    }
+    if (!supportsReferenceReorder(await playlistActions())) {
+      throw const PlaylistReferenceException(PlaylistReferenceFailure.unsupported);
+    }
+    final container = await metadata(playlistId);
+    if (container is! DidlContainer || container.id != playlistId || !container.isWritablePlaylist) {
+      throw const PlaylistReferenceException(PlaylistReferenceFailure.unsupported);
+    }
+
+    Future<void> verify() async {
+      final current = await playlistEntries(playlistId).toList();
+      if (!canReorderReferences(playlistId, current)) {
+        throw const PlaylistReferenceException(PlaylistReferenceFailure.unsupported);
+      }
+      final pairs = expected.entries.iterator;
+      if (current.length != expected.length || !current.every((entry) =>
+          pairs.moveNext() && pairs.current.key == entry.id && pairs.current.value == entry.refId)) {
+        throw const PlaylistReferenceException(PlaylistReferenceFailure.stale);
+      }
+    }
+
+    await verify();
+    var kept = 0;
+    final replaced = <String>[];
+    for (final id in expected.keys) {
+      if (id == order[kept]) {
+        kept++;
+      } else {
+        replaced.add(id);
+      }
+    }
+    if (replaced.isEmpty) return;
+
+    final usedIds = {'0', '-1', playlistId, ...expected.keys, ...expected.values};
+    var appended = 0;
+    try {
+      for (final id in order.skip(kept)) {
+        final source = expected[id]!;
+        final newId = await addToPlaylist(playlistId, source);
+        if (newId.trim().isEmpty || !usedIds.add(newId)) {
+          throw const FormatException('Server returned an ambiguous reference ID');
+        }
+        expected[newId] = source;
+        appended++;
+      }
+      await verify();
+      for (final id in replaced.reversed) {
+        // A server can rebuild its children on deletion. Check the next ID
+        // still identifies the intended reference before sending DestroyObject.
+        if (id != replaced.last) {
+          final target = await metadata(id);
+          if (target is! DidlItem || target.id != id || target.parentId != playlistId ||
+              target.restricted || target.refId != expected[id]) {
+            throw const FormatException('Playlist reference changed during removal');
+          }
+        }
+        await destroyObject(id);
+        expected.remove(id);
+      }
+      await verify();
+    } on Object catch (error) {
+      if (appended == 0 && error is UpnpActionException && const {401, 713}.contains(error.code)) {
+        throw PlaylistReferenceException(PlaylistReferenceFailure.unsupported, error);
+      }
+      throw PlaylistReferenceException(PlaylistReferenceFailure.unconfirmed, error);
+    }
+  }
+
   /// Deletes this playlist container on its originating server.
-  Future<void> deletePlaylist(String playlistId) async {
-    await _invoke(deletePlaylistAction, {'ObjectID': playlistId});
+  Future<void> deletePlaylist(String playlistId) => destroyObject(playlistId);
+
+  Future<void> destroyObject(String objectId) async {
+    await _invoke(deletePlaylistAction, {'ObjectID': objectId});
   }
 
   Future<Map<String, String>> _invoke(String action, Map<String, Object> args) =>
@@ -191,6 +326,7 @@ class ContentDirectory {
       xml.trim().isEmpty ? const [] : parseDidlLite(xml, base: service.controlUrl, serverUdn: service.deviceUdn),
       int.tryParse(r['TotalMatches'] ?? '') ?? 0,
       int.tryParse(r['UpdateID'] ?? '') ?? 0,
+      numberReturned: int.tryParse(r['NumberReturned'] ?? ''),
     );
   }
 }

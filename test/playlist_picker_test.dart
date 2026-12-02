@@ -9,14 +9,22 @@ import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+String _playlistXml(String id, {bool restricted = false}) =>
+    '<container id="$id" restricted="${restricted ? 1 : 0}"><dc:title>Mix</dc:title>'
+    '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>';
+
 class _Directory extends ContentDirectory {
   final writes = <(String, String, String)>[];
   final browseRequests = <(String, int)>[];
   final actions = {'CreateObject', 'CreateReference'};
   int probes = 0;
   bool refuseAppend = false;
+  bool prependReferences = false;
   bool shortPages = false;
   final entries = ['101', '102', '103', '104'];
+  final sources = {'101': '42', '102': '17', '103': '42', '104': '29'};
+  String? restrictedEntry;
+  void Function()? afterRemoval;
   Object? writeError;
   Completer<void>? reading;
 
@@ -35,7 +43,20 @@ class _Directory extends ContentDirectory {
   }
 
   @override
-  Future<DidlObject?> metadata(String id) async => null;
+  Future<DidlObject?> metadata(String id) async {
+    final playlist = id.endsWith('/mix');
+    if (!playlist && !entries.contains(id)) return null;
+    final xml = playlist ? _playlistXml(id) : _entryXml('Private/mix', id);
+    return parseDidlLite(wrapDidlLite(xml)).single;
+  }
+
+  String _entryXml(String playlistId, String entry) {
+    final source = sources[entry];
+    final title = source == '42' ? 'Same recording' : 'Recording ${source ?? entry}';
+    return '<item id="$entry" parentID="$playlistId" restricted="${entry == restrictedEntry ? 1 : 0}"'
+        '${source == null ? '' : ' refID="$source"'}><dc:title>$title</dc:title>'
+        '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>';
+  }
 
   @override
   Future<BrowseResult> browse(String id, {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
@@ -52,10 +73,8 @@ class _Directory extends ContentDirectory {
                   )
                   .join()
             : id.endsWith('/mix')
-              ? entries.map((entry) => '<item id="$entry" parentID="$id" refID="42">'
-                  '<dc:title>Same recording</dc:title></item>').join()
-              : '<container id="$id/mix" restricted="0"><dc:title>Mix</dc:title>'
-                  '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>',
+              ? entries.map((entry) => _entryXml(id, entry)).join()
+              : _playlistXml('$id/mix'),
       ),
     );
     return BrowseResult(children.skip(start).take(shortPages ? 1 : count).toList(), children.length, 1);
@@ -71,7 +90,10 @@ class _Directory extends ContentDirectory {
   Future<String> addToPlaylist(String playlistId, String trackId) async {
     writes.add(('append', playlistId, trackId));
     if (refuseAppend) throw UpnpActionException('CreateReference', code: 713);
-    return 'reference';
+    final id = 'reference-${writes.length}';
+    entries.insert(prependReferences ? 0 : entries.length, id);
+    sources[id] = trackId;
+    return id;
   }
 
   @override
@@ -82,9 +104,15 @@ class _Directory extends ContentDirectory {
   }
 
   @override
-  Future<void> deletePlaylist(String playlistId) async {
-    writes.add(('delete', playlistId, ''));
+  Future<void> destroyObject(String objectId) async {
+    writes.add(('delete', objectId, ''));
     if (writeError case final error?) throw error;
+    if (objectId == 'Private/mix') {
+      entries.clear();
+    } else {
+      if (!entries.remove(objectId)) throw StateError('Unknown playlist occurrence $objectId');
+      afterRemoval?.call();
+    }
   }
 }
 
@@ -161,13 +189,17 @@ void main() {
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
       bool restricted = false, VoidCallback? onDeleted}) async {
     await app.serverPlaylists.setEnabled(optIn);
-    final playlist = parseDidlLite(wrapDidlLite('<container id="Private/mix" restricted="${restricted ? 1 : 0}">'
-        '<dc:title>Mix</dc:title><upnp:class>${DidlContainer.playlistClass}</upnp:class></container>')).single
+    final playlist = parseDidlLite(wrapDidlLite(_playlistXml('Private/mix', restricted: restricted))).single
         as DidlContainer;
     await launch(tester, (context) {
       final action = editServerPlaylistAction(context, target ?? server, playlist, onDeleted ?? () {});
       showDialog<void>(context: context, builder: (_) => SimpleDialog(children: [?action]));
     });
+  }
+
+  Future<void> edit(WidgetTester tester, {VoidCallback? onDeleted}) async {
+    await editMenu(tester, onDeleted: onDeleted);
+    await tap(tester, 'Edit server playlist');
   }
 
   Future<void> move(WidgetTester tester, String id, String pastId) async {
@@ -183,32 +215,157 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('multiple moves preserve individual occurrences; Save writes once', (tester) async {
-    directory.actions.add(ContentDirectory.reorderPlaylistAction);
+  List<String> visibleOrder(WidgetTester tester) => [...directory.entries]
+    ..sort((a, b) => tester.getTopLeft(find.byKey(ValueKey(a))).dy.compareTo(
+        tester.getTopLeft(find.byKey(ValueKey(b))).dy));
+
+  Future<void> moveToIndex(WidgetTester tester, int from, int to) async {
+    final list = tester.widget<ReorderableListView>(find.byType(ReorderableListView));
+    list.onReorderItem!(from, to);
+    await tester.pump();
+  }
+
+  testWidgets('multiple moves preserve individual occurrences and prefer native reorder', (tester) async {
+    directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
     directory.shortPages = true;
-    await editMenu(tester);
-    await tap(tester, 'Edit server playlist');
-    expect(find.text('Same recording'), findsNWidgets(4));
-    expect(find.byTooltip('Delete playlist'), findsNothing);
-    List<String> visibleOrder() => [...directory.entries]
-      ..sort((a, b) => tester.getTopLeft(find.byKey(ValueKey(a))).dy.compareTo(
-          tester.getTopLeft(find.byKey(ValueKey(b))).dy));
+    await edit(tester);
+    expect(find.text('Same recording'), findsNWidgets(2));
+    expect(find.text('Recording 17'), findsOneWidget);
+    expect(find.text('Recording 29'), findsOneWidget);
+    expect(find.byTooltip('Delete playlist'), findsOneWidget);
     await move(tester, '101', '103');
-    final first = visibleOrder();
+    final first = visibleOrder(tester);
     expect(first, isNot(directory.entries));
     await move(tester, '104', '101');
-    final second = visibleOrder();
+    final second = visibleOrder(tester);
     expect(second, isNot(first));
     expect(directory.writes, isEmpty);
     await tap(tester, 'Save');
     expect(directory.writes, [('Private/mix', '101,102,103,104', second.join(','))]);
   });
 
+  testWidgets('standard reorder keeps duplicates and deletes only the replaced occurrences', (tester) async {
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    directory.shortPages = true;
+    await edit(tester);
+    await moveToIndex(tester, 3, 0);
+    expect(visibleOrder(tester), ['104', '101', '102', '103']);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.writes.take(3), [
+      ('append', 'Private/mix', '42'),
+      ('append', 'Private/mix', '17'),
+      ('append', 'Private/mix', '42'),
+    ]);
+    expect(directory.writes.skip(3), unorderedEquals([
+      ('delete', '101', ''), ('delete', '102', ''), ('delete', '103', ''),
+    ]));
+    expect(directory.entries, ['104', 'reference-1', 'reference-2', 'reference-3']);
+    expect(directory.entries.map((id) => directory.sources[id]), ['29', '42', '17', '42']);
+    expect(find.text('Save'), findsNothing);
+  });
+
+  for (final unsafe in ['restricted entry', 'missing refID', 'refID identifies another entry']) {
+    testWidgets('standard reorder stays unavailable for $unsafe', (tester) async {
+      directory.actions.add(ContentDirectory.deletePlaylistAction);
+      switch (unsafe) {
+        case 'restricted entry':
+          directory.restrictedEntry = '103';
+        case 'missing refID':
+          directory.sources.remove('103');
+        default:
+          directory.sources['103'] = '101';
+      }
+      await edit(tester);
+      expect(find.byKey(const ValueKey('drag-101')), findsNothing);
+      expect(find.text('Save'), findsNothing);
+      expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.delete_outline)).onPressed, isNotNull);
+      expect(directory.writes, isEmpty);
+    });
+  }
+
+  testWidgets('standard reorder detects a changed source under the same occurrence ID before writing', (tester) async {
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    await edit(tester);
+    await move(tester, '101', '103');
+    directory.sources['103'] = '99';
+    await tap(tester, 'Save');
+    expect(find.textContaining('changed on the server'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Reload');
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNull);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('a server that prepends references keeps every original playlist occurrence', (tester) async {
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    directory.prependReferences = true;
+    await edit(tester);
+    final oldIds = [...directory.entries];
+    await move(tester, '104', '101');
+    await tap(tester, 'Save');
+    expect(find.text('Reload'), findsOneWidget);
+    expect(directory.writes, isNotEmpty);
+    expect(directory.writes.map((write) => write.$1), everyElement('append'));
+    expect(directory.entries, containsAllInOrder(oldIds));
+  });
+
+  testWidgets('a lost removal reply stops standard writes and reloads the actual occurrences', (tester) async {
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    directory.afterRemoval = () => throw StateError('Lost reply after removal');
+    await edit(tester);
+    await moveToIndex(tester, 3, 0);
+    await tap(tester, 'Save');
+    expect(find.text('Reload'), findsOneWidget);
+    final saveButtons = tester.widgetList<TextButton>(find.widgetWithText(TextButton, 'Save'));
+    expect(saveButtons.map((button) => button.onPressed), everyElement(isNull));
+    expect(directory.writes.where((write) => write.$1 == 'append'), hasLength(3));
+    final removed = directory.writes.where((write) => write.$1 == 'delete').single.$2;
+    expect(directory.entries, isNot(contains(removed)));
+    final writesBeforeReload = [...directory.writes];
+    directory.afterRemoval = null;
+    for (final reload in [false, true]) {
+      if (reload) await tap(tester, 'Reload');
+      await tap(tester, 'Intended order');
+      final rows = find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListTile));
+      expect(tester.widgetList<ListTile>(rows).map((tile) => (tile.title as Text).data),
+          ['Recording 29', 'Same recording', 'Recording 17', 'Same recording']);
+      await tap(tester, 'Close');
+      expect(directory.writes, writesBeforeReload);
+    }
+    expect(find.byKey(ValueKey(removed)), findsNothing);
+    expect(tester.widget<ReorderableListView>(find.byType(ReorderableListView)).itemCount, directory.entries.length);
+    expect(find.byKey(ValueKey(directory.entries.first)), findsOneWidget);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNull);
+    final targetSources = [directory.entries[1], directory.entries.first, ...directory.entries.skip(2)]
+        .map((id) => directory.sources[id]).toList();
+    await moveToIndex(tester, 1, 0);
+    await tap(tester, 'Save');
+    expect(find.text('Reload'), findsNothing);
+    expect(find.text('Save'), findsNothing);
+    expect(directory.entries.map((id) => directory.sources[id]), targetSources);
+  });
+
+  testWidgets('reassigned child IDs after one removal stop all further destruction', (tester) async {
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    final oldIds = directory.entries.toSet();
+    directory.afterRemoval = () {
+      for (final id in directory.entries.where(oldIds.contains)) {
+        directory.sources[id] = 'reassigned-$id';
+      }
+    };
+    await edit(tester);
+    await move(tester, '104', '101');
+    await tap(tester, 'Save');
+    expect(find.textContaining('save may be incomplete'), findsOneWidget);
+    expect(directory.writes.where((write) => write.$1 == 'delete'), hasLength(1));
+    expect(directory.entries.where(oldIds.contains), hasLength(3));
+  });
+
   testWidgets('cancelling a draft and cancelling deletion keep the file intact', (tester) async {
     directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
     var removed = false;
-    await editMenu(tester, onDeleted: () => removed = true);
-    await tap(tester, 'Edit server playlist');
+    await edit(tester, onDeleted: () => removed = true);
     await move(tester, '101', '103');
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNotNull);
     await tester.tap(find.byTooltip('Delete playlist'));
@@ -222,11 +379,11 @@ void main() {
   });
 
   testWidgets('deletion alone is available for an empty playlist and requires confirmation', (tester) async {
+    directory.actions.remove('CreateReference');
     directory.actions.add(ContentDirectory.deletePlaylistAction);
     directory.entries.clear();
     var removed = false;
-    await editMenu(tester, onDeleted: () => removed = true);
-    await tap(tester, 'Edit server playlist');
+    await edit(tester, onDeleted: () => removed = true);
     expect(find.text('Empty playlist'), findsOneWidget);
     expect(find.text('Save'), findsNothing);
     await tester.tap(find.byTooltip('Delete playlist'));
@@ -243,15 +400,17 @@ void main() {
       directory.writeError = conflict
           ? UpnpActionException(ContentDirectory.reorderPlaylistAction, code: 800)
           : Exception('Lost reply');
-      await editMenu(tester);
-      await tap(tester, 'Edit server playlist');
+      await edit(tester);
+      expect(find.byTooltip('Delete playlist'), findsNothing);
       await move(tester, '101', '103');
       await tap(tester, 'Save');
       expect(find.textContaining(conflict ? 'changed on the server' : 'Could not confirm'), findsOneWidget);
       await tap(tester, 'Save');
       directory.entries.removeLast();
       await tap(tester, 'Reload');
-      expect(find.text('Same recording'), findsNWidgets(3));
+      expect(find.text('Same recording'), findsNWidgets(2));
+      expect(find.text('Recording 17'), findsOneWidget);
+      expect(find.text('Recording 29'), findsNothing);
       expect(directory.writes, hasLength(1));
     });
   }
@@ -276,8 +435,7 @@ void main() {
   testWidgets('an unsupported order restores the original list and still allows confirmed deletion', (tester) async {
     directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
     directory.writeError = UpnpActionException(ContentDirectory.reorderPlaylistAction, code: 801);
-    await editMenu(tester);
-    await tap(tester, 'Edit server playlist');
+    await edit(tester);
     await move(tester, '101', '103');
     await tap(tester, 'Save');
     expect(find.text('The server cannot reorder this playlist format.'), findsOneWidget);
