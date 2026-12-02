@@ -20,15 +20,32 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
       open: (_) => showPlaylistPicker(context, server, track));
 }
 
-/// Editing and deletion use the selected container on a direct local connection.
+/// Playlist management uses the selected container on a direct local connection.
 Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist) {
   if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value ||
       server.homeId != null || server.via != null) {
     return null;
   }
   final directory = server.contentDirectory;
-  final actions = isLocalAddress(directory.service.controlUrl.authority)
-      .then<Set<String>>((local) => local ? directory.playlistActions() : const <String>{});
+  final actions = isLocalAddress(directory.service.controlUrl.authority).then((local) async {
+    if (!local) return const <String>{};
+    final advertised = await directory.playlistActions();
+    return server.device.isGerbera ? advertised : advertised.difference({ContentDirectory.reorderPlaylistAction});
+  });
+  Future<void> change({required bool rename}) async {
+    try {
+      if (!await confirmPlaylistChange(context, directory, playlist, rename: rename)) return;
+    } on Object catch (e) {
+      debugPrint('Could not confirm playlist change: $e');
+      if (context.mounted) {
+        final message = rename && e is UpnpActionException && e.code == 702
+            ? 'The playlist name changed on the server. Refreshing the folder.'
+            : 'Could not confirm ${rename ? 'the new name' : 'deletion'}. Refreshing the folder.';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+    server.playlistChanged(playlist.parentId, playlist.id);
+  }
   return Column(mainAxisSize: MainAxisSize.min, children: [
     _playlistAction(context, actions,
       supports: (names) => names.contains(ContentDirectory.reorderPlaylistAction) ||
@@ -41,19 +58,13 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
         if (result != null) server.playlistChanged(playlist.parentId, playlist.id);
       }),
     _playlistAction(context, actions,
+      supports: (names) => names.contains(ContentDirectory.renamePlaylistAction),
+      icon: Icons.drive_file_rename_outline, label: 'Rename playlist…',
+      open: (_) => change(rename: true)),
+    _playlistAction(context, actions,
       supports: (names) => names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.delete_outline, label: 'Delete playlist',
-      open: (_) async {
-        try {
-          if (!await deleteServerPlaylist(context, directory, playlist)) return;
-        } on Object catch (e) {
-          debugPrint('Could not confirm playlist deletion: $e');
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not confirm deletion. Refreshing the folder.')));
-          }
-        }
-        server.playlistChanged(playlist.parentId, playlist.id);
-      }),
+      open: (_) => change(rename: false)),
   ]);
 }
 

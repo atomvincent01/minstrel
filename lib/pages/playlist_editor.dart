@@ -4,36 +4,63 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 enum PlaylistEditResult { saved, deleted }
 
-/// Confirms and submits a single deletion from either the folder menu or the editor.
-Future<bool> deleteServerPlaylist(BuildContext context, ContentDirectory directory, DidlContainer playlist) async {
-  var deleting = false;
+Future<bool> deleteServerPlaylist(BuildContext context, ContentDirectory directory, DidlContainer playlist) =>
+    confirmPlaylistChange(context, directory, playlist, rename: false);
+
+/// Confirms a single server write. Both the playlist menu and the editor use this dialog.
+Future<bool> confirmPlaylistChange(BuildContext context, ContentDirectory directory, DidlContainer playlist,
+    {required bool rename}) async {
+  var writing = false;
+  var name = playlist.title;
+  String? nameError;
   Object? failure;
-  final deleted = await showDialog<bool>(
+  final changed = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (dialog) => StatefulBuilder(builder: (_, update) => PopScope(
-      canPop: !deleting,
+      canPop: !writing,
       child: AlertDialog(
-        title: const Text('Delete playlist?'),
-        content: Text('Delete “${playlist.title}” from the server?'),
+        scrollable: true,
+        title: Text(rename ? 'Rename playlist' : 'Delete playlist?'),
+        content: rename ? TextFormField(
+          initialValue: playlist.title,
+          autofocus: true,
+          enabled: !writing,
+          decoration: InputDecoration(labelText: 'Playlist name', errorText: nameError, errorMaxLines: 3),
+          onChanged: (value) => update(() {
+            name = value.trim();
+            nameError = null;
+          }),
+        ) : Text('Delete “${playlist.title}” from the server?'),
         actions: [
-          TextButton(onPressed: deleting ? null : () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-          FilledButton(onPressed: deleting ? null : () async {
-            if (deleting) return;
-            update(() => deleting = true);
+          TextButton(onPressed: writing ? null : () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: writing || (rename && (name.isEmpty || name == playlist.title || nameError != null)) ? null : () async {
+            if (writing) return;
+            update(() => writing = true);
             try {
-              await directory.deletePlaylist(playlist.id);
+              if (rename) {
+                await directory.renamePlaylist(playlist.id, playlist.title, name);
+              } else {
+                await directory.deletePlaylist(playlist.id);
+              }
             } on Object catch (e) {
+              if (rename && e is UpnpActionException && e.code == 703 && dialog.mounted) {
+                update(() {
+                  writing = false;
+                  nameError = 'Choose another name. This name is invalid or already in use.';
+                });
+                return;
+              }
               failure = e;
             }
             if (dialog.mounted) Navigator.pop(dialog, failure == null);
-          }, child: Text(deleting ? 'Deleting…' : 'Delete')),
+          }, child: Text(rename ? (writing ? 'Renaming…' : 'Rename') : (writing ? 'Deleting…' : 'Delete'))),
         ],
       ),
     )),
   );
   if (failure case final error?) throw error;
-  return deleted == true;
+  return changed == true;
 }
 
 /// Edits one server playlist. Reordering working rows never changes the playback queue.

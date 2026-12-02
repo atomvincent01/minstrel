@@ -115,6 +115,12 @@ class _Directory extends ContentDirectory {
   }
 
   @override
+  Future<void> renamePlaylist(String playlistId, String currentTitle, String newTitle) async {
+    writes.add((playlistId, currentTitle, newTitle));
+    if (writeError case final error?) throw error;
+  }
+
+  @override
   Future<void> destroyObject(String objectId) async {
     writes.add(('delete', objectId, ''));
     if (writeError case final error?) throw error;
@@ -149,6 +155,15 @@ void main() {
   late DidlItem track;
   final registry = _Registry();
   late _Services app;
+
+  MediaServer makeServer({required bool gerbera}) => MediaServer(
+    UpnpDevice.parseAll(
+      '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+      '<UDN>uuid:test</UDN><friendlyName>Server</friendlyName>'
+      '${gerbera ? "<modelName>Gerbera</modelName><manufacturer>Gerbera Contributors</manufacturer>" : ""}'
+      '</device></root>', Uri.parse('http://server/'),
+    ).single, directory,
+  );
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     app = _Services(await SharedPreferences.getInstance(), registry);
@@ -157,14 +172,7 @@ void main() {
   setUp(() async {
     await app.serverPlaylists.setEnabled(false);
     directory = _Directory();
-    server = MediaServer(
-      UpnpDevice.parseAll(
-        '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
-        '<UDN>uuid:test</UDN><friendlyName>Server</friendlyName></device></root>',
-        Uri.parse('http://server/'),
-      ).single,
-      directory,
-    );
+    server = makeServer(gerbera: true);
     registry.source = server;
     track = parseDidlLite(wrapDidlLite('<item id="42"><dc:title>Track</dc:title>'
         '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>'), serverUdn: server.udn).single as DidlItem;
@@ -206,23 +214,23 @@ void main() {
   }
 
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
-      bool restricted = false, VoidCallback? onDeleted}) async {
+      bool restricted = false, VoidCallback? onChanged}) async {
     await app.serverPlaylists.setEnabled(optIn);
     final playlist = parseDidlLite(wrapDidlLite(_playlistXml('Private/mix', restricted: restricted))).single
         as DidlContainer;
+    final source = target ?? server;
+    if (onChanged != null) {
+      final subscription = source.changesToPlaylistFolder(playlist.id).listen((_) => onChanged());
+      addTearDown(subscription.cancel);
+    }
     await launch(tester, (context) {
-      final source = target ?? server;
-      if (onDeleted != null) {
-        final subscription = source.changesToPlaylistFolder(playlist.id).listen((_) => onDeleted());
-        addTearDown(subscription.cancel);
-      }
       final action = serverPlaylistMenu(context, source, playlist);
       showDialog<void>(context: context, builder: (_) => SimpleDialog(children: [?action]));
     });
   }
 
   Future<void> edit(WidgetTester tester, {VoidCallback? onDeleted}) async {
-    await editMenu(tester, onDeleted: onDeleted);
+    await editMenu(tester, onChanged: onDeleted);
     await tap(tester, 'Edit playlist');
   }
 
@@ -268,8 +276,9 @@ void main() {
     expect(directory.writes, [('Private/mix', '101,102,103,104', second.join(','))]);
   });
 
-  testWidgets('standard reorder keeps duplicates and deletes only the replaced occurrences', (tester) async {
-    directory.actions.add(ContentDirectory.deletePlaylistAction);
+  testWidgets('another server uses standard reordering even when it lists the Gerbera extension', (tester) async {
+    registry.source = server = makeServer(gerbera: false);
+    directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.reorderPlaylistAction]);
     directory.shortPages = true;
     await edit(tester);
     await moveToIndex(tester, 3, 0);
@@ -407,7 +416,7 @@ void main() {
     directory.actions.add(ContentDirectory.deletePlaylistAction);
     directory.entries.clear();
     var removed = false;
-    await editMenu(tester, onDeleted: () => removed = true);
+    await editMenu(tester, onChanged: () => removed = true);
     expect(find.text('Edit playlist'), findsNothing);
     await tap(tester, 'Delete playlist');
     await tap(tester, 'Cancel');
@@ -476,15 +485,65 @@ void main() {
     expect(directory.writes.last, ('delete', 'Private/mix', ''));
   });
 
+  testWidgets('rename pre-fills the title and sends only a confirmed change to the selected playlist', (tester) async {
+    directory.actions.add(ContentDirectory.renamePlaylistAction);
+    var changed = 0;
+    await editMenu(tester, onChanged: () => changed++);
+    await tap(tester, 'Rename playlist…');
+    final field = find.byType(TextFormField);
+    final apply = find.widgetWithText(FilledButton, 'Rename');
+    expect(tester.widget<TextFormField>(field).initialValue, 'Mix');
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    await tester.enterText(field, '  ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    await tap(tester, 'Cancel');
+    expect(directory.writes, isEmpty);
+    expect(changed, 0);
+
+    await tap(tester, 'Open');
+    await tap(tester, 'Rename playlist…');
+    await tester.enterText(field, 'Taken');
+    await tester.pump();
+    directory.writeError = UpnpActionException(ContentDirectory.renamePlaylistAction, code: 703);
+    await tap(tester, 'Rename');
+    expect(find.textContaining('already in use'), findsOneWidget);
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    directory.writeError = null;
+    await tester.enterText(field, '  Hörprobe & Gäste  ');
+    await tester.pump();
+    await tap(tester, 'Rename');
+    expect(directory.writes, [('Private/mix', 'Mix', 'Taken'), ('Private/mix', 'Mix', 'Hörprobe & Gäste')]);
+    expect(changed, 1);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('a stale title refreshes the playlist without replaying the rename', (tester) async {
+    directory.actions.add(ContentDirectory.renamePlaylistAction);
+    directory.writeError = UpnpActionException(ContentDirectory.renamePlaylistAction, code: 702);
+    var changed = false;
+    await editMenu(tester, onChanged: () => changed = true);
+    await tap(tester, 'Rename playlist…');
+    await tester.enterText(find.byType(TextFormField), 'Next');
+    await tester.pump();
+    await tap(tester, 'Rename');
+    expect(directory.writes, [('Private/mix', 'Mix', 'Next')]);
+    expect(changed, isTrue);
+    expect(find.textContaining('name changed on the server'), findsOneWidget);
+  });
+
   for (final blocked in ['off', 'restricted', 'home', 'via', 'public', 'unsupported']) {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
       if (blocked == 'public') directory = _Directory(host: 'player.example.org');
-      if (blocked != 'unsupported') directory.actions.add(ContentDirectory.deletePlaylistAction);
+      if (blocked != 'unsupported') {
+        directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction]);
+      }
       final target = MediaServer(server.device, directory,
           homeId: blocked == 'home' ? 'remote' : null, via: blocked == 'via' ? 'remote' : null);
       await editMenu(tester, target: target, optIn: blocked != 'off', restricted: blocked == 'restricted');
       expect(find.text('Edit playlist'), findsNothing);
       expect(find.text('Delete playlist'), findsNothing);
+      expect(find.text('Rename playlist…'), findsNothing);
       expect(directory.probes, blocked == 'unsupported' ? 1 : 0);
     });
   }

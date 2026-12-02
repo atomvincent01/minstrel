@@ -118,7 +118,7 @@ void main() {
         expect(req.url, service.scpdUrl);
         if (++descriptions == 1) return http.Response('temporarily unavailable', 503);
         return http.Response('<scpd><actionList><action><name>CreateObject</name></action>'
-            '<action><name>CreateReference</name></action></actionList>'
+            '<action><name>CreateReference</name></action><action><name>UpdateObject</name></action></actionList>'
             '<serviceStateTable><stateVariable><name>DestroyObject</name></stateVariable></serviceStateTable>'
             '</scpd>', 200);
       }
@@ -139,6 +139,13 @@ void main() {
       } else if (action == 'CreateReference') {
         expect(args, {'ContainerID': 'play-1', 'ObjectID': 'track&42'});
         output = '<NewID>ref-1</NewID>';
+      } else if (action == ContentDirectory.renamePlaylistAction) {
+        expect(args, {
+          'ObjectID': 'play-1',
+          'CurrentTagValue': '<dc:title>März &lt;Live&gt; &amp; Mix</dc:title>',
+          'NewTagValue': r'<dc:title>Déjà\, vu \\ &amp; &lt;Jazz&gt;</dc:title>',
+        });
+        output = '';
       } else {
         expect(args, action == ContentDirectory.reorderPlaylistAction
             ? {'ContainerID': 'play-1', 'ExpectedOrder': '3,5,4', 'NewOrder': '5,4,3'}
@@ -150,14 +157,15 @@ void main() {
     await expectLater(cd.playlistActions(), throwsA(isA<http.ClientException>()));
     final pending = cd.playlistActions();
     expect(cd.playlistActions(), same(pending));
-    expect(await pending, {'CreateObject', 'CreateReference'});
+    expect(await pending, {'CreateObject', 'CreateReference', 'UpdateObject'});
     expect(cd.playlistActions(), same(pending));
     expect(descriptions, 2);
     final playlist = await cd.createPlaylist('folder&1', 'März <Live> & Mix');
     expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
     await cd.reorderPlaylist(playlist, ['3', '5', '4'], ['5', '4', '3']);
+    await cd.renamePlaylist(playlist, 'März <Live> & Mix', r'Déjà, vu \ & <Jazz>');
     await cd.deletePlaylist(playlist);
-    expect(requests, ['CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'DestroyObject']);
+    expect(requests, ['CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'UpdateObject', 'DestroyObject']);
   });
 
   group('DIDL-Lite', () {

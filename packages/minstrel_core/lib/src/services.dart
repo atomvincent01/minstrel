@@ -39,6 +39,7 @@ class PlaylistReferenceException implements Exception {
 /// ContentDirectory:1 client.
 class ContentDirectory {
   static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
+  static const renamePlaylistAction = 'UpdateObject';
   static const deletePlaylistAction = 'DestroyObject';
   static const createReferenceAction = 'CreateReference';
   final SoapClient _soap;
@@ -145,8 +146,7 @@ class ContentDirectory {
         var pages = _browsePages(id, 200, firstPage: id == start ? firstPage : null,
             filter: '@childCount,upnp:createClass,upnp:createClass@includeDerived')
             .map((page) => page.objects.whereType<DidlContainer>());
-        final gerberaRoot = below == null && id == '0' && device?.modelName == 'Gerbera' &&
-            device?.manufacturer == 'Gerbera Contributors';
+        final gerberaRoot = below == null && id == '0' && device?.isGerbera == true;
         final appendOnly = !create && owner != null && !owner.restricted;
         if (gerberaRoot || appendOnly) {
           final folders = <DidlContainer>[];
@@ -388,6 +388,20 @@ class ContentDirectory {
 
   /// Deletes this playlist container on its originating server.
   Future<void> deletePlaylist(String playlistId) => destroyObject(playlistId);
+
+  /// Replaces the advertised title only if it still matches the user's selection.
+  Future<void> renamePlaylist(String playlistId, String currentTitle, String newTitle) async {
+    // Each tag is one element of a CDS TagValueList, inside a SOAP argument.
+    String tag(String name) {
+      final value = xmlEscape(name).replaceAll(r'\', r'\\').replaceAll(',', r'\,');
+      return '<dc:title>$value</dc:title>';
+    }
+    await _invoke(renamePlaylistAction, {
+      'ObjectID': playlistId,
+      'CurrentTagValue': tag(currentTitle),
+      'NewTagValue': tag(newTitle),
+    });
+  }
 
   Future<void> destroyObject(String objectId) async {
     await _invoke(deletePlaylistAction, {'ObjectID': objectId});

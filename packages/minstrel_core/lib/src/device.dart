@@ -64,6 +64,7 @@ class UpnpDevice {
 
   bool get isMediaServer => deviceType.contains(':device:MediaServer:');
   bool get isMediaRenderer => deviceType.contains(':device:MediaRenderer:');
+  bool get isGerbera => modelName == 'Gerbera' && manufacturer == 'Gerbera Contributors';
 
   UpnpService? service(String shortType) {
     for (final s in services) {
