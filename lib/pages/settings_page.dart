@@ -112,6 +112,11 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'Show track artwork',
             subtitle: 'Display a thumbnail next to each track in album lists',
           ),
+          PreferenceSwitch(
+            preference: _app.shuffleAndRepeat,
+            title: 'Shuffle and repeat',
+            subtitle: 'Buttons on the player, the lock screen and in the car',
+          ),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.network_check),

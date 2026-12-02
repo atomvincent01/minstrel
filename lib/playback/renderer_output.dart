@@ -53,9 +53,12 @@ class RendererOutput implements Output {
         final q => q.queue.length,
       };
 
+  QueueRepeat _repeat = QueueRepeat.off;
+
   Future<RendererQueue> _ensureSession() async {
     if (_session != null) return _session!;
     final s = await renderer.createQueue();
+    await _applyRepeat(s);
     _sub = s.status.listen(_onStatus);
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) => _extrapolate());
     return _session = s;
@@ -132,6 +135,33 @@ class RendererOutput implements Output {
   Future<void> removeAt(int at) async => _session?.removeAt(at);
   @override
   Future<void> move(int from, int to) async => _session?.move(from, to);
+
+  @override
+  Future<void> reorder(List<QueueEntry> from, List<QueueEntry> to) async {
+    final s = _session;
+    if (s == null || s.index < 0 || s.index >= s.queue.length) return;
+    final current = s.queue[s.index];
+    var at = to.indexWhere((e) => identical(e, current));
+    if (at < 0) at = s.index < from.length ? to.indexWhere((e) => identical(e, from[s.index])) : -1;
+    if (at < 0) return;
+    await s.reorder(to, at);
+    // Show the move now rather than at the next poll.
+    _onStatus(s.current);
+  }
+
+  @override
+  Future<void> setRepeat(QueueRepeat mode) async {
+    _repeat = mode;
+    if (_session case final s?) await _applyRepeat(s);
+  }
+
+  Future<void> _applyRepeat(RendererQueue s) async {
+    try {
+      await s.setRepeat(_repeat);
+    } on Object {
+      // Unreachable for now; the queue's own fallback still applies.
+    }
+  }
 
   @override
   Future<void> play() async => (await _ensureSession()).play();

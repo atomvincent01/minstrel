@@ -79,6 +79,8 @@ class OhPlaylist extends _ServiceClient {
   Future<void> seekSecondAbsolute(int s) => call('SeekSecondAbsolute', {'Value': s});
   Future<void> deleteAll() => call('DeleteAll');
   Future<void> deleteId(int id) => call('DeleteId', {'Value': id});
+  Future<void> setRepeat(bool on) => call('SetRepeat', {'Value': on});
+  Future<void> setShuffle(bool on) => call('SetShuffle', {'Value': on});
 
   Future<int> insert(int afterId, Uri uri, String metadata) async => int.parse(
       (await call('Insert', {'AfterId': afterId, 'Uri': uri.toString(), 'Metadata': metadata}))[

@@ -28,6 +28,13 @@ abstract class Output {
   Future<void> removeAt(int at);
   Future<void> move(int from, int to);
 
+  /// Puts the queue, now [from], in the order [to] (the same entries),
+  /// without interrupting the current track.
+  Future<void> reorder(List<QueueEntry> from, List<QueueEntry> to);
+
+  /// What to do when a track ends.
+  Future<void> setRepeat(QueueRepeat mode);
+
   Future<void> play();
   Future<void> pause();
   Future<void> stop();

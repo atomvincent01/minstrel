@@ -86,6 +86,29 @@ class LocalOutput implements Output {
   @override
   Future<void> move(int from, int to) => _player.moveAudioSource(from, to);
 
+  /// One move per entry out of place: the player keeps the current track
+  /// playing through moves, which it wouldn't through a new playlist.
+  @override
+  Future<void> reorder(List<QueueEntry> from, List<QueueEntry> to) async {
+    final list = List.of(from);
+    for (var i = 0; i < to.length && i < list.length; i++) {
+      var j = i;
+      while (j < list.length && !identical(list[j], to[i])) {
+        j++;
+      }
+      if (j == list.length || j == i) continue;
+      await _player.moveAudioSource(j, i);
+      list.insert(i, list.removeAt(j));
+    }
+  }
+
+  @override
+  Future<void> setRepeat(QueueRepeat mode) => _player.setLoopMode(switch (mode) {
+        QueueRepeat.off => LoopMode.off,
+        QueueRepeat.all => LoopMode.all,
+        QueueRepeat.one => LoopMode.one,
+      });
+
   @override
   Future<void> play() async {
     if (_player.processingState == ProcessingState.completed) {
