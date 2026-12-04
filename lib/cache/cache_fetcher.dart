@@ -365,6 +365,15 @@ class CacheFetcher extends ChangeNotifier {
     });
   }
 
+  /// Forgets what is still wanted among [keys], leaving everything else.
+  void drop(Set<String> keys) {
+    final before = _wanted.length;
+    _wanted.removeWhere((w) => keys.contains(w.key));
+    if (_wanted.length == before) return;
+    unawaited(_saveQueue());
+    notifyListeners();
+  }
+
   /// Forgets everything still wanted, for when the cache is turned off.
   Future<void> forget() async {
     _wanted.clear();

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../demo/demo_music.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import 'offline_page.dart';
@@ -160,6 +161,10 @@ class _ServersPageState extends State<ServersPage> {
                           'or add a server by address over a VPN.',
                 ),
               ),
+            ListenableBuilder(
+              listenable: _app.demoAlways,
+              builder: (context, _) => _app.offersDemo ? const _DemoOffer() : const SizedBox.shrink(),
+            ),
             for (final s in servers)
               ListTile(
                 leading: CoverArt(s.device.bestIcon?.url, size: 40, placeholder: Icons.dns),
@@ -200,6 +205,60 @@ class _ServersPageState extends State<ServersPage> {
         ),
       ),
       bottomNavigationBar: const MiniPlayer(),
+    );
+  }
+}
+
+/// Offers [DemoMusic] while there is no music of one's own, and shows the
+/// download while it runs. The tracks land in the cache, so once they are
+/// held this points there rather than offering them again.
+class _DemoOffer extends StatelessWidget {
+  const _DemoOffer();
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppServices.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([app.cache, app.cacheFetcher]),
+      builder: (context, _) {
+        if (!app.cache.enabled) return const SizedBox.shrink();
+        final total = DemoMusic.tracks.length;
+        final held = DemoMusic.heldIn(app.cache);
+        final waiting = app.cacheFetcher.wanted.where((w) => DemoMusic.isDemo(w.key)).length;
+        final theme = Theme.of(context);
+        void open() => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const OfflinePage()));
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: switch ((held, waiting)) {
+            (_, > 0) => Row(children: [
+                const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                const SizedBox(width: 12),
+                Expanded(child: Text('Downloading demo music… $held of $total')),
+              ]),
+            (final h, 0) when h == total => TextButton.icon(
+                onPressed: open,
+                icon: const Icon(Icons.library_music),
+                label: const Text('Demo music is under On this device'),
+              ),
+            _ => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    app.download(DemoMusic.tracks);
+                    open();
+                  },
+                  icon: const Icon(Icons.library_music),
+                  label: const Text('Try Minstrel with demo music'),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$total public-domain piano pieces, ${formatBytes(DemoMusic.bytes)}, '
+                  'downloaded from the Internet Archive to this device.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ]),
+          },
+        );
+      },
     );
   }
 }

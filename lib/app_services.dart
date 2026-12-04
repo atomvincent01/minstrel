@@ -19,6 +19,7 @@ import 'download/save_copy.dart';
 import 'car/cache_source.dart';
 import 'car/car_services.dart';
 import 'car/carplay.dart';
+import 'demo/demo_music.dart';
 import 'homes.dart';
 import 'playback/audio_handler.dart';
 import 'playback/output.dart';
@@ -31,6 +32,11 @@ mixin AppPreferences {
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
+
+  /// Offer the demo music even with servers of one's own, and keep it: for
+  /// trying the app, or testing it, at home. Hidden behind taps on the
+  /// version in Settings.
+  late final demoAlways = BoolPreference(prefs, 'demoAlways');
 }
 
 /// App-wide singletons, created once in main().
@@ -192,6 +198,42 @@ class AppServices with AppPreferences {
       _pruneQueueSoon();
     });
     unawaited(cacheFetcher.pump());
+
+    // The demo is for when there is nothing else; once there is, it goes.
+    registry.changes.listen((_) => _retireDemoSoon());
+    homes.addListener(_retireDemoSoon);
+    demoAlways.addListener(_retireDemoSoon);
+    _retireDemoSoon();
+  }
+
+  /// A server or home of one's own: found on the network, paired, or added
+  /// by address. Until there is one, the servers page offers [DemoMusic].
+  bool get hasOwnMusic =>
+      registry.servers.isNotEmpty || homes.homes.isNotEmpty || manualDevices.isNotEmpty;
+
+  /// Whether the servers page offers [DemoMusic].
+  bool get offersDemo => demoAlways.value || !hasOwnMusic;
+
+  Timer? _demoTimer;
+
+  /// Removes the demo once there is music of one's own, after a while: a
+  /// server glimpsed for a moment on some network is no reason to take away
+  /// what somebody is trying the app with. Not while the queue holds demo
+  /// tracks either; the next change tries again.
+  void _retireDemoSoon() {
+    if (offersDemo) {
+      _demoTimer?.cancel();
+      _demoTimer = null;
+      return;
+    }
+    _demoTimer ??= Timer(const Duration(seconds: 30), () async {
+      _demoTimer = null;
+      if (offersDemo) return;
+      final playing = player.entries.any((e) => DemoMusic.isDemo(CacheStore.keyFor(e.resource.uri) ?? ''));
+      if (playing) return;
+      cacheFetcher.drop(DemoMusic.keys);
+      await DemoMusic.removeFrom(cache);
+    });
   }
 
   /// Where to fetch a queued track's bytes on this device.
