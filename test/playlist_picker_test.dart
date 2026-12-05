@@ -108,7 +108,10 @@ class _Directory extends ContentDirectory {
   }
 
   @override
-  Future<void> reorderPlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder) async {
+  Future<void> updatePlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder,
+      {bool reorderOnly = false}) async {
+    expect(actions, contains(reorderOnly ? ContentDirectory.reorderPlaylistAction : ContentDirectory.updatePlaylistAction));
+    if (reorderOnly) expect(newOrder, unorderedEquals(expectedOrder));
     writes.add((playlistId, expectedOrder.join(','), newOrder.join(',')));
     if (writeError case final error?) throw error;
     entries.replaceRange(0, entries.length, newOrder);
@@ -238,11 +241,13 @@ void main() {
     final start = tester.getCenter(find.byKey(ValueKey('drag-$id')));
     final target = tester.getCenter(find.byKey(ValueKey('drag-$pastId')));
     final direction = (target.dy - start.dy).sign;
+    final end = target + Offset(0, 5 * direction);
     final gesture = await tester.startGesture(start);
-    await gesture.moveBy(Offset(0, 24 * direction));
     await tester.pump();
-    await gesture.moveTo(target + Offset(0, 24 * direction));
-    await tester.pump(const Duration(milliseconds: 300));
+    for (var step = 1; step <= 12; step++) {
+      await gesture.moveTo(Offset.lerp(start, end, step / 12)!);
+      await tester.pump(const Duration(milliseconds: 45));
+    }
     await gesture.up();
     await tester.pumpAndSettle();
   }
@@ -257,6 +262,13 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> removeTracks(WidgetTester tester, Iterable<String> ids) async {
+    for (final id in ids) {
+      await tester.tap(find.byKey(ValueKey('remove-$id')));
+      await tester.pumpAndSettle();
+    }
+  }
+
   testWidgets('multiple moves preserve individual occurrences and prefer native reorder', (tester) async {
     directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
     directory.shortPages = true;
@@ -265,6 +277,7 @@ void main() {
     expect(find.text('Recording 17'), findsOneWidget);
     expect(find.text('Recording 29'), findsOneWidget);
     expect(find.byTooltip('Delete playlist'), findsOneWidget);
+    expect(find.byKey(const ValueKey('remove-101')), findsNothing);
     await move(tester, '101', '103');
     final first = visibleOrder(tester);
     expect(first, isNot(directory.entries));
@@ -276,9 +289,32 @@ void main() {
     expect(directory.writes, [('Private/mix', '101,102,103,104', second.join(','))]);
   });
 
+  testWidgets('dragging a selection moves it as a block in playlist order until Save', (tester) async {
+    directory.actions.add(ContentDirectory.reorderPlaylistAction);
+    await edit(tester);
+    // Select the two occurrences of the same recording in reverse click order.
+    for (final id in ['103', '101']) {
+      final checkbox = find.byKey(ValueKey('select-$id'));
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    }
+    await move(tester, '103', '104');
+    expect(visibleOrder(tester), ['102', '104', '101', '103']);
+    await move(tester, '101', '102');
+    expect(visibleOrder(tester), ['101', '103', '102', '104']);
+    // A drag on an unselected row still moves just that row.
+    await move(tester, '104', '101');
+    expect(visibleOrder(tester), ['104', '101', '103', '102']);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,103,102')]);
+  });
+
   testWidgets('another server uses standard reordering even when it lists the Gerbera extension', (tester) async {
     registry.source = server = makeServer(gerbera: false);
-    directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.reorderPlaylistAction]);
+    directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.reorderPlaylistAction,
+      ContentDirectory.updatePlaylistAction]);
     directory.shortPages = true;
     await edit(tester);
     await moveToIndex(tester, 3, 0);
@@ -298,6 +334,57 @@ void main() {
     expect(find.text('Save'), findsNothing);
   });
 
+  testWidgets('a native save moves and removes occurrences together, including the final entry', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    await removeTracks(tester, ['103']);
+    expect(find.text('Same recording'), findsOneWidget);
+    await moveToIndex(tester, 2, 0);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,102')]);
+
+    await tap(tester, 'Open');
+    await tap(tester, 'Edit playlist');
+    await removeTracks(tester, directory.entries);
+    expect(find.text('Empty playlist'), findsOneWidget);
+    expect(directory.writes, hasLength(1));
+    await tap(tester, 'Save');
+    expect(directory.writes.last, ('Private/mix', '104,101,102', ''));
+    expect(directory.entries, isEmpty);
+  });
+
+  testWidgets('standard Save retains the correct duplicate and verifies a combined move and removal', (tester) async {
+    registry.source = server = makeServer(gerbera: false);
+    directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.updatePlaylistAction]);
+    await edit(tester);
+    await removeTracks(tester, ['101']);
+    await moveToIndex(tester, 1, 0);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.writes, [('append', 'Private/mix', '17'), ('append', 'Private/mix', '29'),
+      ('delete', '104', ''), ('delete', '102', ''), ('delete', '101', '')]);
+    expect(directory.entries, ['103', 'reference-1', 'reference-2']);
+  });
+
+  testWidgets('DestroyObject alone can remove one occurrence or empty a safe reference playlist', (tester) async {
+    directory.actions
+      ..remove(ContentDirectory.createReferenceAction)
+      ..add(ContentDirectory.deletePlaylistAction);
+    await edit(tester);
+    expect(find.byKey(const ValueKey('drag-101')), findsNothing);
+    await removeTracks(tester, ['103']);
+    await tap(tester, 'Save');
+    expect(directory.writes, [('delete', '103', '')]);
+    expect(directory.entries, ['101', '102', '104']);
+    await tap(tester, 'Open');
+    await tap(tester, 'Edit playlist');
+    await removeTracks(tester, directory.entries);
+    await tap(tester, 'Save');
+    expect(directory.entries, isEmpty);
+    expect(directory.writes.skip(1), [('delete', '104', ''), ('delete', '102', ''), ('delete', '101', '')]);
+  });
+
   for (final unsafe in ['restricted entry', 'missing refID', 'refID identifies another entry']) {
     testWidgets('standard reorder stays unavailable for $unsafe', (tester) async {
       directory.actions.add(ContentDirectory.deletePlaylistAction);
@@ -311,6 +398,7 @@ void main() {
       }
       await edit(tester);
       expect(find.byKey(const ValueKey('drag-101')), findsNothing);
+      expect(find.byKey(const ValueKey('remove-101')), findsNothing);
       expect(find.text('Save'), findsNothing);
       expect(tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.delete_outline)).onPressed, isNotNull);
       expect(directory.writes, isEmpty);
@@ -396,10 +484,11 @@ void main() {
   });
 
   testWidgets('cancelling a draft and cancelling deletion keep the file intact', (tester) async {
-    directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
+    directory.actions.addAll([ContentDirectory.updatePlaylistAction, ContentDirectory.deletePlaylistAction]);
     var removed = false;
     await edit(tester, onDeleted: () => removed = true);
     await move(tester, '101', '103');
+    await removeTracks(tester, ['103']);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNotNull);
     await tester.tap(find.byTooltip('Delete playlist'));
     await tester.pumpAndSettle();
@@ -408,6 +497,7 @@ void main() {
     await tester.tap(find.byTooltip('Cancel'));
     await tester.pumpAndSettle();
     expect(directory.writes, isEmpty);
+    expect(directory.entries, ['101', '102', '103', '104']);
     expect(removed, isFalse);
   });
 
@@ -417,7 +507,6 @@ void main() {
     directory.entries.clear();
     var removed = false;
     await editMenu(tester, onChanged: () => removed = true);
-    expect(find.text('Edit playlist'), findsNothing);
     await tap(tester, 'Delete playlist');
     await tap(tester, 'Cancel');
     expect(directory.writes, isEmpty);
@@ -431,13 +520,14 @@ void main() {
 
   for (final conflict in [true, false]) {
     testWidgets('a ${conflict ? "conflict" : "lost reply"} requires a fresh read before another write', (tester) async {
-      directory.actions.add(ContentDirectory.reorderPlaylistAction);
+      directory.actions.add(ContentDirectory.updatePlaylistAction);
       directory.writeError = conflict
-          ? UpnpActionException(ContentDirectory.reorderPlaylistAction, code: 800)
+          ? UpnpActionException(ContentDirectory.updatePlaylistAction, code: 800)
           : Exception('Lost reply');
       await edit(tester);
       expect(find.byTooltip('Delete playlist'), findsNothing);
       await move(tester, '101', '103');
+      await removeTracks(tester, ['103']);
       await tap(tester, 'Save');
       expect(find.textContaining(conflict ? 'changed on the server' : 'Could not confirm'), findsOneWidget);
       await tap(tester, 'Save');
@@ -473,7 +563,7 @@ void main() {
     await edit(tester);
     await move(tester, '101', '103');
     await tap(tester, 'Save');
-    expect(find.text('The server cannot reorder this playlist format.'), findsOneWidget);
+    expect(find.text('The server cannot edit this playlist format.'), findsOneWidget);
     expect(find.text('Save'), findsNothing);
     expect(tester.getTopLeft(find.byKey(const ValueKey('101'))).dy,
         lessThan(tester.getTopLeft(find.byKey(const ValueKey('102'))).dy));

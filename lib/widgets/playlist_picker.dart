@@ -30,7 +30,8 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
   final actions = isLocalAddress(directory.service.controlUrl.authority).then((local) async {
     if (!local) return const <String>{};
     final advertised = await directory.playlistActions();
-    return server.device.isGerbera ? advertised : advertised.difference({ContentDirectory.reorderPlaylistAction});
+    return server.device.isGerbera ? advertised :
+        advertised.difference({ContentDirectory.reorderPlaylistAction, ContentDirectory.updatePlaylistAction});
   });
   Future<void> change({required bool rename}) async {
     try {
@@ -49,7 +50,7 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
   return Column(mainAxisSize: MainAxisSize.min, children: [
     _playlistAction(context, actions,
       supports: (names) => names.contains(ContentDirectory.reorderPlaylistAction) ||
-          ContentDirectory.supportsReferenceReorder(names),
+          names.contains(ContentDirectory.updatePlaylistAction) || names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.edit_outlined, label: 'Edit playlist',
       open: (names) async {
         final result = await Navigator.push<PlaylistEditResult>(context, MaterialPageRoute(

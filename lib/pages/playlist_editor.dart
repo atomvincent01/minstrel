@@ -63,7 +63,7 @@ Future<bool> confirmPlaylistChange(BuildContext context, ContentDirectory direct
   return changed == true;
 }
 
-/// Edits one server playlist. Reordering working rows never changes the playback queue.
+/// Edits a draft of one server playlist, independently of the playback queue.
 class PlaylistEditor extends StatefulWidget {
   final DidlContainer playlist;
   final ContentDirectory directory;
@@ -78,6 +78,7 @@ class PlaylistEditor extends StatefulWidget {
 class _PlaylistEditorState extends State<PlaylistEditor> {
   List<DidlItem> _original = const [];
   List<DidlItem> _tracks = [];
+  final _selected = <String>{};
   List<DidlItem>? _intended;
   bool _loading = false;
   PlaylistEditResult? _pending;
@@ -85,11 +86,18 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   bool _unsupportedOrder = false;
   String? _error;
 
-  bool get _nativeReorder => widget.actions.contains(ContentDirectory.reorderPlaylistAction);
-  bool get _canReorder => !_unsupportedOrder && (_nativeReorder ||
-      (_original.length > 1 && ContentDirectory.supportsReferenceReorder(widget.actions)));
+  bool get _nativeUpdate => widget.actions.contains(ContentDirectory.updatePlaylistAction);
+  bool get _nativeReorder => _nativeUpdate || widget.actions.contains(ContentDirectory.reorderPlaylistAction);
+  bool get _canReorder => !_unsupportedOrder && _original.length > 1 &&
+      (_nativeReorder || ContentDirectory.supportsReferenceReorder(widget.actions));
   bool get _canDelete => widget.actions.contains(ContentDirectory.deletePlaylistAction);
+  bool get _canRemove => !_unsupportedOrder && (_nativeUpdate || (!_nativeReorder && _canDelete));
   static List<String> _ids(List<DidlItem> tracks) => [for (final track in tracks) track.id];
+
+  void _removeTrack(DidlItem track) => setState(() {
+    _tracks.remove(track);
+    _selected.remove(track.id);
+  });
 
   @override
   void initState() {
@@ -112,13 +120,14 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       if (!mounted) return;
       _unsupportedOrder = _nativeReorder
           ? tracks.any((entry) => entry.id.contains(','))
-          : ContentDirectory.supportsReferenceReorder(widget.actions) &&
-              !ContentDirectory.canReorderReferences(id, tracks);
+          : !ContentDirectory.canReorderReferences(id, tracks);
       final intended = _intended;
       if (intended != null && listEquals(
-          [for (final entry in intended) entry.refId], [for (final entry in tracks) entry.refId])) {
+          [for (final entry in intended) (entry.id, entry.refId)],
+          [for (final entry in tracks) (entry.id, entry.refId)])) {
         _intended = null;
       }
+      _selected.clear();
       _original = tracks;
       _tracks = [...tracks];
     } on Object catch (e) {
@@ -139,7 +148,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
           return;
         }
       } else if (_nativeReorder) {
-        await widget.directory.reorderPlaylist(widget.playlist.id, _ids(_original), _ids(_tracks));
+        final save = _nativeUpdate ? widget.directory.updatePlaylist : widget.directory.reorderPlaylist;
+        await save(widget.playlist.id, _ids(_original), _ids(_tracks));
       } else {
         await widget.directory.reorderPlaylistReferences(widget.playlist.id, _original, _tracks);
       }
@@ -155,18 +165,20 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
             PlaylistReferenceException(failure: PlaylistReferenceFailure.stale) =>
               'The playlist changed on the server. Reload to see its current order.',
             PlaylistReferenceException(failure: PlaylistReferenceFailure.unsupported) =>
-              'This server cannot reorder these playlist entries. Reload to check the playlist.',
+              'This server cannot edit these playlist entries. Reload to check the playlist.',
             PlaylistReferenceException(failure: PlaylistReferenceFailure.unconfirmed) =>
               'The save may be incomplete. Reload to see which entries are on the server.',
             _ => 'Could not read the playlist before saving. Reload to check the playlist.',
           };
           return;
         }
-        final reorderError = e is UpnpActionException && e.action == ContentDirectory.reorderPlaylistAction
+        final reorderError = e is UpnpActionException &&
+            e.action == (_nativeUpdate ? ContentDirectory.updatePlaylistAction : ContentDirectory.reorderPlaylistAction)
             ? e.code : null;
         if (reorderError == 801) {
           _unsupportedOrder = true;
           _tracks = _original;
+          _selected.clear();
           return;
         }
         _error = reorderError == 800
@@ -176,12 +188,33 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     }
   }
 
-  ListTile _trackRow(DidlItem track, int index, {Widget? handle}) => ListTile(
+  void _moveTracks(int from, int to) {
+    if (from == to) return;
+    setState(() {
+      bool selected(DidlItem track) => _selected.contains(track.id);
+      if (_selected.length < 2 || !selected(_tracks[from])) {
+        _tracks.insert(to, _tracks.removeAt(from));
+        return;
+      }
+      // Flutter's destination counts the dragged row as already removed.
+      // Translate that gap to an index among the unselected rows.
+      final gap = to > from ? to + 1 : to;
+      final insertAt = _tracks.take(gap).where((track) => !selected(track)).length;
+      final group = _tracks.where(selected).toList();
+      _tracks.removeWhere(selected);
+      _tracks.insertAll(insertAt, group);
+    });
+  }
+
+  ListTile _trackRow(DidlItem track, int index, {Widget? checkbox, Widget? actions}) => ListTile(
     key: ValueKey(track.id),
-    leading: Text('${index + 1}'),
+    leading: checkbox == null ? Text('${index + 1}') : Row(mainAxisSize: MainAxisSize.min, children: [
+      checkbox,
+      Text('${index + 1}'),
+    ]),
     title: Text(track.title),
     subtitle: track.performer == null ? null : Text(track.performer!),
-    trailing: handle,
+    trailing: actions,
   );
 
   Future<void> _showIntendedOrder(List<DidlItem> draft) => showDialog<void>(
@@ -220,9 +253,9 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
                 icon: const Icon(Icons.delete_outline),
                 onPressed: ready ? () => _write(PlaylistEditResult.deleted) : null,
               ),
-            if (_canReorder)
+            if (_canReorder || _canRemove)
               TextButton(
-                onPressed: reorder && !listEquals(_original, _tracks) ? () => _write(PlaylistEditResult.saved) : null,
+                onPressed: ready && !listEquals(_original, _tracks) ? () => _write(PlaylistEditResult.saved) : null,
                 child: const Text('Save'),
               ),
           ],
@@ -238,24 +271,55 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
             Align(alignment: Alignment.centerRight,
                 child: TextButton(onPressed: () => _showIntendedOrder(draft), child: const Text('Intended order'))),
           if (_unsupportedOrder)
-            const Padding(padding: EdgeInsets.all(16), child: Text('The server cannot reorder this playlist format.')),
+            const Padding(padding: EdgeInsets.all(16), child: Text('The server cannot edit this playlist format.')),
           if (ready && _tracks.isEmpty) const Padding(padding: EdgeInsets.all(24), child: Text('Empty playlist')),
           Expanded(
             child: ReorderableListView.builder(
               buildDefaultDragHandles: false,
               itemCount: _tracks.length,
               onReorderItem: (from, to) {
-                if (reorder) setState(() => _tracks.insert(to, _tracks.removeAt(from)));
+                if (reorder) _moveTracks(from, to);
               },
               itemBuilder: (context, index) {
                 final track = _tracks[index];
+                final selected = _selected.contains(track.id);
+                final movingGroup = selected && _selected.length > 1;
                 return _trackRow(track, index,
-                  handle: !_canReorder ? null : ReorderableDragStartListener(
-                    key: ValueKey('drag-${track.id}'),
-                    index: index,
-                    enabled: reorder,
-                    child: const Padding(padding: EdgeInsets.all(10), child: Icon(Icons.drag_handle)),
+                  checkbox: !_canReorder ? null : Checkbox(
+                    key: ValueKey('select-${track.id}'),
+                    value: selected,
+                    semanticLabel: 'Select track ${index + 1}, ${track.title}, to move together',
+                    onChanged: !reorder ? null : (checked) => setState(() {
+                      if (checked == true) {
+                        _selected.add(track.id);
+                      } else {
+                        _selected.remove(track.id);
+                      }
+                    }),
                   ),
+                  actions: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (_canRemove)
+                      IconButton(
+                        key: ValueKey('remove-${track.id}'),
+                        tooltip: 'Remove track ${index + 1}, ${track.title}, from playlist',
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: ready ? () => _removeTrack(track) : null,
+                      ),
+                    if (_canReorder)
+                      ReorderableDragStartListener(
+                        key: ValueKey('drag-${track.id}'),
+                        index: index,
+                        enabled: reorder,
+                        child: Tooltip(
+                          message: movingGroup ? 'Move ${_selected.length} selected tracks' : 'Move track',
+                          child: Padding(padding: const EdgeInsets.all(12), child: Badge(
+                            isLabelVisible: movingGroup,
+                            label: Text('${_selected.length}'),
+                            child: const Icon(Icons.drag_handle),
+                          )),
+                        ),
+                      ),
+                  ]),
                 );
               },
             ),

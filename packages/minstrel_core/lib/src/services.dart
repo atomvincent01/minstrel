@@ -39,6 +39,7 @@ class PlaylistReferenceException implements Exception {
 /// ContentDirectory:1 client.
 class ContentDirectory {
   static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
+  static const updatePlaylistAction = 'X_gerbera.io_UpdatePlaylist';
   static const renamePlaylistAction = 'UpdateObject';
   static const deletePlaylistAction = 'DestroyObject';
   static const createReferenceAction = 'CreateReference';
@@ -265,8 +266,8 @@ class ContentDirectory {
         Error.throwWithStackTrace(error, stack);
       });
 
-  static bool supportsReferenceReorder(Set<String> actions) =>
-      actions.contains(createReferenceAction) && actions.contains(deletePlaylistAction);
+  static bool supportsReferenceReorder(Set<String> actions, {bool needsAppend = true}) =>
+      actions.contains(deletePlaylistAction) && (!needsAppend || actions.contains(createReferenceAction));
 
   static bool canReorderReferences(String playlistId, List<DidlItem> entries) {
     final unavailable = {'0', '-1'};
@@ -297,9 +298,14 @@ class ContentDirectory {
         createReferenceAction, {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
       );
 
-  /// Reorders individual entries in one request. A track can occur more than once.
-  Future<void> reorderPlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder) async {
-    await _invoke(reorderPlaylistAction, {
+  /// Older Gerbera versions accept only a permutation of all occurrences.
+  Future<void> reorderPlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder) =>
+      updatePlaylist(playlistId, expectedOrder, newOrder, reorderOnly: true);
+
+  /// Saves occurrence IDs in one request. Omitted occurrences are removed.
+  Future<void> updatePlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder,
+      {bool reorderOnly = false}) async {
+    await _invoke(reorderOnly ? reorderPlaylistAction : updatePlaylistAction, {
       'ContainerID': playlistId,
       'ExpectedOrder': expectedOrder.join(','),
       'NewOrder': newOrder.join(','),
@@ -315,11 +321,19 @@ class ContentDirectory {
     }
     final expected = {for (final entry in original) entry.id: entry.refId!};
     final order = [for (final entry in ordered) entry.id];
-    if (order.length != expected.length || order.toSet().length != order.length ||
-        !order.every(expected.containsKey)) {
-      throw ArgumentError('The requested order must contain each original occurrence once');
+    if (order.toSet().length != order.length || !order.every(expected.containsKey)) {
+      throw ArgumentError('The requested entries must be distinct original occurrences');
     }
-    if (!supportsReferenceReorder(await playlistActions())) {
+    var kept = 0;
+    final replaced = <String>[];
+    for (final id in expected.keys) {
+      if (kept < order.length && id == order[kept]) {
+        kept++;
+      } else {
+        replaced.add(id);
+      }
+    }
+    if (!supportsReferenceReorder(await playlistActions(), needsAppend: kept < order.length)) {
       throw const PlaylistReferenceException(PlaylistReferenceFailure.unsupported);
     }
     final container = await metadata(playlistId);
@@ -340,30 +354,21 @@ class ContentDirectory {
     }
 
     await verify();
-    var kept = 0;
-    final replaced = <String>[];
-    for (final id in expected.keys) {
-      if (id == order[kept]) {
-        kept++;
-      } else {
-        replaced.add(id);
-      }
-    }
     if (replaced.isEmpty) return;
 
     final usedIds = {'0', '-1', playlistId, ...expected.keys, ...expected.values};
-    var appended = 0;
+    var changed = false;
     try {
       for (final id in order.skip(kept)) {
         final source = expected[id]!;
         final newId = await addToPlaylist(playlistId, source);
+        changed = true;
         if (newId.trim().isEmpty || !usedIds.add(newId)) {
           throw const FormatException('Server returned an ambiguous reference ID');
         }
         expected[newId] = source;
-        appended++;
       }
-      await verify();
+      if (changed) await verify();
       for (final id in replaced.reversed) {
         // A server can rebuild its children on deletion. Check the next ID
         // still identifies the intended reference before sending DestroyObject.
@@ -375,11 +380,12 @@ class ContentDirectory {
           }
         }
         await destroyObject(id);
+        changed = true;
         expected.remove(id);
       }
       await verify();
     } on Object catch (error) {
-      if (appended == 0 && error is UpnpActionException && const {401, 713}.contains(error.code)) {
+      if (!changed && error is UpnpActionException && const {401, 713}.contains(error.code)) {
         throw PlaylistReferenceException(PlaylistReferenceFailure.unsupported, error);
       }
       throw PlaylistReferenceException(PlaylistReferenceFailure.unconfirmed, error);
