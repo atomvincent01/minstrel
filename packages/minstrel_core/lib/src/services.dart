@@ -126,6 +126,16 @@ class ContentDirectory {
     if (active?.call() == false || !actions.contains(createReferenceAction)) return;
     final create = actions.contains('CreateObject');
     final start = below ?? '0';
+    // Launchpad publishes the account's flat playlist collection directly under
+    // the root. Browsing its artists and albums cannot produce another target.
+    if (below == null && device?.isSubsonicBridge == true) {
+      final folder = await metadata('playlists');
+      if (active?.call() != false && create && folder is DidlContainer &&
+          folder.id == 'playlists' && folder.parentId == '0' && folder.canCreatePlaylist) {
+        yield (folder: folder, ancestors: const [], canCreate: true);
+      }
+      return;
+    }
     (Object, StackTrace)? failure;
     DidlContainer? root;
     if (below == null) {
@@ -285,13 +295,19 @@ class ContentDirectory {
   }
 
   /// Creates an empty playlist and returns its server-assigned object ID.
-  Future<String> createPlaylist(String folderId, String title) => _writePlaylist(
+  Future<String> createPlaylist(String folderId, String title) =>
+      _createContainer(folderId, title, DidlContainer.playlistClass);
+
+  Future<String> createFolder(String parentId, String title) =>
+      _createContainer(parentId, title, DidlContainer.folderClass);
+
+  Future<String> _createContainer(String folderId, String title, String type) => _writePlaylist(
         'CreateObject',
         {
           'ContainerID': folderId,
           'Elements': wrapDidlLite('<container id="" parentID="${xmlEscape(folderId)}" restricted="0">'
               '<dc:title>${xmlEscape(title)}</dc:title>'
-              '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>'),
+              '<upnp:class>$type</upnp:class></container>'),
         },
         'ObjectID',
       );

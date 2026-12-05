@@ -117,7 +117,8 @@ typedef _FolderContents = ({List<DidlContainer> entries, int? nextStart});
 
 class _PlaylistPickerState extends State<_PlaylistPicker> {
   ContentDirectory get _directory => widget.server.contentDirectory;
-  final _folders = <String, PlaylistDestination>{};
+  final _parents = <String, PlaylistDestination?>{};
+  final _children = <String?, List<PlaylistDestination>>{};
   final _searches = <String?, StreamSubscription<PlaylistDestination>>{};
   final _failed = <String?>{};
   final _finished = <String?>{};
@@ -144,6 +145,19 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     super.dispose();
   }
 
+  PlaylistDestination _recordFolder(PlaylistDestination? parent, PlaylistDestination found) {
+    final choice = (
+      folder: found.folder,
+      canCreate: found.canCreate,
+      ancestors: [...?parent?.ancestors, if (parent != null) parent.folder, ...found.ancestors],
+    );
+    if (!_parents.containsKey(choice.folder.id)) {
+      _parents[choice.folder.id] = parent;
+      (_children[parent?.folder.id] ??= []).add(choice);
+    }
+    return choice;
+  }
+
   // Only expand a writable subtree for a selected folder or a remembered path.
   void _discover(PlaylistDestination? parent, {BrowseResult? firstPage}) {
     final id = parent?.folder.id;
@@ -152,15 +166,16 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     _searches[id] = _directory.playlistDestinations(
       below: id, device: widget.server.device, active: () => mounted, firstPage: firstPage,
     ).listen((found) {
-      if (!mounted || _folders.containsKey(found.folder.id)) return;
-      final choice = (
-        folder: found.folder,
-        canCreate: found.canCreate,
-        ancestors: [...?parent?.ancestors, if (parent != null) parent.folder, ...found.ancestors],
-      );
+      if (!mounted || _parents.containsKey(found.folder.id)) return;
       setState(() {
-        _folders[choice.folder.id] = choice;
+        final choice = _recordFolder(parent, found);
         final wanted = _remembered;
+        if (widget.server.device.isSubsonicBridge && parent == null) {
+          _destination = choice;
+          if (wanted != null && !listEquals(choice.folderPath, wanted.path)) _remembered = null;
+          _reload();
+          return;
+        }
         if (wanted == null) return;
         final path = choice.folderPath;
         if (path.length > wanted.path.length || !listEquals(path, wanted.path.sublist(0, path.length))) return;
@@ -196,7 +211,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     while (true) {
       final page = await _directory.browse(folderId, start: start);
       if (!mounted || _destination != destination) return (entries: entries, nextStart: null);
-      if (start == 0) _discover(destination, firstPage: page);
+      if (start == 0 && !widget.server.device.isSubsonicBridge) _discover(destination, firstPage: page);
       final wanted = _remembered;
       for (final entry in page.childContainers(folderId).where((entry) => entry.isWritablePlaylist)) {
         entries.add(entry);
@@ -211,21 +226,77 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     }
   }
 
-  void _reload() {
-    _playlist = null;
-    _newName = null;
-    _listing = _load(_destination!);
+  void _reload({_FolderContents? previous}) {
+    if (previous == null) {
+      _playlist = null;
+      _newName = null;
+    }
+    final destination = _destination;
+    _listing = destination == null ? null : _load(destination, previous: previous);
+    // A cached server error can arrive before FutureBuilder subscribes next frame.
+    // It still receives the same result and displays the retry action.
+    _listing?.ignore();
   }
 
-  void _open(String? id) {
-    _remembered = null;
-    final choice = _folders[id];
-    if (choice == null || choice == _destination) return;
+  void _open(PlaylistDestination? destination) {
     setState(() {
-      _destination = choice;
+      _remembered = null;
+      _destination = destination;
       _error = null;
       _reload();
     });
+  }
+
+  Future<void> _newFolder(PlaylistDestination parent) async {
+    var title = '';
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(builder: (_, update) => AlertDialog(
+        scrollable: true,
+        title: const Text('New folder'),
+        content: TextField(
+          autofocus: true, decoration: const InputDecoration(labelText: 'Folder name'),
+          onChanged: (value) => update(() => title = value.trim()),
+          onSubmitted: (_) { if (title.isNotEmpty) Navigator.pop(dialog, title); },
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          FilledButton(onPressed: title.isEmpty ? null : () => Navigator.pop(dialog, title), child: const Text('Create')),
+        ],
+      )),
+    );
+    if (name == null || !mounted || _writing || parent != _destination) return;
+    setState(() {
+      _writing = true;
+      _error = null;
+    });
+    final parentId = parent.folder.id;
+    final server = widget.server;
+    final directory = server.contentDirectory;
+    String? id;
+    try {
+      id = await directory.createFolder(parentId, name);
+      server.playlistChanged(parentId, id);
+      if (!mounted) return;
+      final folder = await directory.metadata(id);
+      if (folder is! DidlContainer || folder.id != id || id == parentId || folder.parentId != parentId ||
+          folder.isPlaylist || !folder.canCreatePlaylist) {
+        throw const FormatException('The new folder is not a writable playlist destination');
+      }
+      if (mounted) _open(_recordFolder(parent, (folder: folder, ancestors: const [], canCreate: true)));
+    } on Object catch (error) {
+      debugPrint('Could not open new playlist folder: $error');
+      if (mounted) {
+        setState(() {
+          _error = id == null ? 'Could not confirm folder creation. Check the folder before retrying.'
+              : 'Created “$name”, but could not open it as a playlist destination.';
+          _finished.remove(parentId);
+          _discover(parent);
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _writing = false);
+    }
   }
 
   Future<void> _save() async {
@@ -262,40 +333,56 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     if (mounted) Navigator.pop(context, name);
   }
 
-  Widget _folderField() {
-    final names = <String, int>{};
-    for (final choice in _folders.values) {
-      names.update(choice.folder.title, (n) => n + 1, ifAbsent: () => 1);
-    }
-    final choices = [
-      for (final choice in _folders.values)
-        (
-          id: choice.folder.id,
-          label: [
-            for (final ancestor in choice.ancestors)
-              if (_folders.containsKey(ancestor.id) || names[choice.folder.title]! > 1) ancestor.title,
-            choice.folder.title,
-          ].join(' / '),
+  Widget _folderBrowser() {
+    final current = _destination;
+    final id = current?.folder.id;
+    final children = [...?_children[id]]
+      ..sort((a, b) => a.folder.title.compareTo(b.folder.title));
+    final path = current == null ? 'Select a folder' :
+        [...current.ancestors, current.folder].map((part) => part.title).join(' / ');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text('Destination folder', style: Theme.of(context).textTheme.labelMedium),
+      Row(children: [
+        IconButton(
+          tooltip: 'Up one level', icon: const Icon(Icons.arrow_upward),
+          onPressed: current == null || _writing ? null : () => _open(_parents[id]),
         ),
-    ]..sort((a, b) => a.label.compareTo(b.label));
-    final selected = _destination?.folder.id;
-    final hasChildren = _folders.values.any((choice) => choice.ancestors.any((folder) => folder.id == selected));
-    return DropdownButtonFormField<String>(
-      initialValue: selected,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Destination folder', border: const OutlineInputBorder(),
-        helperText: hasChildren ? 'Open the folder list to choose a subfolder.' : null, helperMaxLines: 2,
-      ),
-      hint: const Text('Select a folder'),
-      items: [
-        for (final choice in choices)
-          DropdownMenuItem(value: choice.id, child: Tooltip(message: choice.label, child: Text(
-            choice.label, maxLines: 1, overflow: TextOverflow.ellipsis,
-          ))),
-      ],
-      onChanged: _writing || choices.isEmpty ? null : _open,
-    );
+        Expanded(child: Text(path)),
+        if (current != null && current.canCreate && current.folder.canCreateFolder)
+          TextButton.icon(
+            onPressed: _writing ? null : () => _newFolder(current),
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('New folder'),
+          ),
+      ]),
+      if (children.isNotEmpty)
+        SizedBox(
+          height: (children.length * 64.0).clamp(64.0, 208.0).toDouble(),
+          child: ListView.builder(
+            key: ValueKey(id), primary: false, padding: EdgeInsets.zero,
+            itemCount: children.length,
+            itemBuilder: (_, index) {
+              final child = children[index];
+              final name = child.folder.title;
+              final ambiguous = (index > 0 && children[index - 1].folder.title == name) ||
+                  (index + 1 < children.length && children[index + 1].folder.title == name);
+              return ListTile(
+                leading: const Icon(Icons.folder_outlined), title: Text(name),
+                subtitle: ambiguous ? Text(child.ancestors.map((part) => part.title).join(' / ')) : null,
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _writing ? null : () => _open(child),
+              );
+            },
+          ),
+        ),
+      if (_searches.containsKey(id)) const LinearProgressIndicator(),
+      if (_failed.contains(id)) ...[
+        const Text('Could not load all destination folders.'),
+        TextButton(onPressed: _writing ? null : () => setState(() => _discover(current)),
+            child: const Text('Retry folders')),
+      ] else if (children.isEmpty && _finished.contains(id))
+        Text(current == null ? 'No writable destination folders.' : 'No writable subfolders.'),
+    ]);
   }
 
   @override
@@ -322,21 +409,18 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
               children: [
                 Text(widget.track.title, maxLines: 2, overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 16),
-                _folderField(),
-                if (_searches.isNotEmpty) const LinearProgressIndicator(),
-                if (_failed.isNotEmpty) ...[
-                  const Text('Could not load all destination folders.'),
-                  TextButton(onPressed: _writing ? null : () => setState(() {
-                    for (final id in _failed.toList()) {
-                      _discover(_folders[id]);
-                    }
-                  }), child: const Text('Retry folders')),
-                ] else if (_folders.isEmpty && _searches.isEmpty)
-                  const Text('No writable destination folders.'),
+                if (!widget.server.device.isSubsonicBridge)
+                  _folderBrowser()
+                else if (_searches.containsKey(null))
+                  const LinearProgressIndicator()
+                else if (_failed.contains(null))
+                  TextButton(onPressed: () => setState(() => _discover(null)), child: const Text('Retry playlists'))
+                else if (destination == null)
+                  const Text('No writable playlists on this server.'),
                 const SizedBox(height: 12),
                 if (_writing || loading)
                   const LinearProgressIndicator()
-                else if (snapshot.hasError) ...[
+                else if (destination != null && snapshot.hasError) ...[
                   const Text('Could not load this folder.'),
                   TextButton(
                     onPressed: () => setState(_reload),
@@ -383,9 +467,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                   ],
                   if (contents?.nextStart != null && destination != null)
                     TextButton(
-                      onPressed: () => setState(() {
-                        _listing = _load(destination, previous: contents);
-                      }),
+                      onPressed: () => setState(() => _reload(previous: contents)),
                       child: const Text('Load more'),
                     ),
                 ],

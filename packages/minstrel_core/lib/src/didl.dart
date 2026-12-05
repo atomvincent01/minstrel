@@ -256,9 +256,11 @@ const _ownFields = {
 
 class DidlContainer extends DidlObject {
   static const playlistClass = 'object.container.playlistContainer';
+  static const folderClass = 'object.container.storageFolder';
   final int? childCount;
   final bool searchable;
   final bool canCreatePlaylist;
+  final bool canCreateFolder;
 
   const DidlContainer({
     required super.id,
@@ -277,6 +279,7 @@ class DidlContainer extends DidlObject {
     required this.searchable,
     super.restricted,
     this.canCreatePlaylist = false,
+    this.canCreateFolder = false,
   });
 
   @override
@@ -456,6 +459,10 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
     // can use the same local names in their own namespaces.
     final restricted = !const {'0', 'false'}.contains(e.getAttribute('restricted'));
     if (kind == 'container') {
+      bool canCreate(String type) => !restricted && e.children$('createClass').any((c) {
+        final base = c.innerText.trim();
+        return type == base || (const {'1', 'true'}.contains(c.attr('includeDerived')) && _isClassOrDerived(type, base));
+      });
       result.add(DidlContainer(
         id: common.id,
         parentId: common.parentId,
@@ -472,12 +479,8 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
         childCount: int.tryParse(e.attr('childCount') ?? ''),
         searchable: e.attr('searchable') == '1' || e.attr('searchable') == 'true',
         restricted: restricted,
-        canCreatePlaylist: !restricted && e.children$('createClass').any((c) {
-          final base = c.innerText.trim();
-          return base == DidlContainer.playlistClass ||
-              (const {'1', 'true'}.contains(c.attr('includeDerived')) &&
-                  _isClassOrDerived(DidlContainer.playlistClass, base));
-        }),
+        canCreatePlaylist: canCreate(DidlContainer.playlistClass),
+        canCreateFolder: canCreate(DidlContainer.folderClass),
       ));
     } else {
       result.add(DidlItem(

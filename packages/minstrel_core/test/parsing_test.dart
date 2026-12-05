@@ -129,13 +129,19 @@ void main() {
       final args = {for (final e in call.childElements) e.name.local: e.innerText};
       String output;
       if (action == 'CreateObject') {
-        expect(args['ContainerID'], 'folder&1');
-        final playlist = parseDidlLite(args['Elements']!).single as DidlContainer;
-        expect(playlist.id, isEmpty);
-        expect(playlist.parentId, 'folder&1');
-        expect(playlist.title, 'März <Live> & Mix');
-        expect(playlist.isWritablePlaylist, isTrue);
-        output = '<ObjectID>play-1</ObjectID>';
+        final container = parseDidlLite(args['Elements']!).single as DidlContainer;
+        expect(container.id, isEmpty);
+        expect(container.parentId, args['ContainerID']);
+        if (container.parentId == 'root&1') {
+          expect(container.title, 'Rock & <Soul>');
+          expect(container.upnpClass, 'object.container.storageFolder');
+          output = '<ObjectID>folder&amp;1</ObjectID>';
+        } else {
+          expect(container.parentId, 'folder&1');
+          expect(container.title, 'März <Live> & Mix');
+          expect(container.isWritablePlaylist, isTrue);
+          output = '<ObjectID>play-1</ObjectID>';
+        }
       } else if (action == 'CreateReference') {
         expect(args, {'ContainerID': 'play-1', 'ObjectID': 'track&42'});
         output = '<NewID>ref-1</NewID>';
@@ -162,13 +168,15 @@ void main() {
     expect(await pending, {'CreateObject', 'CreateReference', 'UpdateObject'});
     expect(cd.playlistActions(), same(pending));
     expect(descriptions, 2);
-    final playlist = await cd.createPlaylist('folder&1', 'März <Live> & Mix');
+    final folder = await cd.createFolder('root&1', 'Rock & <Soul>');
+    expect(folder, 'folder&1');
+    final playlist = await cd.createPlaylist(folder, 'März <Live> & Mix');
     expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
     await cd.reorderPlaylist(playlist, ['3', '5', '4'], ['5', '4', '3']);
     await cd.updatePlaylist(playlist, ['5', '4', '3'], []);
     await cd.renamePlaylist(playlist, 'März <Live> & Mix', r'Déjà, vu \ & <Jazz>');
     await cd.deletePlaylist(playlist);
-    expect(requests, ['CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'X_gerbera.io_UpdatePlaylist',
+    expect(requests, ['CreateObject', 'CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'X_gerbera.io_UpdatePlaylist',
       'UpdateObject', 'DestroyObject']);
   });
 
@@ -180,9 +188,12 @@ void main() {
         '<container id="3" restricted="false"><upnp:createClass includeDerived="1">object.container</upnp:createClass></container>'
         '<container id="4" restricted="0"><upnp:class>object.container.playlistContainer.mix</upnp:class></container>'
         '<container id="5"><upnp:class>object.container.playlistContainer</upnp:class></container>'
-        '<container id="6" restricted="0"><upnp:createClass includeDerived="0">object.container</upnp:createClass></container>',
+        '<container id="6" restricted="0"><upnp:createClass includeDerived="0">object.container</upnp:createClass></container>'
+        '<container id="7" restricted="0"><upnp:createClass>object.container.storageFolder</upnp:createClass></container>'
+        '<container id="8" restricted="1"><upnp:createClass>object.container.storageFolder</upnp:createClass></container>',
       )).whereType<DidlContainer>();
       expect(containers.where((c) => c.canCreatePlaylist).map((c) => c.id), ['1', '3']);
+      expect(containers.where((c) => c.canCreateFolder).map((c) => c.id), ['3', '7']);
       expect(containers.where((c) => c.isWritablePlaylist).map((c) => c.id), ['4']);
     });
 
