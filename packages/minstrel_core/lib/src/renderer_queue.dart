@@ -8,8 +8,11 @@ import 'services.dart';
 class QueueEntry {
   final DidlItem item;
   final DidlResource resource;
+  final Uri? _copiedFrom;
 
-  const QueueEntry(this.item, this.resource);
+  /// A cached file has no server URL of its own. [copiedFrom] identifies
+  /// the source selected for it when routing its cover.
+  const QueueEntry(this.item, this.resource, {this._copiedFrom});
 
   /// The metadata to send the renderer along with [resource]'s URL.
   ///
@@ -17,8 +20,23 @@ class QueueEntry {
   /// paired home its `<res>` names a loopback URL the renderer can't fetch,
   /// whether the track is relayed through this phone or sent at home by
   /// its server's own address, and players that trust the metadata over
-  /// the URI they were handed would fail, so that one element is replaced.
-  String get didl => item.toDidlLite(resource: _replacesRes ? resource : null);
+  /// the URI they were handed would fail. Artwork from the same home also
+  /// needs a URL the renderer can fetch.
+  String get didl => item.toDidlLite(resource: _replacesRes ? resource : null, artwork: _rendererArtwork);
+
+  /// Only the cover URLs issued alongside a track on the phone's relay.
+  Iterable<Uri> get relayedArtwork =>
+      HomeProxy.isRelayUrl(resource.uri) ? _rendererArtwork.values.nonNulls : const [];
+
+  Map<Uri, Uri?> get _rendererArtwork {
+    if (HomeProxy.isHomeUrl(resource.uri) || item.albumArt == null) return const {};
+    final originals = HomeProxy.isRelayedCopy(resource.uri) ? [?_copiedFrom] : item.resources.map((r) => r.uri);
+    return {
+      for (final art in [item.albumArt!, ...item.additionalAlbumArt])
+        if (HomeProxy.isHomeUrl(art))
+          art: originals.map((uri) => HomeProxy.rendererArtwork(uri, resource.uri, art)).nonNulls.firstOrNull,
+    };
+  }
 
   bool get _replacesRes =>
       HomeProxy.isRelayUrl(resource.uri) ||

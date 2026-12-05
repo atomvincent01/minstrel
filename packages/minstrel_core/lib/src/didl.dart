@@ -307,6 +307,9 @@ enum TrackDetailField {
 class DidlItem extends DidlObject {
   final int? trackNumber;
 
+  /// Other sizes or formats offered after the server's preferred artwork.
+  final List<Uri> additionalAlbumArt;
+
   /// The original ContentDirectory item ID for a reference occurrence.
   final String? refId;
 
@@ -328,6 +331,7 @@ class DidlItem extends DidlObject {
     required super.rawXml,
     required super.resources,
     required this.trackNumber,
+    this.additionalAlbumArt = const [],
     this.refId,
     this.serverUdn,
   });
@@ -378,8 +382,22 @@ class DidlItem extends DidlObject {
   /// relayed through this phone, or a queue restored from a snapshot.
   /// Players such as HEOS ones read the `<res>` in the metadata rather than
   /// the URI they were handed, so the two have to agree.
-  String toDidlLite({DidlResource? resource}) =>
-      wrapDidlLite(resource == null ? rawXml : itemXmlWithResource(rawXml, resource));
+  String toDidlLite({DidlResource? resource, Map<Uri, Uri?> artwork = const {}}) {
+    final xml = resource == null ? rawXml : itemXmlWithResource(rawXml, resource);
+    if (artwork.isEmpty) return wrapDidlLite(xml);
+    final item = XmlDocument.parse(xml).rootElement;
+    for (final tag in item.children$('albumArtURI').toList()) {
+      final uri = Uri.tryParse(tag.innerText.trim());
+      if (!artwork.containsKey(uri)) continue;
+      final target = artwork[uri];
+      if (target == null) {
+        tag.remove();
+      } else {
+        tag.innerText = target.toString();
+      }
+    }
+    return wrapDidlLite(item.toXmlString());
+  }
 }
 
 /// Replaces the `<res>` elements of [itemXml] with a single one describing
@@ -438,8 +456,16 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
         .map((a) => Contributor(a.innerText.trim(), _role(a)))
         .where((a) => a.name.isNotEmpty)
         .toList();
-    final artText = e.childText('albumArtURI');
-    final art = artText == null ? null : Uri.tryParse(artText);
+    final artwork = <Uri>[];
+    for (final tag in e.children$('albumArtURI')) {
+      final text = tag.innerText.trim();
+      final uri = text.isEmpty ? null : Uri.tryParse(text);
+      if (uri == null) continue;
+      final resolved = base?.resolveUri(uri) ?? uri;
+      artwork.add(resolved);
+      // The renderer and saved queues do not have the Browse response's base.
+      if (resolved != uri) tag.innerText = resolved.toString();
+    }
 
     final raw = _serialiseDetached(e, root);
     final resources = e.children$('res').map((r) => DidlResource.fromXml(r, base: base)).nonNulls.toList();
@@ -452,7 +478,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
       album: e.childText('album'),
       genre: e.childText('genre'),
       date: e.childText('date'),
-      albumArt: art == null ? null : (base?.resolveUri(art) ?? art),
+      albumArt: artwork.firstOrNull,
     );
 
     // Only the standard DIDL attributes authorize reference edits. Vendors
@@ -484,6 +510,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
       ));
     } else {
       result.add(DidlItem(
+        additionalAlbumArt: artwork.length > 1 ? artwork.sublist(1) : const [],
         serverUdn: serverUdn,
         restricted: restricted,
         refId: e.getAttribute('refID'),

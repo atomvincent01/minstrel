@@ -130,6 +130,7 @@ QueueEntry queueEntryFromMetadata(Uri uri, String metadata, {String? serverUdn})
       genre: i?.genre,
       date: i?.date,
       albumArt: i?.albumArt,
+      additionalAlbumArt: i?.additionalAlbumArt ?? const [],
       rawXml: (() {
         final xml = i?.rawXml ??
             '<item id="" parentID=""><dc:title>${xmlEscape(_titleFromUri(uri))}</dc:title></item>';
