@@ -165,7 +165,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         final path = choice.folderPath;
         if (path.length > wanted.path.length || !listEquals(path, wanted.path.sublist(0, path.length))) return;
         if (path.length == wanted.path.length) {
-          _listing = _load(choice, restore: wanted);
+          _destination = choice;
+          _reload();
         } else {
           _discover(choice);
         }
@@ -188,32 +189,23 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     }, cancelOnError: true);
   }
 
-  Future<_FolderContents> _load(PlaylistDestination destination, {
-    _FolderContents? previous, LastPlaylistDestination? restore,
-  }) async {
-    const empty = (entries: <DidlContainer>[], nextStart: null);
+  Future<_FolderContents> _load(PlaylistDestination destination, {_FolderContents? previous}) async {
     final folderId = destination.folder.id;
     final entries = [...?previous?.entries];
     var start = previous?.nextStart ?? 0;
     while (true) {
       final page = await _directory.browse(folderId, start: start);
-      if (!mounted || (restore == null ? _destination != destination : _remembered != restore)) {
-        return empty;
-      }
+      if (!mounted || _destination != destination) return (entries: entries, nextStart: null);
       if (start == 0) _discover(destination, firstPage: page);
+      final wanted = _remembered;
       for (final entry in page.childContainers(folderId).where((entry) => entry.isWritablePlaylist)) {
         entries.add(entry);
-        if (restore != null && entry.id == restore.playlist && entry.title == restore.playlistTitle) {
-          _destination = destination;
-          _playlist = entry;
-          _remembered = null;
-        }
+        if (entry.id == wanted?.playlist && entry.title == wanted?.playlistTitle) _playlist = entry;
       }
       final next = page.nextStart(start);
-      if (restore == null || _playlist != null) return (entries: entries, nextStart: next);
-      if (next == null) {
+      if (wanted == null || _playlist != null || next == null) {
         _remembered = null;
-        return empty;
+        return (entries: entries, nextStart: next);
       }
       start = next;
     }
@@ -303,7 +295,6 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           ))),
       ],
       onChanged: _writing || choices.isEmpty ? null : _open,
-      onTap: () => _remembered = null,
     );
   }
 
@@ -345,7 +336,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                 const SizedBox(height: 12),
                 if (_writing || loading)
                   const LinearProgressIndicator()
-                else if (snapshot.hasError && destination != null) ...[
+                else if (snapshot.hasError) ...[
                   const Text('Could not load this folder.'),
                   TextButton(
                     onPressed: () => setState(_reload),
@@ -398,8 +389,6 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                       child: const Text('Load more'),
                     ),
                 ],
-                if (snapshot.hasError && destination == null)
-                  const Text('Could not confirm the previous playlist. Choose a destination folder.'),
                 if (_error case final error?) ...[
                   const SizedBox(height: 12),
                   Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
