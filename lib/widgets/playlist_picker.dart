@@ -26,19 +26,33 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
       open: (_) => showPlaylistPicker(context, server, track));
 }
 
-/// Playlist management uses the selected container on a direct local connection.
+/// Manage a writable playlist locally or through its paired Subsonic bridge.
 Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist) {
-  if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value ||
-      server.homeId != null || server.via != null) {
-    return null;
-  }
+  if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value) return null;
   final directory = server.contentDirectory;
-  final actions = isLocalAddress(directory.service.controlUrl.authority).then((local) async {
-    if (!local) return const <String>{};
+  final home = server.homeId;
+  final paired = home != null || server.via != null;
+  if (paired) {
+    // Favorites also accepts track references, but is not a user playlist.
+    if (!server.device.isSubsonicBridge || home == null || server.via == null ||
+        !playlist.id.startsWith('playlist/')) {
+      return null;
+    }
+    final location = server.device.location;
+    bool throughHome(Uri url) => HomeProxy.isHomeUrl(url) && url.scheme == 'http' &&
+        url.authority == location.authority && url.pathSegments.length > 2 && url.pathSegments[1] == home;
+    if (!throughHome(location) || !throughHome(directory.service.controlUrl) ||
+        !throughHome(directory.service.scpdUrl)) {
+      return null;
+    }
+  }
+  Future<Set<String>> supportedActions() async {
+    if (!paired && !await isLocalAddress(directory.service.controlUrl.authority)) return const <String>{};
     final advertised = await directory.playlistActions();
     return server.device.isGerbera ? advertised :
         advertised.difference({ContentDirectory.reorderPlaylistAction, ContentDirectory.updatePlaylistAction});
-  });
+  }
+  final actions = supportedActions();
   Future<void> change({required bool rename}) async {
     try {
       if (!await confirmPlaylistChange(context, directory, playlist, rename: rename)) return;

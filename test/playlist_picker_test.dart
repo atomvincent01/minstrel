@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/pages/browse_page.dart';
@@ -197,15 +198,49 @@ void main() {
       '<item id="42"><dc:title>Track</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class></item>'],
       serverUdn: source.udn).single as DidlItem;
 
-  MediaServer makeServer({required bool gerbera, bool subsonic = false, String udn = 'uuid:test'}) => MediaServer(
-    UpnpDevice.parseAll(
+  String deviceXml({required bool gerbera, required bool subsonic, required String udn, String services = ''}) =>
       '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
       '<UDN>$udn</UDN><friendlyName>Server</friendlyName>'
       '${gerbera ? "<modelName>Gerbera</modelName><manufacturer>Gerbera Contributors</manufacturer>" : ""}'
       '${subsonic ? "<modelName>Subsonic bridge</modelName><manufacturer>Minstrel</manufacturer>" : ""}'
-      '</device></root>', Uri.parse('http://server/'),
-    ).single, directory,
+      '$services</device></root>';
+
+  MediaServer makeServer({required bool gerbera, bool subsonic = false, String udn = 'uuid:test'}) => MediaServer(
+    UpnpDevice.parseAll(deviceXml(gerbera: gerbera, subsonic: subsonic, udn: udn), Uri.parse('http://server/')).single,
+    directory,
   );
+
+  Future<MediaServer> discoverHomeServer({required bool subsonic, required List<String> calls,
+      String control = 'ctl/cds', String scpd = 'cds.xml'}) async {
+    final location = Uri.parse('http://127.0.0.1:47380/h/home/u/127.0.0.1:7445/d/music/description.xml');
+    final discovery = DeviceRegistry(MockClient((request) async {
+      if (request.method == 'GET' && request.url == location) {
+        final services = '<serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>'
+            '<SCPDURL>$scpd</SCPDURL><controlURL>$control</controlURL></service></serviceList>';
+        return http.Response(deviceXml(gerbera: !subsonic, subsonic: subsonic, udn: 'uuid:test', services: services), 200);
+      }
+      if (request.method == 'GET' && request.url == location.resolve(scpd)) {
+        calls.add('SCPD');
+        final names = {'Browse', ...directory.actions}.map((name) => '<action><name>$name</name></action>').join();
+        return http.Response('<scpd><actionList>$names</actionList></scpd>', 200);
+      }
+      final action = request.headers['soapaction']?.split('#').last.replaceAll('"', '') ?? request.method;
+      calls.add(action);
+      expect(request.url, location.resolve('ctl/cds'));
+      expect(request.body, contains('<ObjectID>playlist/mix</ObjectID>'));
+      if (action == ContentDirectory.renamePlaylistAction || action == ContentDirectory.deletePlaylistAction) {
+        return http.Response('<Envelope><${action}Response/></Envelope>', 200);
+      }
+      if (action != 'Browse') throw StateError('Unexpected $action');
+      final children = wrapDidlLite(directory._contents('playlist/mix'));
+      return http.Response('<Envelope><BrowseResponse><Result><![CDATA[$children]]></Result>'
+          '<TotalMatches>${directory.entries.length}</TotalMatches></BrowseResponse></Envelope>', 200);
+    }));
+    addTearDown(discovery.dispose);
+    expect(await discovery.setHomeServers('home', 'Music room', [location]), isEmpty);
+    return discovery.homeServers('home').single;
+  }
+
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     app = _Services(await SharedPreferences.getInstance(), registry);
@@ -299,10 +334,9 @@ void main() {
   }
 
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
-      bool restricted = false, VoidCallback? onChanged}) async {
+      String id = 'Private/mix', String? parent, bool restricted = false, VoidCallback? onChanged}) async {
     await app.serverPlaylists.setEnabled(optIn);
-    final playlist = parseDidlLite(wrapDidlLite(_playlistXml('Private/mix', restricted: restricted))).single
-        as DidlContainer;
+    final playlist = fixtures.didl([_playlistXml(id, parent: parent, restricted: restricted)]).single as DidlContainer;
     final source = target ?? server;
     if (onChanged != null) {
       final subscription = source.changesToPlaylistFolder(playlist.id).listen((_) => onChanged());
@@ -703,6 +737,44 @@ void main() {
     expect(changed, isTrue);
     expect(find.textContaining('name changed on the server'), findsOneWidget);
   });
+
+  for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only', 'ordinary proxy',
+    'favorites', 'other home control', 'other origin SCPD']) {
+    testWidgets('playlist actions through a paired home: $access', (tester) async {
+      directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction]);
+      if (access == 'read-only account') directory.actions.clear();
+      if (access == 'rename only') directory.actions.remove(ContentDirectory.deletePlaylistAction);
+      final calls = <String>[];
+      final target = await discoverHomeServer(subsonic: access != 'ordinary proxy', calls: calls,
+          control: access == 'other home control' ? '/h/other/u/127.0.0.1:7445/d/music/ctl/cds' : 'ctl/cds',
+          scpd: access == 'other origin SCPD' ? 'http://127.0.0.1:9999/h/home/u/127.0.0.1:7445/d/music/cds.xml' : 'cds.xml');
+      await editMenu(tester, target: target, id: access == 'favorites' ? 'starred' : 'playlist/mix',
+          parent: 'playlists', restricted: access == 'restricted playlist');
+      final writable = access == 'writable';
+      expect(find.text('Edit playlist'), writable ? findsOneWidget : findsNothing);
+      expect(find.text('Delete playlist'), writable ? findsOneWidget : findsNothing);
+      expect(find.text('Rename playlist…'), writable || access == 'rename only' ? findsOneWidget : findsNothing);
+      expect(calls, ['writable', 'read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
+      if (writable) {
+        await tap(tester, 'Edit playlist');
+        await removeTracks(tester, ['103']);
+        expect(find.text('Same recording'), findsOneWidget);
+        await tester.tap(find.byTooltip('Cancel'));
+        await tester.pumpAndSettle();
+        expect(calls, ['SCPD', 'Browse']);
+        await tap(tester, 'Open');
+        await tap(tester, 'Rename playlist…');
+        await tester.enterText(find.byType(TextFormField), 'Evening');
+        await tester.pump();
+        await tap(tester, 'Rename');
+        await tap(tester, 'Open');
+        await tap(tester, 'Delete playlist');
+        expect(calls, ['SCPD', 'Browse', 'UpdateObject']);
+        await tap(tester, 'Delete');
+        expect(calls, ['SCPD', 'Browse', 'UpdateObject', 'DestroyObject']);
+      }
+    });
+  }
 
   for (final blocked in ['off', 'restricted', 'home', 'via', 'public', 'unsupported']) {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
