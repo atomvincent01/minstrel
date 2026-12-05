@@ -249,7 +249,11 @@ class _BrowsePageState extends State<BrowsePage> {
               setState(() => _error = null);
               _loadMore();
             })
-          : NotificationListener<ScrollNotification>(
+          : PlaylistTrackList(
+              key: ValueKey((widget.server, widget.containerId, _filter)),
+              server: widget.server,
+              tracks: shown.whereType<DidlItem>(),
+              builder: (choice) => NotificationListener<ScrollNotification>(
               onNotification: (n) {
                 if (n.metrics.extentAfter < 800) _loadMore();
                 return false;
@@ -343,6 +347,7 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     DidlItem item => ItemTile(
                         item: item,
+                        playlistChoice: choice(item),
                         trackDetails: AppServices.instance.trackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
@@ -364,7 +369,7 @@ class _BrowsePageState extends State<BrowsePage> {
                   };
                 },
               ),
-            ),
+            )),
       bottomNavigationBar: const MiniPlayer(),
     );
   }
@@ -555,6 +560,7 @@ class ItemTile extends StatelessWidget {
   final bool showArtwork;
 
   final DidlItem item;
+  final PlaylistTrackChoice? playlistChoice;
   final TrackDetailsPreference trackDetails;
   final VoidCallback onTap;
   final VoidCallback onMore;
@@ -565,6 +571,7 @@ class ItemTile extends StatelessWidget {
       required this.trackDetails,
       required this.onTap,
       required this.onMore,
+      this.playlistChoice,
       this.showArtwork = false,
       this.enabled = true});
 
@@ -576,6 +583,7 @@ class ItemTile extends StatelessWidget {
 
   Widget _buildRow(BuildContext context, Widget? _) {
     final theme = Theme.of(context);
+    final choice = playlistChoice;
     // Title only by default: listeners asked to fit more tracks on a phone screen.
     final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
     return ListTile(
@@ -600,16 +608,18 @@ class ItemTile extends StatelessWidget {
           : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
-        IconButton(
+        if (choice != null)
+          Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
+        else IconButton(
           tooltip: 'More',
           icon: const Icon(Icons.more_vert),
           visualDensity: VisualDensity.compact,
           onPressed: onMore,
         ),
       ]),
-      enabled: enabled,
-      onTap: onTap,
-      onLongPress: onMore,
+      enabled: choice == null ? enabled : choice.toggle != null,
+      onTap: choice == null ? onTap : choice.toggle,
+      onLongPress: choice == null ? onMore : null,
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import '../app_services.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
+import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/track_info.dart';
 import 'browse_page.dart';
@@ -106,7 +107,11 @@ class _SearchPageState extends State<SearchPage> {
                   'Several words narrow it down: "haydn symphony 94".')
               : r.isEmpty && !_searching
                   ? _Message('Nothing found for "$_query".')
-                  : ListView(
+                  : PlaylistTrackList(
+                      key: ObjectKey(r),
+                      server: widget.server,
+                      tracks: r.tracks,
+                      builder: (choice) => ListView(
                       children: [
                         if (r.artists.isNotEmpty) ...[
                           _Header('Artists', r.artists.length),
@@ -121,6 +126,7 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
+                              playlistChoice: choice(t),
                               trackDetails: AppServices.instance.trackDetails,
                               // One result plays alone; the rest of the list
                               // follows only if asked for from here.
@@ -137,7 +143,7 @@ class _SearchPageState extends State<SearchPage> {
                             ),
                         ],
                       ],
-                    ),
+                    )),
       bottomNavigationBar: const MiniPlayer(),
     );
   }

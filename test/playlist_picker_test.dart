@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
+import 'package:minstrel/pages/browse_page.dart';
+import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/widgets/playlist_picker.dart';
 import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'library_fixtures.dart' as fixtures;
 
 String _playlistXml(String id, {bool restricted = false, String title = 'Mix', String? parent}) =>
     '<container id="$id" parentID="${parent ?? id.split("/").first}" restricted="${restricted ? 1 : 0}"><dc:title>$title</dc:title>'
@@ -21,6 +25,7 @@ class _Directory extends ContentDirectory {
   final actions = {'CreateObject', 'CreateReference'};
   int probes = 0;
   bool refuseAppend = false;
+  String? lostAppendReply;
   bool prependReferences = false;
   bool shortPages = false;
   bool wholeTreeWritable = false;
@@ -94,9 +99,16 @@ class _Directory extends ContentDirectory {
     browseRequests.add((id, start));
     if (id == browseFailure) throw StateError('Folder temporarily unavailable');
     if (reading != null && (readingFolder == null || readingFolder == id)) await reading!.future;
-    final children = parseDidlLite(wrapDidlLite(_contents(id)));
-    return BrowseResult(children.skip(start).take(shortPages ? 1 : count).toList(), children.length, 1);
+    final children = fixtures.didl([_contents(id)], serverUdn: 'uuid:test');
+    return fixtures.browsePage(children, start, shortPages ? 1 : count);
   }
+
+  @override
+  Future<String> searchCapabilities() async => 'dc:title';
+
+  @override
+  Future<BrowseResult> search(String containerId, String criteria, {int start = 0, int count = 200}) =>
+      browse('album', start: start, count: count);
 
   @override
   Future<String> createFolder(String parentId, String title) async {
@@ -123,6 +135,7 @@ class _Directory extends ContentDirectory {
     final id = 'reference-${writes.length}';
     entries.insert(prependReferences ? 0 : entries.length, id);
     sources[id] = trackId;
+    if (trackId == lostAppendReply) throw TimeoutException('Lost CreateReference response');
     return id;
   }
 
@@ -164,6 +177,8 @@ class _Registry extends Fake implements DeviceRegistry {
 
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
+  final fixtures.LibraryTestPlayer player = fixtures.LibraryTestPlayer();
+  @override
   final SharedPreferences prefs;
   @override
   final DeviceRegistry registry;
@@ -178,6 +193,10 @@ void main() {
   final registry = _Registry();
   late _Services app;
 
+  DidlItem sourceTrack(MediaServer source) => fixtures.didl([
+      '<item id="42"><dc:title>Track</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class></item>'],
+      serverUdn: source.udn).single as DidlItem;
+
   MediaServer makeServer({required bool gerbera, bool subsonic = false, String udn = 'uuid:test'}) => MediaServer(
     UpnpDevice.parseAll(
       '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
@@ -191,20 +210,37 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     app = _Services(await SharedPreferences.getInstance(), registry);
     AppServices.instance = app;
+    addTearDown(app.player.dispose);
   });
   setUp(() async {
     await app.prefs.clear();
-    await app.serverPlaylists.setEnabled(false);
+    await app.serverPlaylists.setEnabled(true);
     directory = _Directory();
     server = makeServer(gerbera: true);
     registry.source = server;
-    track = parseDidlLite(wrapDidlLite('<item id="42"><dc:title>Track</dc:title>'
-        '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>'), serverUdn: server.udn).single as DidlItem;
+    track = sourceTrack(server);
   });
 
   Future<void> tap(WidgetTester tester, String label) async {
     await tester.tap(find.text(label));
     await tester.pumpAndSettle();
+  }
+
+  Future<void> trackList(WidgetTester tester, {bool search = false}) async {
+    directory.folderContents['album'] = [
+      fixtures.track('42', 'Song Z'),
+      fixtures.track('17', 'Song A'),
+      fixtures.track('29', 'Song M'),
+      fixtures.track('film', 'Film', cls: 'object.item.videoItem.movie'),
+    ].join();
+    await tester.pumpWidget(MaterialApp(home: search ? SearchPage(server: server) :
+        BrowsePage(server: server, containerId: 'album', title: 'Album')));
+    await tester.pumpAndSettle();
+    if (search) {
+      await tester.enterText(find.byType(TextField), 'Song');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+    }
   }
 
   Finder folderRow(String title) => find.widgetWithText(ListTile, title);
@@ -685,6 +721,7 @@ void main() {
   }
 
   testWidgets('track info offers server playlists only after opt-in and advertised support', (tester) async {
+    await app.serverPlaylists.setEnabled(false);
     await launch(tester, (context) => showTrackInfo(context, track));
     expect(find.text('Add to server playlist'), findsNothing);
     expect(directory.probes, 0);
@@ -707,6 +744,81 @@ void main() {
     expect(directory.writes, isEmpty);
     await tap(tester, 'Add');
     expect(directory.writes, [('append', 'Party/mix', '42')]);
+  });
+
+  for (final search in [false, true]) {
+    testWidgets('batch append from ${search ? "Navidrome search" : "Gerbera browse"} uses displayed order', (tester) async {
+      if (search) {
+        server = makeServer(gerbera: false, subsonic: true);
+        directory.folderContents['0'] = directory._folderXml('playlists', '0', 'Playlists', writable: true);
+      }
+      await trackList(tester, search: search);
+      await tap(tester, 'Select tracks');
+      if (!search) {
+        final film = find.descendant(of: find.widgetWithText(ItemTile, 'Film'), matching: find.byType(Checkbox));
+        expect(tester.widget<Checkbox>(film).onChanged, isNull);
+      }
+      await tap(tester, 'Song M');
+      await tap(tester, 'Song Z');
+      expect(find.text('2 selected'), findsOneWidget);
+      await tap(tester, 'Add to playlist');
+      await tap(tester, 'Cancel');
+      expect(find.text('2 selected'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Add to playlist');
+      expect(find.text('2 tracks selected'), findsOneWidget);
+      if (search) {
+        expect(find.text('Destination folder'), findsNothing);
+        await tap(tester, 'New');
+        await tester.enterText(find.byType(TextFormField), 'Road');
+        await tester.pump();
+        await tap(tester, 'Create and add');
+        expect(directory.writes, [('create', 'playlists', 'Road'), ('append', 'playlists/new', '42'),
+          ('append', 'playlists/new', '29')]);
+      } else {
+        await tap(tester, 'Private');
+        await choosePlaylist(tester, 'Mix');
+        await tap(tester, 'Add');
+        expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '29')]);
+      }
+      expect(find.text('Select tracks'), findsOneWidget);
+      expect(find.byType(Checkbox), findsNothing);
+    });
+  }
+
+  testWidgets('batch append preserves only unsent tracks after a lost reply', (tester) async {
+    directory.lostAppendReply = '17';
+    await trackList(tester);
+    await tap(tester, 'Select tracks');
+    for (final title in ['Song M', 'Song A', 'Song Z']) {
+      await tap(tester, title);
+    }
+    await tap(tester, 'Add to playlist');
+    await tap(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    expect(find.textContaining('Confirmed 1 of 3 tracks in “Mix”. Check whether “Song A”'), findsOneWidget);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17')]);
+    await tap(tester, 'Add to playlist');
+    expect(selectedPlaylist(tester)?.id, 'Private/mix');
+    await tap(tester, 'Add');
+    expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17'),
+      ('append', 'Private/mix', '29')]);
+    expect(find.text('Select tracks'), findsOneWidget);
+  });
+
+  testWidgets('batch selection requires opt-in and CreateReference on the displayed server', (tester) async {
+    await app.serverPlaylists.setEnabled(false);
+    await trackList(tester);
+    expect(find.text('Select tracks'), findsNothing);
+    expect(directory.probes, 0);
+    directory.actions.remove('CreateReference');
+    await app.serverPlaylists.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Select tracks'), findsNothing);
+    expect(directory.probes, isPositive);
+    expect(directory.writes, isEmpty);
   });
 
   testWidgets('changing folders clears the selection and adds only to the confirmed Mix', (tester) async {
@@ -735,6 +847,9 @@ void main() {
     await tap(tester, 'Cancel');
 
     server = makeServer(gerbera: true, udn: 'uuid:other');
+    await tap(tester, 'Open');
+    expect(find.byType(AlertDialog), findsNothing);
+    track = sourceTrack(server);
     await tap(tester, 'Open');
     expect(find.text('Select a folder'), findsOneWidget);
     expect(selectedPlaylist(tester), isNull);

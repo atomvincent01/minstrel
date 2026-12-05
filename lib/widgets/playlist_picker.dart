@@ -7,16 +7,21 @@ import 'package:minstrel_core/minstrel_core.dart';
 import '../app_services.dart';
 import '../pages/playlist_editor.dart';
 
+bool _canReference(DidlItem track, MediaServer server) =>
+    track.serverUdn == server.udn && track.id.isNotEmpty && track.isAudio;
+
+bool _supportsAppend(Set<String> actions) => actions.contains(ContentDirectory.createReferenceAction);
+
 /// A menu entry for a track that can be referenced on its originating server.
 Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
   final udn = track?.serverUdn;
-  if (track == null || !track.isAudio || track.id.isEmpty || udn == null) return null;
+  if (track == null || udn == null) return null;
   final app = AppServices.instance;
   if (!app.serverPlaylists.value) return null;
   final server = app.registry.server(udn);
-  if (server == null) return null;
+  if (server == null || !_canReference(track, server)) return null;
   return _playlistAction(context, server.contentDirectory.playlistActions(),
-      supports: (actions) => actions.contains(ContentDirectory.createReferenceAction),
+      supports: _supportsAppend,
       icon: Icons.playlist_add_outlined, label: 'Add to server playlist',
       open: (_) => showPlaylistPicker(context, server, track));
 }
@@ -92,22 +97,106 @@ Widget _playlistAction(BuildContext context, Future<Set<String>> actions, {
     },
   );
 
-/// Pick a destination on the server that supplied the playing track.
+/// The existing track rows become checkboxes only while choosing tracks.
+typedef PlaylistTrackChoice = ({bool checked, VoidCallback? toggle});
+
+class PlaylistTrackList extends StatefulWidget {
+  final MediaServer server;
+  final Iterable<DidlItem> tracks;
+  final Widget Function(PlaylistTrackChoice? Function(DidlItem) choice) builder;
+  const PlaylistTrackList({super.key, required this.server, required this.tracks, required this.builder});
+
+  @override
+  State<PlaylistTrackList> createState() => _PlaylistTrackListState();
+}
+
+class _PlaylistTrackListState extends State<PlaylistTrackList> {
+  Set<String>? _selected;
+
+  Future<void> _add(List<DidlItem> tracks) async {
+    final handled = await _pickForTracks(context, widget.server, tracks);
+    if (!mounted || handled == 0) return;
+    setState(() {
+      _selected?.removeAll(tracks.take(handled).map((track) => track.id));
+      if (_selected?.isEmpty == true) _selected = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: AppServices.instance.serverPlaylists,
+    builder: (context, enabled, _) {
+      final eligible = widget.tracks.where((track) => _canReference(track, widget.server));
+      return FutureBuilder<Set<String>>(
+        future: enabled && eligible.isNotEmpty ? widget.server.contentDirectory.playlistActions() : null,
+        builder: (context, snapshot) {
+          final supported = snapshot.connectionState != ConnectionState.none &&
+              snapshot.hasData && _supportsAppend(snapshot.data!);
+          final selected = supported ? _selected : null;
+          final remaining = {...?selected};
+          final ordered = remaining.isEmpty ? const <DidlItem>[] :
+              eligible.where((track) => remaining.remove(track.id)).toList();
+          PlaylistTrackChoice? choice(DidlItem track) {
+            if (selected == null) return null;
+            final checked = selected.contains(track.id);
+            return (checked: checked, toggle: !_canReference(track, widget.server) ? null : () => setState(() {
+              if (checked) {
+                selected.remove(track.id);
+              } else {
+                selected.add(track.id);
+              }
+            }));
+          }
+          return Column(children: [
+            if (supported && selected == null)
+              Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                onPressed: () => setState(() => _selected = {}),
+                icon: const Icon(Icons.checklist), label: const Text('Select tracks'),
+              ))
+            else if (selected != null)
+              Row(children: [
+                IconButton(tooltip: 'Cancel selection', icon: const Icon(Icons.close),
+                    onPressed: () => setState(() => _selected = null)),
+                Expanded(child: Text('${ordered.length} selected')),
+                TextButton.icon(onPressed: ordered.isEmpty ? null : () => _add(ordered),
+                    icon: const Icon(Icons.playlist_add), label: const Text('Add to playlist')),
+              ]),
+            Expanded(child: widget.builder(choice)),
+          ]);
+        },
+      );
+    },
+  );
+}
+
+typedef _SaveResult = ({String message, int handled});
+
 Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlItem track) async {
-  final name = await showDialog<String>(
+  await _pickForTracks(context, server, [track]);
+}
+
+/// Returns the number of tracks to remove from the selection. A lost response
+/// may already have written the current track, so it must be checked by hand.
+Future<int> _pickForTracks(BuildContext context, MediaServer server, List<DidlItem> tracks) async {
+  if (!AppServices.instance.serverPlaylists.value ||
+      tracks.isEmpty || !tracks.every((track) => _canReference(track, server))) {
+    return 0;
+  }
+  final result = await showDialog<_SaveResult>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _PlaylistPicker(server: server, track: track),
+    builder: (_) => _PlaylistPicker(server: server, tracks: tracks),
   );
-  if (name != null && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Added “${track.title}” to “$name”')));
+  if (result != null && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result.message)));
   }
+  return result?.handled ?? 0;
 }
 
 class _PlaylistPicker extends StatefulWidget {
   final MediaServer server;
-  final DidlItem track;
-  const _PlaylistPicker({required this.server, required this.track});
+  final List<DidlItem> tracks;
+  const _PlaylistPicker({required this.server, required this.tracks});
 
   @override
   State<_PlaylistPicker> createState() => _PlaylistPickerState();
@@ -302,35 +391,46 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   Future<void> _save() async {
     final playlist = _playlist;
     final name = playlist?.title ?? _newName?.trim();
-    if (_writing || name == null || (playlist == null && name.isEmpty)) return;
+    if (_writing || !AppServices.instance.serverPlaylists.value ||
+        name == null || (playlist == null && name.isEmpty)) {
+      return;
+    }
     setState(() => _writing = true);
     final server = widget.server;
-    final trackId = widget.track.id;
+    final tracks = widget.tracks;
     final destination = _destination!;
     final folderId = destination.folder.id;
     String? id = playlist?.id;
+    var added = 0;
+    late _SaveResult result;
     try {
       id ??= await server.contentDirectory.createPlaylist(folderId, name);
-      await server.contentDirectory.addToPlaylist(id, trackId);
+      for (final track in tracks) {
+        await server.contentDirectory.addToPlaylist(id, track.id);
+        added++;
+      }
+      final what = tracks.length == 1 ? '“${tracks.single.title}”' : '${tracks.length} tracks';
+      result = (message: 'Added $what to “$name”', handled: added);
     } on Object catch (e) {
       debugPrint('Server playlist write failed: $e');
-      var detail = '';
-      if (playlist == null && id != null) {
-        server.playlistChanged(folderId, id);
-        detail = 'Created “$name”. ';
+      final detail = playlist == null && id != null ? 'Created “$name”. ' : '';
+      if (tracks.length == 1 || id == null) {
+        if (id != null) server.playlistChanged(folderId, id);
+        // A lost response can follow a successful write. Require a fresh choice.
+        if (!mounted) return;
+        setState(() {
+          _error = '${detail}Could not finish saving. Check the playlist before retrying.';
+          _writing = false;
+          _reload();
+        });
+        return;
       }
-      if (!mounted) return;
-      // A lost response can follow a successful write. Require a fresh choice.
-      setState(() {
-        _error = '${detail}Could not finish saving. Check the playlist before retrying.';
-        _writing = false;
-        _reload();
-      });
-      return;
+      result = (message: '${detail}Confirmed $added of ${tracks.length} tracks in “$name”. '
+          'Check whether “${tracks[added].title}” was added before selecting it again.', handled: added + 1);
     }
     server.playlistChanged(folderId, id);
     await AppServices.instance.rememberPlaylistDestination(server, destination, id, name);
-    if (mounted) Navigator.pop(context, name);
+    if (mounted) Navigator.pop(context, result);
   }
 
   Widget _folderBrowser() {
@@ -407,7 +507,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(widget.track.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                Text(widget.tracks.length == 1 ? widget.tracks.single.title : '${widget.tracks.length} tracks selected',
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
                 const SizedBox(height: 16),
                 if (!widget.server.device.isSubsonicBridge)
                   _folderBrowser()

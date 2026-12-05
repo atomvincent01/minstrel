@@ -1,16 +1,12 @@
 import 'dart:io';
 
-import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/pages/browse_page.dart';
-import 'package:minstrel/playback/audio_handler.dart';
-import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library_fixtures.dart';
@@ -42,27 +38,11 @@ class _Directory extends Fake implements ContentDirectory {
   Future<String> searchCapabilities() async => '';
 }
 
-class _Output extends Fake implements Output {
-  @override
-  String get name => 'This device';
-  @override
-  bool get isLocal => true;
-}
-
-class _Player extends Fake implements MinstrelAudioHandler {
-  @override
-  final mediaItem = BehaviorSubject<MediaItem?>.seeded(null);
-  @override
-  final outputListenable = ValueNotifier<Output>(_Output());
-  @override
-  Output get output => outputListenable.value;
-}
-
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final cache = CacheStore(Directory.systemTemp)..enabled = false;
   @override
-  final player = _Player();
+  final LibraryTestPlayer player = LibraryTestPlayer();
   @override
   final SharedPreferences prefs;
 
@@ -77,8 +57,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     services = _Services(await SharedPreferences.getInstance());
     AppServices.instance = services;
-    addTearDown(services.player.mediaItem.close);
-    addTearDown(services.player.outputListenable.dispose);
+    addTearDown(services.player.dispose);
   });
   setUp(() {
     final device = UpnpDevice.parseAll(
