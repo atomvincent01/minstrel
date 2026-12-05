@@ -120,6 +120,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   final _searches = <String?, StreamSubscription<PlaylistDestination>>{};
   final _failed = <String?>{};
   final _finished = <String?>{};
+  LastPlaylistDestination? _remembered;
   PlaylistDestination? _destination;
   Future<_FolderContents>? _listing;
   DidlContainer? _playlist;
@@ -130,6 +131,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   @override
   void initState() {
     super.initState();
+    _remembered = AppServices.instance.lastPlaylistDestination(widget.server);
     _discover(null);
   }
 
@@ -141,7 +143,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     super.dispose();
   }
 
-  // Only expand a writable subtree after its folder was selected.
+  // Only expand a writable subtree for a selected folder or a remembered path.
   void _discover(PlaylistDestination? parent, {BrowseResult? firstPage}) {
     final id = parent?.folder.id;
     if (_finished.contains(id) || _searches.containsKey(id)) return;
@@ -150,13 +152,19 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       below: id, device: widget.server.device, active: () => mounted, firstPage: firstPage,
     ).listen((found) {
       if (!mounted || _folders.containsKey(found.folder.id)) return;
-      setState(() {
-        _folders[found.folder.id] = (
-          folder: found.folder,
-          canCreate: found.canCreate,
-          ancestors: [...?parent?.ancestors, if (parent != null) parent.folder, ...found.ancestors],
-        );
-      });
+      final choice = (
+        folder: found.folder,
+        canCreate: found.canCreate,
+        ancestors: [...?parent?.ancestors, if (parent != null) parent.folder, ...found.ancestors],
+      );
+      setState(() => _folders[choice.folder.id] = choice);
+      final wanted = _remembered;
+      if (wanted == null) return;
+      if (choice.folder.id == wanted.folders.last) {
+        if (choice.folder.title == wanted.folderTitle) _open(choice.folder.id, restore: true);
+      } else if (wanted.folders.contains(choice.folder.id)) {
+        _discover(choice);
+      }
     }, onError: (Object error) {
       debugPrint('Could not find playlist destinations: $error');
       if (mounted) {
@@ -177,17 +185,24 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   Future<_FolderContents> _load(PlaylistDestination destination, [_FolderContents? previous]) async {
     final folderId = destination.folder.id;
-    final start = previous?.nextStart ?? 0;
-    final page = await _directory.browse(folderId, start: start);
-    final children = page.objects.whereType<DidlContainer>().where((entry) => entry.id != folderId);
-    final nextStart = page.nextStart(start);
-    if (previous == null && mounted && _destination == destination) {
-      _discover(destination, firstPage: page);
+    final entries = [...?previous?.entries];
+    var start = previous?.nextStart ?? 0;
+    while (true) {
+      final page = await _directory.browse(folderId, start: start);
+      if (!mounted || _destination != destination) return (entries: entries, nextStart: null);
+      if (start == 0) _discover(destination, firstPage: page);
+      final wanted = _remembered;
+      for (final entry in page.childContainers(folderId).where((entry) => entry.isWritablePlaylist)) {
+        entries.add(entry);
+        if (entry.id == wanted?.playlist && entry.title == wanted?.playlistTitle) _playlist = entry;
+      }
+      final next = page.nextStart(start);
+      if (wanted == null || _playlist != null || next == null) {
+        _remembered = null;
+        return (entries: entries, nextStart: next);
+      }
+      start = next;
     }
-    return (
-      entries: [...?previous?.entries, ...children.where((entry) => entry.isWritablePlaylist)],
-      nextStart: nextStart,
-    );
   }
 
   void _reload() {
@@ -196,7 +211,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     _listing = _load(_destination!);
   }
 
-  void _open(String? id) {
+  void _open(String? id, {bool restore = false}) {
+    if (!restore) _remembered = null;
     final choice = _folders[id];
     if (choice == null || choice == _destination) return;
     setState(() {
@@ -213,7 +229,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     setState(() => _writing = true);
     final server = widget.server;
     final trackId = widget.track.id;
-    final folderId = _destination!.folder.id;
+    final destination = _destination!;
+    final folderId = destination.folder.id;
     String? id = playlist?.id;
     try {
       id ??= await server.contentDirectory.createPlaylist(folderId, name);
@@ -235,6 +252,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       return;
     }
     server.playlistChanged(folderId, id);
+    await AppServices.instance.rememberPlaylistDestination(server, destination, id, name);
     if (mounted) Navigator.pop(context, name);
   }
 
@@ -271,6 +289,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           ))),
       ],
       onChanged: _writing || choices.isEmpty ? null : _open,
+      onTap: () => _remembered = null,
     );
   }
 

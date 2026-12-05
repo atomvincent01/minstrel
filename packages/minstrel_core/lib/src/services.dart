@@ -17,6 +17,9 @@ class BrowseResult {
 
   const BrowseResult(this.objects, this.totalMatches, this.updateId, {this.numberReturned});
 
+  Iterable<DidlContainer> childContainers(String parentId) => objects.whereType<DidlContainer>()
+      .where((child) => child.id.isNotEmpty && child.id != parentId && child.parentId == parentId);
+
   /// Some servers return short pages or report 0 when the total is unknown.
   int? nextStart(int start) {
     final next = start + objects.length;
@@ -146,7 +149,7 @@ class ContentDirectory {
       try {
         var pages = _browsePages(id, 200, firstPage: id == start ? firstPage : null,
             filter: '@childCount,upnp:createClass,upnp:createClass@includeDerived')
-            .map((page) => page.objects.whereType<DidlContainer>());
+            .map((page) => page.childContainers(id));
         final gerberaRoot = below == null && id == '0' && device?.isGerbera == true;
         final appendOnly = !create && owner != null && !owner.restricted;
         if (gerberaRoot || appendOnly) {
@@ -166,14 +169,14 @@ class ContentDirectory {
           }
           // Gerbera grants playlist creation only on the physical tree. Its
           // filesystem root is ID 1; honor its visibility in normal Browse.
-          final physical = gerberaRoot ? folders.where((c) => c.id == '1' && c.parentId == '0' && !c.isPlaylist).singleOrNull : null;
+          final physical = gerberaRoot ? folders.where((c) => c.id == '1' && !c.isPlaylist).singleOrNull : null;
           pages = Stream.value(physical == null ? folders : [physical]);
         }
         final path = owner == null || id == '0' ? ancestors : [...ancestors, owner];
         await for (final page in pages) {
           if (active?.call() == false) return;
           for (final folder in page) {
-            if (folder.isPlaylist || folder.id.isEmpty || !seen.add(folder.id)) continue;
+            if (folder.isPlaylist || !seen.add(folder.id)) continue;
             if (create && folder.canCreatePlaylist) {
               yield (folder: folder, ancestors: path, canCreate: true);
             } else if (folder.childCount != 0) {

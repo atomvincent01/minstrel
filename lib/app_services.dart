@@ -25,6 +25,8 @@ import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
 
+typedef LastPlaylistDestination = ({List<String> folders, String folderTitle, String playlist, String playlistTitle});
+
 mixin AppPreferences {
   SharedPreferences get prefs;
 
@@ -32,6 +34,28 @@ mixin AppPreferences {
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
+
+  String _playlistDestinationKey(MediaServer server) =>
+      'playlistDestination.${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+
+  LastPlaylistDestination? lastPlaylistDestination(MediaServer server) {
+    final value = prefs.get(_playlistDestinationKey(server));
+    if (value is! List || value.length < 4 || value.any((part) => part is! String || part.isEmpty)) return null;
+    final [folderTitle, playlistTitle, playlist, ...folders] = value.cast<String>();
+    return (folders: folders, folderTitle: folderTitle, playlist: playlist, playlistTitle: playlistTitle);
+  }
+
+  Future<void> rememberPlaylistDestination(MediaServer server, PlaylistDestination destination,
+      String playlist, String playlistTitle) async {
+    try {
+      final saved = await prefs.setStringList(_playlistDestinationKey(server),
+          [destination.folder.title, playlistTitle, playlist, for (final folder in destination.ancestors) folder.id,
+            destination.folder.id]);
+      if (!saved) debugPrint('Could not remember the playlist destination.');
+    } on Object catch (error) {
+      debugPrint('Could not remember the playlist destination: $error');
+    }
+  }
 }
 
 /// App-wide singletons, created once in main().
