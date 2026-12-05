@@ -218,11 +218,13 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   String? _newName;
   String? _error;
   bool _writing = false;
+  late bool _selectSoleFolder;
 
   @override
   void initState() {
     super.initState();
     _remembered = AppServices.instance.lastPlaylistDestination(widget.server);
+    _selectSoleFolder = widget.server.device.isGerbera && _remembered == null;
     _discover(null);
   }
 
@@ -247,7 +249,6 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     return choice;
   }
 
-  // Only expand a writable subtree for a selected folder or a remembered path.
   void _discover(PlaylistDestination? parent, {BrowseResult? firstPage}) {
     final id = parent?.folder.id;
     if (_finished.contains(id) || _searches.containsKey(id)) return;
@@ -258,6 +259,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       if (!mounted || _parents.containsKey(found.folder.id)) return;
       setState(() {
         final choice = _recordFolder(parent, found);
+        if (_selectSoleFolder && _parents.length > 1) {
+          _selectSoleFolder = false;
+          // A second destination ends the nested uniqueness check. Its other
+          // siblings will be loaded normally if the user opens this folder.
+          if (parent != null) _searches.remove(id)?.cancel();
+        }
         final wanted = _remembered;
         if (widget.server.device.isSubsonicBridge && parent == null) {
           _destination = choice;
@@ -279,6 +286,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       debugPrint('Could not find playlist destinations: $error');
       if (mounted) {
         setState(() {
+          _selectSoleFolder = false;
           _searches.remove(id);
           _failed.add(id);
         });
@@ -289,6 +297,15 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           _searches.remove(id);
           _finished.add(id);
         });
+        final only = _children[null]?.singleOrNull;
+        if (_selectSoleFolder && only != null) {
+          if (parent == null) {
+            // Root discovery stops at writable folders. One may contain another.
+            _discover(only);
+          } else {
+            _open(only);
+          }
+        }
       }
     }, cancelOnError: true);
   }
@@ -329,6 +346,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   void _open(PlaylistDestination? destination) {
     setState(() {
+      _selectSoleFolder = false;
       _remembered = null;
       _destination = destination;
       _error = null;

@@ -1001,6 +1001,42 @@ void main() {
     expect(directory.writes, hasLength(1));
   });
 
+  testWidgets('the only writable Gerbera folder opens without selecting or remembering a playlist', (tester) async {
+    directory.folderContents['0'] = directory._folderXml('1', '0', 'PC Directory');
+    directory.folderContents['1'] = directory._folderXml('Private', '1', 'Private');
+    await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    expect(find.text('PC Directory / Private'), findsOneWidget);
+    expect(selectedPlaylist(tester), isNull);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNotNull);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
+    await choosePlaylist(tester, 'Mix');
+    await up(tester);
+    expect(find.text('Select a folder'), findsOneWidget);
+    expect(folderRow('Private'), findsOneWidget);
+    await tap(tester, 'Cancel');
+    expect(app.lastPlaylistDestination(server), isNull);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('a second writable folder below a read-only branch prevents automatic selection', (tester) async {
+    directory.shortPages = true;
+    directory.folderContents['pc'] = directory._folderXml('Private', 'pc', 'Private');
+    directory.folderContents['Private'] = _playlistXml('Private/mix') +
+        directory._folderXml('Music', 'Private', 'Music');
+    directory.folderContents['Music'] = directory._folderXml('Empty', 'Music', 'Empty');
+    await open(tester, 'Private');
+    expect(folderRow('Empty'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('a Gerbera server with no writable folder leaves the destination empty', (tester) async {
+    directory.folderContents['pc'] = '';
+    await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    expect(find.text('Select a folder'), findsOneWidget);
+    expect(find.text('No writable destination folders.'), findsOneWidget);
+    expect(selectedPlaylist(tester), isNull);
+  });
+
   testWidgets('an entirely writable tree opens each level through to an empty leaf', (tester) async {
     directory.wholeTreeWritable = true;
     await open(tester, 'Server');
@@ -1026,10 +1062,15 @@ void main() {
   });
 
   testWidgets('a failed destination search retains the writable folders and can retry', (tester) async {
+    directory.folderContents['pc'] = directory._folderXml('Private', 'pc', 'Private') +
+        directory._folderXml('Music', 'pc', 'Music');
     directory.browseFailure = 'Music';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
     expect(find.text('Could not load all destination folders.'), findsOneWidget);
+    expect(find.text('Select a folder'), findsOneWidget);
+    expect(folderRow('Private'), findsOneWidget);
     directory.browseFailure = null;
+    directory.folderContents['Music'] = directory._folderXml('Party', 'Music', 'Party');
     await tap(tester, 'Retry folders');
     expect(find.text('Retry folders'), findsNothing);
     await tap(tester, 'Private');
@@ -1145,10 +1186,11 @@ void main() {
     directory.actions.remove('CreateObject');
     directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    expect(find.text('PC Directory / Private'), findsOneWidget);
+    await up(tester);
     expect(folderRow('Private'), findsOneWidget);
     expect(folderRow('Party'), findsNothing);
     expect(folderRow('Music'), findsNothing);
-    expect(find.text('Select a folder'), findsOneWidget);
     await tap(tester, 'Private');
     expect(selectedPlaylist(tester), isNull);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
