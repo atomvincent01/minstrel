@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
@@ -157,14 +158,18 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         canCreate: found.canCreate,
         ancestors: [...?parent?.ancestors, if (parent != null) parent.folder, ...found.ancestors],
       );
-      setState(() => _folders[choice.folder.id] = choice);
-      final wanted = _remembered;
-      if (wanted == null) return;
-      if (choice.folder.id == wanted.folders.last) {
-        if (choice.folder.title == wanted.folderTitle) _open(choice.folder.id, restore: true);
-      } else if (wanted.folders.contains(choice.folder.id)) {
-        _discover(choice);
-      }
+      setState(() {
+        _folders[choice.folder.id] = choice;
+        final wanted = _remembered;
+        if (wanted == null) return;
+        final path = choice.folderPath;
+        if (path.length > wanted.path.length || !listEquals(path, wanted.path.sublist(0, path.length))) return;
+        if (path.length == wanted.path.length) {
+          _listing = _load(choice, restore: wanted);
+        } else {
+          _discover(choice);
+        }
+      });
     }, onError: (Object error) {
       debugPrint('Could not find playlist destinations: $error');
       if (mounted) {
@@ -183,23 +188,32 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     }, cancelOnError: true);
   }
 
-  Future<_FolderContents> _load(PlaylistDestination destination, [_FolderContents? previous]) async {
+  Future<_FolderContents> _load(PlaylistDestination destination, {
+    _FolderContents? previous, LastPlaylistDestination? restore,
+  }) async {
+    const empty = (entries: <DidlContainer>[], nextStart: null);
     final folderId = destination.folder.id;
     final entries = [...?previous?.entries];
     var start = previous?.nextStart ?? 0;
     while (true) {
       final page = await _directory.browse(folderId, start: start);
-      if (!mounted || _destination != destination) return (entries: entries, nextStart: null);
+      if (!mounted || (restore == null ? _destination != destination : _remembered != restore)) {
+        return empty;
+      }
       if (start == 0) _discover(destination, firstPage: page);
-      final wanted = _remembered;
       for (final entry in page.childContainers(folderId).where((entry) => entry.isWritablePlaylist)) {
         entries.add(entry);
-        if (entry.id == wanted?.playlist && entry.title == wanted?.playlistTitle) _playlist = entry;
+        if (restore != null && entry.id == restore.playlist && entry.title == restore.playlistTitle) {
+          _destination = destination;
+          _playlist = entry;
+          _remembered = null;
+        }
       }
       final next = page.nextStart(start);
-      if (wanted == null || _playlist != null || next == null) {
+      if (restore == null || _playlist != null) return (entries: entries, nextStart: next);
+      if (next == null) {
         _remembered = null;
-        return (entries: entries, nextStart: next);
+        return empty;
       }
       start = next;
     }
@@ -211,8 +225,8 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     _listing = _load(_destination!);
   }
 
-  void _open(String? id, {bool restore = false}) {
-    if (!restore) _remembered = null;
+  void _open(String? id) {
+    _remembered = null;
     final choice = _folders[id];
     if (choice == null || choice == _destination) return;
     setState(() {
@@ -302,7 +316,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         final contents = snapshot.connectionState == ConnectionState.done ? snapshot.data : null;
         final playlists = contents?.entries ?? const <DidlContainer>[];
         final destination = _destination;
-        final loading = destination != null && snapshot.connectionState != ConnectionState.done;
+        final loading = _listing != null && snapshot.connectionState == ConnectionState.waiting;
         final canCreate = destination?.canCreate == true;
         final canSave = !_writing && contents != null &&
             (_playlist != null || (canCreate && (_newName?.trim().isNotEmpty ?? false)));
@@ -331,7 +345,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                 const SizedBox(height: 12),
                 if (_writing || loading)
                   const LinearProgressIndicator()
-                else if (snapshot.hasError) ...[
+                else if (snapshot.hasError && destination != null) ...[
                   const Text('Could not load this folder.'),
                   TextButton(
                     onPressed: () => setState(_reload),
@@ -379,11 +393,13 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                   if (contents?.nextStart != null && destination != null)
                     TextButton(
                       onPressed: () => setState(() {
-                        _listing = _load(destination, contents);
+                        _listing = _load(destination, previous: contents);
                       }),
                       child: const Text('Load more'),
                     ),
                 ],
+                if (snapshot.hasError && destination == null)
+                  const Text('Could not confirm the previous playlist. Choose a destination folder.'),
                 if (_error case final error?) ...[
                   const SizedBox(height: 12),
                   Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
