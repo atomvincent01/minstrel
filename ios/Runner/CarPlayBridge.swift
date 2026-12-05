@@ -32,6 +32,10 @@ final class CarPlayBridge {
   /// Called with the id of a list whose contents changed: "" for the tabs.
   var onChanged: ((String) -> Void)?
 
+  /// Whether shuffle and repeat are offered, as the app's setting says.
+  private(set) var modes = false
+  var onModes: (() -> Void)?
+
   func attach(_ messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "org.minstrelplayer/carplay", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
@@ -46,6 +50,10 @@ final class CarPlayBridge {
         result(nil)
       case "changed":
         self.onChanged?(call.arguments as? String ?? "")
+        result(nil)
+      case "modes":
+        self.modes = call.arguments as? Bool ?? false
+        self.onModes?()
         result(nil)
       default:
         result(FlutterMethodNotImplemented)

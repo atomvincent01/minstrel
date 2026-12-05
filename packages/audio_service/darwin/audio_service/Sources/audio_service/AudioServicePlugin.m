@@ -176,7 +176,10 @@ static NSMutableDictionary *nowPlayingInfo = nil;
         repeatMode = stateMap[@"repeatMode"];
         shuffleMode = stateMap[@"shuffleMode"];
         updateTime = [NSNumber numberWithLongLong: msSinceEpoch];
-        if (playing && !commandCenter) {
+        // Minstrel: also once there is something to play, so that play
+        // works from the car or the lock screen after a queue is restored.
+        BOOL hasItem = mediaItem != nil && mediaItem != (id)[NSNull null];
+        if ((playing || hasItem) && !commandCenter) {
 #if TARGET_OS_IPHONE
             [AVAudioSession sharedInstance];
 #endif
@@ -218,6 +221,14 @@ static NSMutableDictionary *nowPlayingInfo = nil;
 #endif
                 }
             }
+        }
+        // Minstrel: see setState; the track may come after the state.
+        if (!commandCenter && mediaItem != nil && mediaItem != (id)[NSNull null]) {
+#if TARGET_OS_IPHONE
+            [AVAudioSession sharedInstance];
+#endif
+            [self activateCommandCenter];
+            [self updateControls];
         }
         [self updateNowPlayingInfo];
         result(@{});
@@ -289,11 +300,11 @@ static NSMutableDictionary *nowPlayingInfo = nil;
     updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyDefaultPlaybackRate value:(playing ? speed : [NSNumber numberWithDouble: 0.0])];
     updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyElapsedPlaybackTime value:[NSNumber numberWithDouble:([position doubleValue] / 1000)]];
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-#if TARGET_OS_OSX
+    // Minstrel: on iOS too, or the system infers the state from the audio
+    // session and the car can show paused while the app plays.
     if (@available(iOS 13.0, macOS 10.12.2, *)) {
         center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
     }
-#endif
     if (@available(iOS 10.0, macOS 10.12.2, *)) {
         updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyIsLiveStream value:mediaItem[@"isLive"]];
     }
@@ -324,6 +335,18 @@ static NSMutableDictionary *nowPlayingInfo = nil;
     if (!commandCenter) return;
     for (enum MediaAction action = AStop; action <= ASetSpeed; action++) {
         [self updateControl:action];
+    }
+    // Minstrel: show the current modes on the buttons (CarPlay's Now
+    // Playing draws them from these). The indices are those of
+    // AudioServiceRepeatMode and AudioServiceShuffleMode.
+    if (repeatMode != nil && repeatMode != (id)[NSNull null]) {
+        int r = repeatMode.intValue;
+        commandCenter.changeRepeatModeCommand.currentRepeatType =
+            r == 1 ? MPRepeatTypeOne : (r >= 2 ? MPRepeatTypeAll : MPRepeatTypeOff);
+    }
+    if (shuffleMode != nil && shuffleMode != (id)[NSNull null]) {
+        commandCenter.changeShuffleModeCommand.currentShuffleType =
+            shuffleMode.intValue >= 1 ? MPShuffleTypeItems : MPShuffleTypeOff;
     }
     _controlsUpdated = YES;
 }

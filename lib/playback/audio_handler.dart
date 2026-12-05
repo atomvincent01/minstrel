@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
@@ -76,6 +77,155 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   MinstrelAudioHandler() {
     _listen();
+  }
+
+  QueueRepeat _repeat = QueueRepeat.off;
+  bool _shuffled = false;
+
+  /// While shuffled, the queue in the order to go back to. Kept in step
+  /// with the queue: tracks added go in here too, removed ones drop out.
+  List<QueueEntry> _unshuffled = const [];
+
+  /// Whether shuffle and repeat are offered at all (a setting). When they
+  /// aren't, both stay off and no buttons for them are shown anywhere.
+  bool _modesOffered = false;
+  final _random = math.Random();
+
+  /// Receives the modes whenever they change, to remember them.
+  void Function(QueueRepeat repeat, bool shuffled)? onModes;
+
+  QueueRepeat get repeat => _repeat;
+  bool get shuffled => _shuffled;
+  bool get modesOffered => _modesOffered;
+
+  /// Offers shuffle and repeat, or withdraws them and turns both off.
+  Future<void> offerModes(bool on) async {
+    _modesOffered = on;
+    if (!on) {
+      await setShuffleMode(AudioServiceShuffleMode.none);
+      await setRepeatMode(AudioServiceRepeatMode.none);
+    }
+    _publish(_output.state);
+  }
+
+  /// The modes from the last run, set before the queue is restored.
+  void restoreModes(QueueRepeat repeat, bool shuffled) {
+    if (!_modesOffered) return;
+    _repeat = repeat;
+    _shuffled = shuffled;
+    unawaited(_output.setRepeat(repeat).catchError((Object _) {}));
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    final mode = switch (repeatMode) {
+      AudioServiceRepeatMode.none => QueueRepeat.off,
+      AudioServiceRepeatMode.one => QueueRepeat.one,
+      _ => QueueRepeat.all,
+    };
+    if (mode == _repeat || (mode != QueueRepeat.off && !_modesOffered)) return;
+    _repeat = mode;
+    onModes?.call(_repeat, _shuffled);
+    _publish(_output.state);
+    await _output.setRepeat(mode);
+  }
+
+  /// Off, all, one, as the player's repeat button goes round.
+  Future<void> cycleRepeat() => setRepeatMode(switch (_repeat) {
+        QueueRepeat.off => AudioServiceRepeatMode.all,
+        QueueRepeat.all => AudioServiceRepeatMode.one,
+        QueueRepeat.one => AudioServiceRepeatMode.none,
+      });
+
+  /// Shuffling puts the queue itself in a random order, the current track
+  /// first, so that what the queue shows is what plays, on this phone and
+  /// on players that hold the queue themselves alike. Turning it off puts
+  /// back the order from before and carries on from the current track.
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    final on = shuffleMode != AudioServiceShuffleMode.none;
+    if (on == _shuffled || (on && !_modesOffered)) return;
+    _shuffled = on;
+    onModes?.call(_repeat, _shuffled);
+    final current = _currentEntry;
+    final List<QueueEntry> order;
+    if (on) {
+      _unshuffled = List.of(_entries);
+      order = _shuffledAround(current, _entries);
+    } else {
+      order = matchOrder(_unshuffled, _entries);
+      _unshuffled = const [];
+    }
+    await _reorder(order, current);
+  }
+
+  Future<void> toggleShuffle() =>
+      setShuffleMode(_shuffled ? AudioServiceShuffleMode.none : AudioServiceShuffleMode.all);
+
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    switch (name) {
+      case _repeatAction:
+        await cycleRepeat();
+      case _shuffleAction:
+        await toggleShuffle();
+    }
+    return null;
+  }
+
+  static const _repeatAction = 'repeat';
+  static const _shuffleAction = 'shuffle';
+
+  QueueEntry? get _currentEntry {
+    final i = _currentIndex;
+    return i >= 0 && i < _entries.length ? _entries[i] : null;
+  }
+
+  /// [entries] in a random order, [first] (when there is one) leading.
+  List<QueueEntry> _shuffledAround(QueueEntry? first, List<QueueEntry> entries) {
+    final rest = [
+      for (final e in entries)
+        if (!identical(e, first)) e,
+    ]..shuffle(_random);
+    return [?first, ...rest];
+  }
+
+  /// Shown instead of the output's own index while it catches up with a
+  /// new order.
+  int? _shownIndex;
+  bool _reordering = false;
+
+  /// Puts the queue in [order] (the same entries), [current] playing on.
+  Future<void> _reorder(List<QueueEntry> order, QueueEntry? current) async {
+    final from = _entries;
+    final index = current == null ? -1 : order.indexWhere((e) => identical(e, current));
+    _reordering = true;
+    _shownIndex = index >= 0 ? index : null;
+    try {
+      _setEntries(order);
+      if (_loaded) {
+        await _output.reorder(from, order);
+      } else if (index >= 0) {
+        _pendingIndex = index;
+      }
+    } finally {
+      _shownIndex = null;
+      _reordering = false;
+    }
+    _publish(_output.state);
+  }
+
+  /// Where the output was at the last state, to notice it going round.
+  int _lastIndex = -1;
+
+  /// Shuffled and repeating: each time round gets a new order.
+  void _reshuffleIfRoundAgain(int index) {
+    final last = _lastIndex;
+    _lastIndex = index;
+    if (!_shuffled || _repeat != QueueRepeat.all || _reordering || _entries.length < 3) return;
+    if (last != _entries.length - 1 || index != 0) return;
+    final current = _entries[0];
+    unawaited(_reorder(_shuffledAround(current, _entries), current));
   }
 
   /// The car's menus. Android Auto may connect while the app is still
@@ -160,7 +310,18 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
+        unshuffled: _shuffled ? _unshuffledPositions() : null,
       );
+
+  List<int> _unshuffledPositions() {
+    final at = Map<QueueEntry, int>.identity();
+    for (var i = 0; i < _entries.length; i++) {
+      at[_entries[i]] = i;
+    }
+    return [
+      for (final e in _unshuffled) ?at[e],
+    ];
+  }
 
   /// Saves now; for when the app is about to be suspended or killed.
   void saveNow() {
@@ -181,6 +342,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// Shows a saved queue without playing it.
   void restore(QueueSnapshot snap) {
+    if (_shuffled) {
+      _unshuffled = snap.unshuffled == null
+          ? List.of(snap.entries)
+          : [for (final i in snap.unshuffled!) snap.entries[i]];
+    }
     _setEntries(snap.entries);
     _pendingIndex = snap.index;
     _pendingPosition = snap.position;
@@ -246,7 +412,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Plays [items] starting at [start], choosing for each the resource the
   /// current output can play. Items with none are left out of the queue.
   Future<void> playItems(List<DidlItem> items, int start) async {
-    final r = _resolve(items, start, await _output.sinks(), local: _output.isLocal);
+    var r = _resolve(items, start, await _output.sinks(), local: _output.isLocal);
+    if (_shuffled) {
+      // Shuffled: the track asked for first, then the rest at random.
+      _unshuffled = r.entries;
+      final first = r.entries.isEmpty ? null : r.entries[r.index];
+      r = _Resolved(_shuffledAround(first, r.entries), 0, r.unplayable, r.needRelay);
+    }
     skipped = r.unplayable;
     needRelay = r.needRelay;
     // Set before the queue goes out, so the state published with it already
@@ -286,6 +458,19 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     needRelay = r.needRelay;
     if (r.entries.isEmpty) return 0;
     at = at.clamp(0, _entries.length);
+    if (_shuffled) {
+      // In the order to go back to: after the track they follow here, or
+      // at the end when added to the end.
+      final u = List.of(_unshuffled);
+      var pos = u.length;
+      if (at == 0) {
+        pos = 0;
+      } else if (at < _entries.length) {
+        final k = u.indexWhere((e) => identical(e, _entries[at - 1]));
+        if (k >= 0) pos = k + 1;
+      }
+      _unshuffled = u..insertAll(pos, r.entries);
+    }
     _setEntries([..._entries]..insertAll(at, r.entries));
     if (_loaded) {
       await _output.insert(at, r.entries);
@@ -401,6 +586,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   void _setEntries(List<QueueEntry> entries) {
     _entries = entries;
+    // Entries are made anew when moving to another output; the order to
+    // go back to follows them, and loses what was removed.
+    if (_shuffled) _unshuffled = matchOrder(_unshuffled, entries);
     // The relay serves the queue and nothing else, so a URL that leaks off
     // this network is worth only what is playing.
     relay?.setQueue([for (final e in entries) e.resource.uri]);
@@ -494,6 +682,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   void _listen() {
     _sub = _output.states.listen(_publish);
+    unawaited(_output.setRepeat(_repeat).catchError((Object _) {}));
     _followVolume();
   }
 
@@ -588,12 +777,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       active: out is RendererOutput && s.error == null && s.index >= 0,
       playing: s.playing || s.buffering,
     );
-    final index = at ?? (s.index >= 0 ? s.index : _pendingIndex);
+    final index = at ?? _shownIndex ?? (s.index >= 0 ? s.index : _pendingIndex);
+    if (at == null && _shownIndex == null && s.index >= 0) _reshuffleIfRoundAgain(index);
     final hasItem = index >= 0 && index < _entries.length;
     // Players learn a track's length only after it starts, and may report
     // zero until then (ExoPlayer at a gapless switch, renderers before the
     // next track's first poll): zero means not known yet.
-    final reported = at == null && s.index >= 0 && s.duration != null && s.duration! > Duration.zero
+    final reported = at == null && _shownIndex == null && s.index >= 0 && s.duration != null && s.duration! > Duration.zero
         ? s.duration
         : null;
     if (hasItem && mediaItem.value?.id != _entries[index].resource.uri.toString()) {
@@ -623,13 +813,26 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         MediaControl.skipToPrevious,
         s.playing ? MediaControl.pause : MediaControl.play,
         MediaControl.skipToNext,
+        // Android Auto and Android's media controls show these; iOS and
+        // CarPlay use the system actions below instead.
+        if (_modesOffered && Platform.isAndroid) ...[
+          _shuffled ? _shuffleOn : _shuffleOff,
+          switch (_repeat) { QueueRepeat.off => _repeatOff, QueueRepeat.all => _repeatAll, QueueRepeat.one => _repeatOne },
+        ],
       ],
-      systemActions: const {
+      systemActions: {
         MediaAction.seek,
         MediaAction.skipToQueueItem,
         MediaAction.playFromMediaId,
         MediaAction.playFromSearch,
+        if (_modesOffered) ...[MediaAction.setRepeatMode, MediaAction.setShuffleMode],
       },
+      repeatMode: switch (_repeat) {
+        QueueRepeat.off => AudioServiceRepeatMode.none,
+        QueueRepeat.all => AudioServiceRepeatMode.all,
+        QueueRepeat.one => AudioServiceRepeatMode.one,
+      },
+      shuffleMode: _shuffled ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
       androidCompactActionIndices: const [0, 1, 2],
       processingState: s.error != null
           ? AudioProcessingState.error
@@ -658,6 +861,17 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final sent = playbackState.valueOrNull;
     if (sent == null || !onlyTimePassed(sent, next)) playbackState.add(next);
   }
+
+  static final _shuffleOff =
+      MediaControl.custom(androidIcon: 'drawable/minstrel_shuffle_off', label: 'Shuffle', name: _shuffleAction);
+  static final _shuffleOn =
+      MediaControl.custom(androidIcon: 'drawable/minstrel_shuffle', label: 'Shuffle off', name: _shuffleAction);
+  static final _repeatOff =
+      MediaControl.custom(androidIcon: 'drawable/minstrel_repeat_off', label: 'Repeat', name: _repeatAction);
+  static final _repeatAll =
+      MediaControl.custom(androidIcon: 'drawable/minstrel_repeat', label: 'Repeat one', name: _repeatAction);
+  static final _repeatOne =
+      MediaControl.custom(androidIcon: 'drawable/minstrel_repeat_one', label: 'Repeat off', name: _repeatAction);
 
   /// Where playback is, as often as the output reports it: for this app's
   /// own progress bars, since [playbackState] goes out only when something
@@ -719,7 +933,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> skipToNext() async {
     final i = _currentIndex;
-    if (i + 1 < _entries.length) await skipToQueueItem(i + 1);
+    if (i + 1 < _entries.length) {
+      await skipToQueueItem(i + 1);
+    } else if (_repeat == QueueRepeat.all && _entries.isNotEmpty) {
+      await skipToQueueItem(0);
+    }
   }
 
   @override
@@ -727,12 +945,48 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final s = _output.state;
     if (!_loaded) {
       if (_pendingIndex > 0) await skipToQueueItem(_pendingIndex - 1);
+    } else if (s.index == 0 && s.position <= const Duration(seconds: 3) && _repeat == QueueRepeat.all) {
+      await _output.skipTo(_entries.length - 1);
     } else if (s.position > const Duration(seconds: 3) || s.index <= 0) {
       await _output.seek(Duration.zero);
     } else {
       await _output.skipTo(s.index - 1);
     }
   }
+}
+
+/// [entries] in the order of [order]: each matched by the entry itself,
+/// else its item (entries are made anew for another output), else its URL;
+/// entries [order] doesn't account for go last, in their own order.
+@visibleForTesting
+List<QueueEntry> matchOrder(List<QueueEntry> order, List<QueueEntry> entries) {
+  final byEntry = Map<QueueEntry, List<int>>.identity();
+  final byItem = Map<DidlItem, List<int>>.identity();
+  final byUri = <String, List<int>>{};
+  for (var i = 0; i < entries.length; i++) {
+    (byEntry[entries[i]] ??= []).add(i);
+    (byItem[entries[i].item] ??= []).add(i);
+    (byUri[entries[i].resource.uri.toString()] ??= []).add(i);
+  }
+  final used = List.filled(entries.length, false);
+  int? take(List<int>? at) {
+    for (final i in at ?? const <int>[]) {
+      if (!used[i]) return i;
+    }
+    return null;
+  }
+
+  final out = <QueueEntry>[];
+  for (final o in order) {
+    final i = take(byEntry[o]) ?? take(byItem[o.item]) ?? take(byUri[o.resource.uri.toString()]);
+    if (i == null) continue;
+    used[i] = true;
+    out.add(entries[i]);
+  }
+  for (var i = 0; i < entries.length; i++) {
+    if (!used[i]) out.add(entries[i]);
+  }
+  return out;
 }
 
 /// What [MinstrelAudioHandler._resolve] made of a request: the playable
@@ -757,6 +1011,8 @@ bool onlyTimePassed(PlaybackState sent, PlaybackState next) {
       sent.queueIndex != next.queueIndex ||
       sent.errorMessage != next.errorMessage ||
       sent.speed != next.speed ||
+      sent.repeatMode != next.repeatMode ||
+      sent.shuffleMode != next.shuffleMode ||
       !listEquals(sent.controls, next.controls) ||
       !setEquals(sent.systemActions, next.systemActions)) {
     return false;

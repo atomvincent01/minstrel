@@ -106,6 +106,11 @@ class _SettingsPageState extends State<SettingsPage> {
           const _OfflineCache(),
           const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
+          PreferenceSwitch(
+            preference: _app.shuffleAndRepeat,
+            title: 'Shuffle and repeat',
+            subtitle: 'Buttons on the player, the lock screen and in the car',
+          ),
           TrackDetailsSettings(preference: _app.trackDetails),
           PreferenceSwitch(
             preference: _app.trackArtwork,

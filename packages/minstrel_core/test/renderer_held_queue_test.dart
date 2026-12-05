@@ -16,6 +16,7 @@ class FakeList {
   final metadata = <int, String>{};
   int current = 0;
   String state = 'Stopped';
+  bool repeat = false; // OpenHome's own repeat
   int _nextId = 100;
   final calls = <String>[];
 
@@ -45,6 +46,8 @@ class FakeList {
     final i = ids.indexOf(current);
     if (i + 1 < ids.length) {
       current = ids[i + 1];
+    } else if (repeat && ids.isNotEmpty) {
+      current = ids.first;
     } else {
       state = 'Stopped';
     }
@@ -120,6 +123,8 @@ class FakeOpenHome {
         out = '<Value>$sourceIndex</Value>';
       case 'SetSourceIndex':
         sourceIndex = int.parse(arg('Value'));
+      case 'SetRepeat':
+        list.repeat = arg('Value') == 'true';
     }
     return envelope(action, type, out);
   });
@@ -339,6 +344,74 @@ void main() {
       expect(again.queue.last.item.title, 'other', reason: 'title from the URL');
     });
 
+    test('reorder keeps the current track playing and puts the rest in the new order', () async {
+      final e = [entry(1), entry(2), entry(3), entry(4)];
+      await q.playQueue(e, startIndex: 1);
+      await settle();
+      final playing = r.list.current;
+      await q.reorder([e[1], e[3], e[0], e[2]], 0);
+      await settle();
+      expect(r.list.current, playing, reason: 'never interrupted');
+      expect(r.list.order, ['track2.flac', 'track4.flac', 'track1.flac', 'track3.flac']);
+      expect(q.index, 0);
+      expect(r.list.calls.where((c) => c == 'DeleteAll'), hasLength(1), reason: 'only the first load');
+
+      r.list.finishTrack();
+      await settle();
+      expect(q.index, 1);
+      expect(q.queue[q.index].item.id, '4');
+    });
+
+    test('repeat all: puts back the tracks before the start, and the renderer goes round', () async {
+      await q.playQueue([entry(1), entry(2), entry(3)], startIndex: 1);
+      await settle();
+      await q.setRepeat(QueueRepeat.all);
+      await settle();
+      expect(r.list.repeat, isTrue);
+      expect(r.list.order, ['track1.flac', 'track2.flac', 'track3.flac']);
+      expect(q.index, 1);
+      r.list.finishTrack();
+      await settle();
+      r.list.finishTrack();
+      await settle();
+      expect(q.index, 0, reason: 'round to the first');
+    });
+
+    test('repeat one: goes back when the renderer moves on, but skipping still moves on', () async {
+      await q.playQueue([entry(1), entry(2), entry(3)]);
+      await settle();
+      await q.setRepeat(QueueRepeat.one);
+      expect(r.list.repeat, isFalse);
+      r.list.finishTrack();
+      await settle();
+      expect(q.index, 0);
+      expect(r.list.uris[r.list.current], endsWith('track1.flac'));
+
+      await q.skipTo(1);
+      await settle();
+      expect(q.index, 1);
+      expect(r.list.uris[r.list.current], endsWith('track2.flac'));
+    });
+
+    test('repeat one on the last track starts it again when the renderer stops', () async {
+      await q.playQueue([entry(1), entry(2)], startIndex: 1);
+      await settle();
+      await q.setRepeat(QueueRepeat.one);
+      r.list.finishTrack(); // stops: end of list
+      await settle();
+      expect(r.list.state, 'Playing');
+      expect(q.index, 1);
+    });
+
+    test('a stop from the app is not the end of the list', () async {
+      await q.playQueue([entry(1), entry(2)], startIndex: 1);
+      await settle();
+      await q.setRepeat(QueueRepeat.one);
+      await q.stop();
+      await settle();
+      expect(r.list.state, 'Stopped');
+    });
+
     test('notices another control point replacing the playlist', () async {
       await q.playQueue([entry(1), entry(2)]);
       await settle();
@@ -423,6 +496,19 @@ void main() {
       expect(e.resource.mimeType, 'audio/mpeg');
     });
 
+    test('repeat all: the app starts the list again when the renderer stops at its end', () async {
+      await q.playQueue([entry(1), entry(2)]);
+      await settle();
+      await q.setRepeat(QueueRepeat.all);
+      r.list.finishTrack();
+      await settle();
+      r.list.finishTrack(); // CXN has no repeat: stops
+      await settle();
+      expect(r.list.state, 'Playing');
+      expect(q.index, 0);
+      expect(r.list.uris[r.list.current], endsWith('track1.flac'));
+    });
+
     test('short jumps step with Next/Previous', () async {
       await q.playQueue([entry(1), entry(2), entry(3), entry(4)]);
       await settle();
@@ -496,6 +582,14 @@ void main() {
       expect(back.entries.map((e) => e.item.serverUdn), ['uuid:library', null]);
       expect(back.entries[1].resource.uri.toString(), 'http://server/track2.flac');
       expect(back.entries[1].resource.mimeType, 'audio/flac');
+    });
+
+    test('keeps the order to go back to when shuffled, and none otherwise', () {
+      final shuffled = QueueSnapshot(
+          outputId: 'local', entries: [entry(2), entry(1)], index: 0, position: Duration.zero, unshuffled: [1, 0]);
+      expect(QueueSnapshot.decode(shuffled.encode())!.unshuffled, [1, 0]);
+      final plain = QueueSnapshot(outputId: 'local', entries: [entry(1)], index: 0, position: Duration.zero);
+      expect(QueueSnapshot.decode(plain.encode())!.unshuffled, isNull);
     });
 
     test('garbage or another version decodes to null', () {

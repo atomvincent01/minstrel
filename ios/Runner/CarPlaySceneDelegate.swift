@@ -16,6 +16,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   ) {
     interface = interfaceController
     bridge.onChanged = { [weak self] id in self?.changed(id) }
+    bridge.onModes = { [weak self] in self?.showModes() }
+    showModes()
     let tabBar = CPTabBarTemplate(templates: [loadingList()])
     self.tabBar = tabBar
     interfaceController.setRootTemplate(tabBar, animated: false, completion: nil)
@@ -26,6 +28,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     _ scene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController
   ) {
     bridge.onChanged = nil
+    bridge.onModes = nil
     interface = nil
     tabBar = nil
     tabs = [:]
@@ -91,11 +94,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   }
 
   private func select(_ node: CarNode, _ completion: @escaping () -> Void) {
-    guard let interface else { return completion() }
+    guard interface != nil else { return completion() }
     if node.browsable {
       let list = list(for: node)
       fill(list, node.id)
-      interface.pushTemplate(list, animated: true) { _, _ in completion() }
+      push(list) { completion() }
     } else if node.playable {
       bridge.call("play", ["id": node.id]) { [weak self] _ in
         completion()
@@ -106,9 +109,37 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
   }
 
+  /// Shuffle and repeat on Now Playing, when offered. The car shows their
+  /// state from the remote command center, which the app keeps up to date.
+  private func showModes() {
+    let buttons: [CPNowPlayingButton] = bridge.modes
+      ? [
+        CPNowPlayingShuffleButton { [weak self] _ in self?.bridge.call("shuffle") { _ in } },
+        CPNowPlayingRepeatButton { [weak self] _ in self?.bridge.call("repeat") { _ in } },
+      ]
+      : []
+    CPNowPlayingTemplate.shared.updateNowPlayingButtons(buttons)
+  }
+
   private func showNowPlaying() {
     guard let interface, interface.topTemplate !== CPNowPlayingTemplate.shared else { return }
-    interface.pushTemplate(CPNowPlayingTemplate.shared, animated: true, completion: nil)
+    push(CPNowPlayingTemplate.shared) {}
+  }
+
+  /// CarPlay lets an audio app stack at most this many templates, the tab
+  /// bar included, and ends the app when it goes deeper.
+  private static let maxDepth = 5
+
+  /// Pushes a template; at the depth limit the top one gives way to it, so
+  /// Back skips that level instead of the car closing the app.
+  private func push(_ template: CPTemplate, _ completion: @escaping () -> Void) {
+    guard let interface else { return completion() }
+    let pushIt = { interface.pushTemplate(template, animated: true) { _, _ in completion() } }
+    if interface.templates.count >= Self.maxDepth {
+      interface.popTemplate(animated: false) { _, _ in pushIt() }
+    } else {
+      pushIt()
+    }
   }
 
   private func loadImage(_ url: URL, into item: CPListItem) {

@@ -50,6 +50,10 @@ class RendererStatus {
       duration: null);
 }
 
+/// What happens when a track ends: stop after the last one, go round the
+/// queue again, or play the same track again.
+enum QueueRepeat { off, all, one }
+
 /// Plays a queue of tracks on a network renderer.
 ///
 /// Implementations differ in who holds the queue. When the renderer holds it
@@ -84,6 +88,16 @@ abstract interface class RendererQueue {
 
   /// Moves an entry other than the current track.
   Future<void> move(int from, int to);
+
+  /// Puts the queue in a new order: [entries] holds the same entries as
+  /// [queue], with the current track at [index]. That track plays on
+  /// undisturbed. Shuffling is done this way, by the app, so that what it
+  /// shows is what plays, whatever the renderer can do by itself.
+  Future<void> reorder(List<QueueEntry> entries, int index);
+
+  /// What to do when a track ends. With [QueueRepeat.one] the track plays
+  /// again; skipping still moves on.
+  Future<void> setRepeat(QueueRepeat mode);
   Future<void> skipTo(int index);
   Future<void> next();
   Future<void> previous();

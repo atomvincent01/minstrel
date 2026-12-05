@@ -31,6 +31,7 @@ mixin AppPreferences {
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+  late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
 }
 
 /// App-wide singletons, created once in main().
@@ -108,7 +109,7 @@ class AppServices with AppPreferences {
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;
-    if (Platform.isIOS) unawaited(CarPlayBridge(car).start());
+    if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
       // iOS may have taken back the sockets while the app was suspended.
@@ -123,11 +124,30 @@ class AppServices with AppPreferences {
       unawaited(instance.homes.refreshAll());
     });
     await instance._startCache();
+    await instance._startModes();
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
     await instance._restoreQueue();
     instance._watchOutput();
     await instance._startDiscovery();
+  }
+
+  static const _repeatKey = 'repeatMode';
+  static const _shuffledKey = 'shuffled';
+
+  /// Shuffle and repeat as left last time, when offered at all; before
+  /// the queue comes back, which a shuffled queue's order depends on.
+  Future<void> _startModes() async {
+    await player.offerModes(shuffleAndRepeat.value);
+    player.restoreModes(
+      QueueRepeat.values.where((m) => m.name == prefs.getString(_repeatKey)).firstOrNull ?? QueueRepeat.off,
+      prefs.getBool(_shuffledKey) ?? false,
+    );
+    player.onModes = (repeat, shuffled) {
+      unawaited(prefs.setString(_repeatKey, repeat.name));
+      unawaited(prefs.setBool(_shuffledKey, shuffled));
+    };
+    shuffleAndRepeat.addListener(() => unawaited(player.offerModes(shuffleAndRepeat.value)));
   }
 
   /// Sets up the offline cache and starts filling it.

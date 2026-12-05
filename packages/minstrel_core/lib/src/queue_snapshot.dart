@@ -19,11 +19,15 @@ class QueueSnapshot {
   final int index;
   final Duration position;
 
+  /// While shuffled, the order to go back to: positions in [entries].
+  final List<int>? unshuffled;
+
   const QueueSnapshot({
     required this.outputId,
     required this.entries,
     required this.index,
     required this.position,
+    this.unshuffled,
   });
 
   String encode({bool includeServerUdn = false}) => jsonEncode({
@@ -31,6 +35,7 @@ class QueueSnapshot {
         'output': outputId,
         'index': index,
         'positionMs': position.inMilliseconds,
+        'unshuffled': ?unshuffled,
         'entries': [
           for (final e in entries)
             {
@@ -53,7 +58,9 @@ class QueueSnapshot {
             Uri.parse(e['res'] as String), wrapDidlLite(e['didl'] as String), serverUdn: e['serverUdn'] as String?);
         entries.add(entry);
       }
+      final order = (m['unshuffled'] as List?)?.cast<int>();
       return QueueSnapshot(
+        unshuffled: order != null && order.every((i) => i >= 0 && i < entries.length) ? order : null,
         outputId: m['output'] as String,
         entries: entries,
         index: (m['index'] as int).clamp(-1, entries.length - 1),

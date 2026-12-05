@@ -29,6 +29,8 @@ class AvTransportQueue implements RendererQueue {
   List<QueueEntry> _queue = [];
   int _index = -1;
   int? _nextQueued; // index sent with SetNextAVTransportURI
+  static const _unsure = -2; // what the renderer has as next isn't known
+  QueueRepeat _repeat = QueueRepeat.off;
   bool _userStopped = true;
   bool _busy = false; // a track change is in progress; ignore STOPPED
   bool _sawPlaying = false; // STOPPED only means 'ended' after PLAYING
@@ -135,8 +137,35 @@ class AvTransportQueue implements RendererQueue {
 
   /// The track after the current one changed; tell the renderer.
   Future<void> _requeueNext() async {
-    _nextQueued = null;
+    _nextQueued = _unsure;
     if (_index >= 0) await _queueNext();
+  }
+
+  @override
+  Future<void> reorder(List<QueueEntry> entries, int index) async {
+    _queue = List.of(entries);
+    _index = index;
+    _emit(_last.copyWith(index: index));
+    await _requeueNext();
+  }
+
+  @override
+  Future<void> setRepeat(QueueRepeat mode) async {
+    if (mode == _repeat) return;
+    _repeat = mode;
+    await _requeueNext();
+  }
+
+  /// The track to play when the current one ends, or null to stop.
+  ///
+  /// Repeating one track is left to [_poll], which starts it again once it
+  /// stops: sent as its own next, the renderer would play it again only
+  /// once, as nothing tells us it went round.
+  int? get _following {
+    if (_repeat == QueueRepeat.one || _queue.isEmpty) return null;
+    final n = _index + 1;
+    if (n < _queue.length) return n;
+    return _repeat == QueueRepeat.all ? 0 : null;
   }
 
   @override
@@ -201,16 +230,19 @@ class AvTransportQueue implements RendererQueue {
 
   Future<void> _queueNext() async {
     if (!supportsSetNext) return;
-    final n = _index + 1;
-    if (_nextQueued == n) return;
+    final n = _following;
+    // The same track as its own next (a queue of one, repeated) would
+    // look to [_poll] like no change at all; it's started again instead.
+    final send = n == _index ? null : n;
+    if (_nextQueued == send) return;
     try {
-      if (n < _queue.length) {
-        final e = _queue[n];
+      if (send != null) {
+        final e = _queue[send];
         await transport.setNextUri(e.resource.uri, e.didl);
-      } else if (_nextQueued != null) {
+      } else {
         await transport.setNextUri(null, '');
       }
-      _nextQueued = n < _queue.length ? n : null;
+      _nextQueued = send;
     } on UpnpActionException {
       // Some renderers reject SetNext while transitioning; retry next poll.
     }
@@ -257,8 +289,9 @@ class AvTransportQueue implements RendererQueue {
 
       // Without SetNext, or if the renderer ignored it, advance ourselves.
       if (state == TransportState.stopped && !_userStopped && _sawPlaying) {
-        if (_index + 1 < _queue.length) {
-          await _startAt(_index + 1);
+        final n = _repeat == QueueRepeat.one ? _index : _following;
+        if (n != null) {
+          await _startAt(n);
         } else {
           _userStopped = true; // end of queue
         }

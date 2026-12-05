@@ -5,4 +5,4 @@
      refuses a notification whose small icon is missing, so playback
      crashed (Play build 1.0.1 (9)). -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_stat_minstrel,@drawable/audio_service_*,@mipmap/ic_launcher" />
+    tools:keep="@drawable/ic_stat_minstrel,@drawable/minstrel_repeat*,@drawable/minstrel_shuffle*,@drawable/audio_service_*,@mipmap/ic_launcher" />
