@@ -256,20 +256,22 @@ void main() {
     track = sourceTrack(server);
   });
 
-  Future<void> tap(WidgetTester tester, String label) async {
-    await tester.tap(find.text(label));
+  Future<void> tap(WidgetTester tester, String label, {bool tooltip = false}) async {
+    await tester.tap(tooltip ? find.byTooltip(label) : find.text(label));
     await tester.pumpAndSettle();
   }
 
-  Future<void> trackList(WidgetTester tester, {bool search = false}) async {
+  Future<void> trackList(WidgetTester tester, {bool search = false, Brightness brightness = Brightness.light}) async {
     directory.folderContents['album'] = [
       fixtures.track('42', 'Song Z'),
       fixtures.track('17', 'Song A'),
       fixtures.track('29', 'Song M'),
       fixtures.track('film', 'Film', cls: 'object.item.videoItem.movie'),
     ].join();
-    await tester.pumpWidget(MaterialApp(home: search ? SearchPage(server: server) :
-        BrowsePage(server: server, containerId: 'album', title: 'Album')));
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(colorSchemeSeed: const Color(0xFF6B4E9B), brightness: brightness),
+      home: search ? SearchPage(server: server) : BrowsePage(server: server, containerId: 'album', title: 'Album'),
+    ));
     await tester.pumpAndSettle();
     if (search) {
       await tester.enterText(find.byType(TextField), 'Song');
@@ -278,17 +280,20 @@ void main() {
     }
   }
 
-  Finder folderRow(String title) => find.widgetWithText(ListTile, title);
+  Finder rowWithTitle(String title) => find.widgetWithText(ListTile, title);
 
-  Future<void> up(WidgetTester tester) async {
-    await tester.tap(find.byTooltip('Up one level'));
-    await tester.pumpAndSettle();
+  Finder breadcrumb(String title) => find.widgetWithText(TextButton, title);
+
+  void setScreenSize(WidgetTester tester, Size size) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
   }
 
   Future<void> nameNewFolder(WidgetTester tester, String title) async {
     await tap(tester, 'New folder');
     expect(find.text('Folder name'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), title);
+    await tester.enterText(find.widgetWithText(TextField, 'Folder name'), title);
     await tester.pump();
   }
 
@@ -309,20 +314,29 @@ void main() {
   }
 
   Future<void> choosePlaylist(WidgetTester tester, String option) async {
-    await tester.tap(find.byType(DropdownButtonFormField<DidlContainer>));
+    final row = rowWithTitle(option);
+    await tester.tap(row);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(option).hitTestable().first);
-    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(row).selected, isTrue);
   }
 
-  DidlContainer? selectedPlaylist(WidgetTester tester) =>
-      tester.widget<DropdownButton<DidlContainer>>(find.byType(DropdownButton<DidlContainer>)).value;
+  Iterable<ListTile> destinations(WidgetTester tester) => tester.widgetList<ListTile>(
+      find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListTile)));
+
+  void expectSelection(WidgetTester tester, String? id) {
+    expect(destinations(tester).where((row) => row.selected).map((row) => row.key),
+        [if (id != null) ValueKey(id)]);
+  }
+
+  Finder playlistName() => find.widgetWithText(TextFormField, 'Playlist name');
+
+  String? enteredName(WidgetTester tester) => tester.state<FormFieldState<String>>(playlistName()).value;
 
   Future<void> open(WidgetTester tester, String folder) async {
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(find.text('Select a folder'), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expectSelection(tester, null);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
     await tap(tester, folder);
   }
@@ -818,6 +832,40 @@ void main() {
     expect(directory.writes, [('append', 'Party/mix', '42')]);
   });
 
+  for (final brightness in Brightness.values) {
+    testWidgets('checked tracks keep readable text and only tint their own row in $brightness', (tester) async {
+      await app.trackDetails.enabled.setEnabled(true);
+      addTearDown(() => app.trackDetails.enabled.setEnabled(false));
+      await trackList(tester, brightness: brightness);
+      await tap(tester, 'Select tracks');
+      final row = rowWithTitle('Song M');
+      final check = find.descendant(of: row, matching: find.byType(Checkbox));
+      List<Color> textColors() => tester.widgetList<RichText>(
+          find.descendant(of: row, matching: find.byType(RichText)))
+          .where((text) => text.text.toPlainText().isNotEmpty)
+          .map((text) => text.text.style!.color!).toList();
+      final original = textColors();
+      expect(original.length, greaterThanOrEqualTo(2));
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Checkbox>(check).value, isTrue);
+      final tint = tester.widget<ListTile>(row).tileColor!;
+      expect(tint.a, allOf(greaterThan(0), lessThan(1)));
+      expect(tester.widget<ListTile>(rowWithTitle('Song A')).tileColor, isNull);
+      expect(textColors(), original);
+      final surface = Theme.of(tester.element(row)).scaffoldBackgroundColor;
+      final background = Color.alphaBlend(tint, surface).computeLuminance() + 0.05;
+      for (final color in original) {
+        final foreground = color.computeLuminance() + 0.05;
+        final contrast = foreground > background ? foreground / background : background / foreground;
+        expect(contrast, greaterThanOrEqualTo(4.5));
+      }
+      await tap(tester, 'Song M');
+      expect(tester.widget<Checkbox>(check).value, isFalse);
+      expect(tester.widget<ListTile>(row).tileColor, isNull);
+    });
+  }
+
   for (final search in [false, true]) {
     testWidgets('batch append from ${search ? "Navidrome search" : "Gerbera browse"} uses displayed order', (tester) async {
       if (search) {
@@ -836,6 +884,7 @@ void main() {
       await tap(tester, 'Add to playlist');
       await tap(tester, 'Cancel');
       expect(find.text('2 selected'), findsOneWidget);
+      expect(tester.widget<ListTile>(rowWithTitle('Song M')).tileColor, isNotNull);
       expect(directory.writes, isEmpty);
       await tap(tester, 'Add to playlist');
       expect(find.text('2 tracks selected'), findsOneWidget);
@@ -873,7 +922,7 @@ void main() {
     expect(find.text('1 selected'), findsOneWidget);
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17')]);
     await tap(tester, 'Add to playlist');
-    expect(selectedPlaylist(tester)?.id, 'Private/mix');
+    expectSelection(tester, 'Private/mix');
     await tap(tester, 'Add');
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17'),
       ('append', 'Private/mix', '29')]);
@@ -896,7 +945,7 @@ void main() {
   testWidgets('changing folders clears the selection and adds only to the confirmed Mix', (tester) async {
     await open(tester, 'Party');
     await choosePlaylist(tester, 'Mix');
-    await up(tester);
+    await tap(tester, 'Up one level', tooltip: true);
     await tap(tester, 'Private');
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
     await choosePlaylist(tester, 'Mix');
@@ -907,14 +956,15 @@ void main() {
     directory.folderContents['Private'] = _playlistXml('Private/other') + _playlistXml('Private/mix');
     await app.prefs.reload();
     await tap(tester, 'Open');
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
-    expect(selectedPlaylist(tester)?.id, 'Private/mix');
-    await up(tester);
+    expect(breadcrumb('Private'), findsOneWidget);
+    expectSelection(tester, 'Private/mix');
+    expect(enteredName(tester), 'Mix');
+    await tap(tester, 'Up one level', tooltip: true);
     await tap(tester, 'Party');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Cancel');
     await tap(tester, 'Open');
-    expect(selectedPlaylist(tester)?.id, 'Private/mix');
+    expectSelection(tester, 'Private/mix');
     expect(directory.writes, hasLength(1));
     await tap(tester, 'Cancel');
 
@@ -924,7 +974,7 @@ void main() {
     track = sourceTrack(server);
     await tap(tester, 'Open');
     expect(find.text('Select a folder'), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expectSelection(tester, null);
   });
 
   for (final (change, contents, eligible) in [
@@ -944,12 +994,13 @@ void main() {
       directory.folderContents['Private'] = _playlistXml('Private/first', title: 'First') +
           contents['Private']! + _playlistXml('Private/last', title: 'Last');
       await tap(tester, 'Open');
-      expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
-      expect(selectedPlaylist(tester), isNull);
+      expect(breadcrumb('Private'), findsOneWidget);
+      expectSelection(tester, null);
       expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
       expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNotNull);
-      final playlists = tester.widget<DropdownButton<DidlContainer>>(find.byType(DropdownButton<DidlContainer>));
-      expect(playlists.items!.map((item) => item.value!.id), ['Private/first', ?eligible, 'Private/last']);
+      expect(enteredName(tester), isEmpty);
+      expect(destinations(tester).map((row) => row.key),
+          [const ValueKey('Private/first'), if (eligible != null) ValueKey(eligible), const ValueKey('Private/last')]);
       expect(directory.writes, hasLength(1));
       await choosePlaylist(tester, 'Last');
       await tap(tester, 'Add');
@@ -961,7 +1012,7 @@ void main() {
     await rememberMix(tester);
     directory.emptyFolder = 'Private';
     await tap(tester, 'Open');
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
+    expect(breadcrumb('Private'), findsOneWidget);
     expect(find.text('No writable playlists here'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
     await tap(tester, 'New');
@@ -989,7 +1040,7 @@ void main() {
       update();
       await tap(tester, 'Open');
       expect(find.text('Select a folder'), findsOneWidget);
-      expect(selectedPlaylist(tester), isNull);
+      expectSelection(tester, null);
       expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
       expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
       expect(directory.writes, hasLength(1));
@@ -999,12 +1050,12 @@ void main() {
   testWidgets('an older preference without ancestor titles leaves both fields empty', (tester) async {
     await app.prefs.setStringList('playlistDestination./uuid%3Atest', ['Private', 'Mix', 'Private/mix', 'pc', 'Private']);
     await open(tester, 'Private');
-    expect(selectedPlaylist(tester), isNull);
+    expectSelection(tester, null);
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
     await tap(tester, 'Open');
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
-    expect(selectedPlaylist(tester)?.id, 'Private/mix');
+    expect(breadcrumb('Private'), findsOneWidget);
+    expectSelection(tester, 'Private/mix');
     expect(directory.writes, [('append', 'Private/mix', '42')]);
   });
 
@@ -1015,15 +1066,15 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
+    expect(breadcrumb('Private'), findsOneWidget);
     await tester.tap(find.byTooltip('Up one level'));
     await tester.pump();
-    await tester.tap(folderRow('Party'));
+    await tester.tap(rowWithTitle('Party'));
     await tester.pump();
     directory.reading!.complete();
     await tester.pumpAndSettle();
-    expect(find.textContaining(RegExp(r'Party$')), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expect(breadcrumb('Party'), findsOneWidget);
+    expectSelection(tester, null);
     expect(directory.writes, hasLength(1));
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
@@ -1052,14 +1103,14 @@ void main() {
     directory.shortPages = true;
     directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    expect(folderRow('Party'), findsOneWidget);
-    expect(folderRow('Private'), findsOneWidget);
+    expect(rowWithTitle('Party'), findsOneWidget);
+    expect(rowWithTitle('Private'), findsOneWidget);
     for (final hidden in ['Server', 'Music', 'PC Directory']) {
-      expect(folderRow(hidden), findsNothing);
+      expect(rowWithTitle(hidden), findsNothing);
     }
     await tap(tester, 'Party');
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNotNull);
-    await up(tester);
+    await tap(tester, 'Up one level', tooltip: true);
     await tap(tester, 'Private');
     await tap(tester, 'Load more');
     await choosePlaylist(tester, 'More songs');
@@ -1068,7 +1119,7 @@ void main() {
     expect(directory.writes, [('append', 'Private/more', '42')]);
     directory.browseRequests.clear();
     await tap(tester, 'Open');
-    expect(selectedPlaylist(tester)?.id, 'Private/more');
+    expectSelection(tester, 'Private/more');
     expect(directory.browseRequests, contains(('Private', 1)));
     expect(directory.writes, hasLength(1));
   });
@@ -1077,14 +1128,16 @@ void main() {
     directory.folderContents['0'] = directory._folderXml('1', '0', 'PC Directory');
     directory.folderContents['1'] = directory._folderXml('Private', '1', 'Private');
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    expect(find.text('PC Directory / Private'), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expect(find.text('PC Directory'), findsOneWidget);
+    expect(breadcrumb('PC Directory'), findsNothing);
+    expect(breadcrumb('Private'), findsOneWidget);
+    expectSelection(tester, null);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNotNull);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Add')).onPressed, isNull);
     await choosePlaylist(tester, 'Mix');
-    await up(tester);
+    await tap(tester, 'Up one level', tooltip: true);
     expect(find.text('Select a folder'), findsOneWidget);
-    expect(folderRow('Private'), findsOneWidget);
+    expect(rowWithTitle('Private'), findsOneWidget);
     await tap(tester, 'Cancel');
     expect(app.lastPlaylistDestination(server), isNull);
     expect(directory.writes, isEmpty);
@@ -1097,7 +1150,7 @@ void main() {
         directory._folderXml('Music', 'Private', 'Music');
     directory.folderContents['Music'] = directory._folderXml('Empty', 'Music', 'Empty');
     await open(tester, 'Private');
-    expect(folderRow('Empty'), findsOneWidget);
+    expect(rowWithTitle('Empty'), findsOneWidget);
     expect(directory.writes, isEmpty);
   });
 
@@ -1106,21 +1159,23 @@ void main() {
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
     expect(find.text('Select a folder'), findsOneWidget);
     expect(find.text('No writable destination folders.'), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expectSelection(tester, null);
   });
 
   testWidgets('an entirely writable tree opens each level through to an empty leaf', (tester) async {
     directory.wholeTreeWritable = true;
     await open(tester, 'Server');
     expect(directory.browseRequests, isNot(contains(('Music', 0))));
-    expect(folderRow('Empty'), findsNothing);
+    expect(rowWithTitle('Empty'), findsNothing);
     await tap(tester, 'PC Directory');
     await tap(tester, 'Music');
     await tap(tester, 'Empty');
-    expect(find.text('Server / PC Directory / Music / Empty'), findsOneWidget);
-    await up(tester);
-    expect(folderRow('Empty'), findsOneWidget);
-    expect(folderRow('Party'), findsNothing);
+    for (final part in ['Server', 'PC Directory', 'Music', 'Empty']) {
+      expect(breadcrumb(part), findsOneWidget);
+    }
+    await tap(tester, 'Up one level', tooltip: true);
+    expect(rowWithTitle('Empty'), findsOneWidget);
+    expect(rowWithTitle('Party'), findsNothing);
     await tap(tester, 'Empty');
     await tap(tester, 'New');
     await tester.enterText(find.byType(TextField), 'Deep');
@@ -1128,10 +1183,64 @@ void main() {
     await tap(tester, 'Create and add');
     expect(directory.writes, [('create', 'Empty', 'Deep'), ('append', 'Empty/new', '42')]);
     await tap(tester, 'Open');
-    expect(find.textContaining(RegExp(r'Empty$')), findsOneWidget);
-    expect(selectedPlaylist(tester)?.id, 'Empty/new');
+    expect(breadcrumb('Empty'), findsOneWidget);
+    expectSelection(tester, 'Empty/new');
     expect(directory.writes, hasLength(2));
   });
+
+  testWidgets('jumping to an ancestor or the root records a single step in folder history', (tester) async {
+    directory.folderContents['Private'] = directory._folderXml('demos', 'Private', 'Demos', writable: true);
+    directory.folderContents['demos'] = directory._folderXml('live', 'demos', 'Live', writable: true);
+    await open(tester, 'Private');
+    await tap(tester, 'Demos');
+    await tap(tester, 'Live');
+    expect(breadcrumb('PC Directory'), findsNothing);
+    await tap(tester, 'Private');
+    expect(rowWithTitle('Demos'), findsOneWidget);
+    expect(breadcrumb('Live'), findsNothing);
+    await tap(tester, 'Back', tooltip: true);
+    expect(breadcrumb('Live'), findsOneWidget);
+    await tap(tester, 'Forward', tooltip: true);
+    expect(rowWithTitle('Demos'), findsOneWidget);
+    await tap(tester, 'Select a folder', tooltip: true);
+    expect(rowWithTitle('Party'), findsOneWidget);
+    await tap(tester, 'Back', tooltip: true);
+    expect(rowWithTitle('Demos'), findsOneWidget);
+    await tap(tester, 'Demos');
+    final forward = find.byWidgetPredicate((widget) => widget is IconButton && widget.tooltip == 'Forward');
+    expect(tester.widget<IconButton>(forward).onPressed, isNull);
+    expect(directory.writes, isEmpty);
+  });
+
+  for (final size in const [Size(375, 667), Size(768, 1024)]) {
+    testWidgets('folders and playlists scroll together to the last destination at $size', (tester) async {
+      setScreenSize(tester, size);
+      directory.folderContents['Private'] = [
+        for (var i = 1; i <= 6; i++) directory._folderXml('f$i', 'Private', 'Folder $i', writable: true),
+        for (var i = 1; i <= 6; i++) _playlistXml('Private/p$i', title: 'Playlist $i'),
+      ].join();
+      await open(tester, 'Private');
+      final list = find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListView));
+      final scrollable = find.descendant(of: list, matching: find.byType(Scrollable));
+      expect(list, findsOneWidget);
+      expect(rowWithTitle('Folder 1').hitTestable(), findsOneWidget);
+      expect(rowWithTitle('Folder 4').hitTestable(), findsNothing);
+      final last = rowWithTitle('Playlist 6');
+      expect(last.hitTestable(), findsNothing);
+      await tester.scrollUntilVisible(last, 140, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      expect(rowWithTitle('Folder 1').hitTestable(), findsNothing);
+      expect(last.hitTestable(), findsOneWidget);
+      await choosePlaylist(tester, 'Playlist 6');
+      expect(enteredName(tester), 'Playlist 6');
+      await tap(tester, 'Add');
+      expect(directory.writes, [('append', 'Private/p6', '42')]);
+      await tap(tester, 'Open');
+      expect(last.hitTestable(), findsOneWidget);
+      expectSelection(tester, 'Private/p6');
+      expect(enteredName(tester), 'Playlist 6');
+    });
+  }
 
   testWidgets('a failed destination search retains the writable folders and can retry', (tester) async {
     directory.folderContents['pc'] = directory._folderXml('Private', 'pc', 'Private') +
@@ -1140,7 +1249,7 @@ void main() {
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
     expect(find.text('Could not load all destination folders.'), findsOneWidget);
     expect(find.text('Select a folder'), findsOneWidget);
-    expect(folderRow('Private'), findsOneWidget);
+    expect(rowWithTitle('Private'), findsOneWidget);
     directory.browseFailure = null;
     directory.folderContents['Music'] = directory._folderXml('Party', 'Music', 'Party');
     await tap(tester, 'Retry folders');
@@ -1157,13 +1266,15 @@ void main() {
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
     expect(find.text('Destination folder'), findsNothing);
     expect(find.text('New folder'), findsNothing);
-    await tap(tester, 'New');
-    await tester.enterText(find.byType(TextField), 'Car');
+    for (final tooltip in ['Select a folder', 'Up one level', 'Back', 'Forward']) {
+      expect(find.byTooltip(tooltip), findsNothing);
+    }
+    await tester.enterText(playlistName(), 'Car');
     await tester.pump();
     await tap(tester, 'Create and add');
     expect(directory.writes, [('create', 'playlists', 'Car'), ('append', 'playlists/new', '42')]);
     await tap(tester, 'Open');
-    expect(selectedPlaylist(tester)?.id, 'playlists/new');
+    expectSelection(tester, 'playlists/new');
     await tap(tester, 'Add');
     expect(directory.writes.last, ('append', 'playlists/new', '42'));
     expect(directory.browseRequests.map((r) => r.$1).toSet(), {'playlists'});
@@ -1179,8 +1290,9 @@ void main() {
     await nameNewFolder(tester, 'Concerts');
     await tap(tester, 'Create');
     expect(directory.writes, [('mkdir', 'Private', 'Concerts')]);
-    expect(find.textContaining('Private / Concerts'), findsOneWidget);
-    await up(tester);
+    expect(breadcrumb('Private'), findsOneWidget);
+    expect(breadcrumb('Concerts'), findsOneWidget);
+    await tap(tester, 'Up one level', tooltip: true);
     await tap(tester, 'Concerts');
     await tap(tester, 'New');
     await tester.enterText(find.byType(TextField), 'Friday');
@@ -1215,8 +1327,8 @@ void main() {
     await nameNewFolder(tester, 'Concerts');
     await tap(tester, 'Create');
     expect(directory.writes, [('mkdir', 'Private', 'Concerts')]);
-    expect(folderRow('Concerts'), findsNothing);
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
+    expect(rowWithTitle('Concerts'), findsNothing);
+    expect(breadcrumb('Private'), findsOneWidget);
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
     expect(directory.writes.last, ('append', 'Private/mix', '42'));
@@ -1226,7 +1338,7 @@ void main() {
     directory.browseFailure = 'Party';
     await open(tester, 'Party');
     expect(find.text('Could not load this folder.'), findsOneWidget);
-    await up(tester);
+    await tap(tester, 'Up one level', tooltip: true);
     expect(find.text('Could not load this folder.'), findsNothing);
     await tap(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
@@ -1242,13 +1354,15 @@ void main() {
       'studioMixes': _playlistXml('studioMixes/mix'), 'homeMixes': _playlistXml('homeMixes/mix'),
     });
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    final namesakes = folderRow('Mixes');
+    final namesakes = rowWithTitle('Mixes');
     expect(namesakes, findsNWidgets(2));
     expect(find.descendant(of: namesakes, matching: find.textContaining('Studio')), findsOneWidget);
     final home = find.descendant(of: namesakes, matching: find.textContaining('Home'));
     await tester.tap(home);
     await tester.pumpAndSettle();
-    expect(find.textContaining('Home / Mixes'), findsOneWidget);
+    expect(find.text('Home'), findsOneWidget);
+    expect(breadcrumb('Home'), findsNothing);
+    expect(breadcrumb('Mixes'), findsOneWidget);
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
     expect(directory.writes, [('append', 'homeMixes/mix', '42')]);
@@ -1258,13 +1372,15 @@ void main() {
     directory.actions.remove('CreateObject');
     directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
-    expect(find.text('PC Directory / Private'), findsOneWidget);
-    await up(tester);
-    expect(folderRow('Private'), findsOneWidget);
-    expect(folderRow('Party'), findsNothing);
-    expect(folderRow('Music'), findsNothing);
+    expect(find.text('PC Directory'), findsOneWidget);
+    expect(breadcrumb('PC Directory'), findsNothing);
+    expect(breadcrumb('Private'), findsOneWidget);
+    await tap(tester, 'Up one level', tooltip: true);
+    expect(rowWithTitle('Private'), findsOneWidget);
+    expect(rowWithTitle('Party'), findsNothing);
+    expect(rowWithTitle('Music'), findsNothing);
     await tap(tester, 'Private');
-    expect(selectedPlaylist(tester), isNull);
+    expectSelection(tester, null);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
     expect(find.text('Choose an existing playlist in this folder.'), findsOneWidget);
     await choosePlaylist(tester, 'Mix');
@@ -1273,20 +1389,35 @@ void main() {
     expect(directory.writes, [('append', 'Private/mix', '42')]);
     directory.folderContents['Private'] = _playlistXml('Private/new', title: 'Replacement');
     await tap(tester, 'Open');
-    expect(find.textContaining(RegExp(r'Private$')), findsOneWidget);
-    expect(selectedPlaylist(tester), isNull);
+    expect(breadcrumb('Private'), findsOneWidget);
+    expectSelection(tester, null);
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'New')).onPressed, isNull);
     await choosePlaylist(tester, 'Replacement');
     await tap(tester, 'Add');
     expect(directory.writes.last, ('append', 'Private/new', '42'));
   });
 
-  testWidgets('cancelling the new playlist on a phone leaves the server untouched', (tester) async {
-    tester.view.physicalSize = const Size(375, 667);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  testWidgets('editing a selected name creates a new playlist without changing the existing one', (tester) async {
     await open(tester, 'Party');
+    expect(enteredName(tester), isEmpty);
+    await choosePlaylist(tester, 'Mix');
+    expect(enteredName(tester), 'Mix');
+    await tester.enterText(playlistName(), 'Night');
+    await tester.pump();
+    expectSelection(tester, null);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Create and add');
+    expect(directory.writes, [('create', 'Party', 'Night'), ('append', 'Party/new', '42')]);
+  });
+
+  testWidgets('cancelling the new playlist on a phone leaves the server untouched', (tester) async {
+    setScreenSize(tester, const Size(375, 667));
+    await open(tester, 'Party');
+    await choosePlaylist(tester, 'Mix');
     await tap(tester, 'New');
+    expectSelection(tester, null);
+    expect(enteredName(tester), isEmpty);
+    expect(tester.testTextInput.isVisible, isTrue);
     tester.view.viewInsets = const FakeViewPadding(bottom: 260);
     await tester.enterText(find.byType(TextField), '   ');
     await tester.pump();

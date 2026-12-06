@@ -229,7 +229,14 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   PlaylistDestination? _destination;
   Future<_FolderContents>? _listing;
   DidlContainer? _playlist;
-  String? _newName;
+  static const _rowHeight = 56.0;
+  final _scroll = ScrollController(keepScrollOffset: false);
+  int? _revealIndex;
+  final _name = TextEditingController();
+  final _nameFocus = FocusNode();
+  final _back = <PlaylistDestination?>[];
+  final _forward = <PlaylistDestination?>[];
+  bool _creating = false;
   String? _error;
   bool _writing = false;
   late bool _selectSoleFolder;
@@ -244,6 +251,9 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   @override
   void dispose() {
+    _name.dispose();
+    _nameFocus.dispose();
+    _scroll.dispose();
     for (final search in _searches.values) {
       search.cancel();
     }
@@ -335,7 +345,10 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       final wanted = _remembered;
       for (final entry in page.childContainers(folderId).where((entry) => entry.isWritablePlaylist)) {
         entries.add(entry);
-        if (entry.id == wanted?.playlist && entry.title == wanted?.playlistTitle) _playlist = entry;
+        if (entry.id == wanted?.playlist && entry.title == wanted?.playlistTitle) {
+          _selectPlaylist(entry);
+          _revealIndex = entries.length - 1;
+        }
       }
       final next = page.nextStart(start);
       if (wanted == null || _playlist != null || next == null) {
@@ -348,8 +361,9 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   void _reload({_FolderContents? previous}) {
     if (previous == null) {
-      _playlist = null;
-      _newName = null;
+      _selectPlaylist(null);
+    } else {
+      _revealIndex = previous.entries.length;
     }
     final destination = _destination;
     _listing = destination == null ? null : _load(destination, previous: previous);
@@ -358,8 +372,25 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     _listing?.ignore();
   }
 
-  void _open(PlaylistDestination? destination) {
+  void _selectPlaylist(DidlContainer? playlist, {bool creating = false}) {
+    _playlist = playlist;
+    _revealIndex = null;
+    _name.text = playlist?.title ?? '';
+    _creating = creating;
+  }
+
+  void _travel(List<PlaylistDestination?> from, List<PlaylistDestination?> to) {
+    to.add(_destination);
+    _open(from.removeLast(), fromHistory: true);
+  }
+
+  void _open(PlaylistDestination? destination, {bool fromHistory = false}) {
+    _nameFocus.unfocus();
     setState(() {
+      if (!fromHistory) {
+        _back.add(_destination);
+        _forward.clear();
+      }
       _selectSoleFolder = false;
       _remembered = null;
       _destination = destination;
@@ -422,9 +453,9 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
 
   Future<void> _save() async {
     final playlist = _playlist;
-    final name = playlist?.title ?? _newName?.trim();
+    final name = playlist?.title ?? _name.text.trim();
     if (_writing || !AppServices.instance.serverPlaylists.value ||
-        name == null || (playlist == null && name.isEmpty)) {
+        (playlist == null && (!_creating || name.isEmpty || _destination?.canCreate != true))) {
       return;
     }
     setState(() => _writing = true);
@@ -465,56 +496,142 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     if (mounted) Navigator.pop(context, result);
   }
 
-  Widget _folderBrowser() {
+  Widget _navigation() {
     final current = _destination;
-    final id = current?.folder.id;
-    final children = [...?_children[id]]
-      ..sort((a, b) => a.folder.title.compareTo(b.folder.title));
-    final path = current == null ? 'Select a folder' :
-        [...current.ancestors, current.folder].map((part) => part.title).join(' / ');
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text('Destination folder', style: Theme.of(context).textTheme.labelMedium),
+    final path = <String, PlaylistDestination>{};
+    for (var folder = current; folder != null; folder = _parents[folder.folder.id]) {
+      path[folder.folder.id] = folder;
+    }
+    return Column(children: [
       Row(children: [
         IconButton(
-          tooltip: 'Up one level', icon: const Icon(Icons.arrow_upward),
-          onPressed: current == null || _writing ? null : () => _open(_parents[id]),
+          tooltip: 'Back', icon: const Icon(Icons.arrow_back),
+          onPressed: _writing || _back.isEmpty ? null : () => _travel(_back, _forward),
         ),
-        Expanded(child: Text(path)),
+        IconButton(
+          tooltip: 'Forward', icon: const Icon(Icons.arrow_forward),
+          onPressed: _writing || _forward.isEmpty ? null : () => _travel(_forward, _back),
+        ),
+        IconButton(
+          tooltip: 'Up one level', icon: const Icon(Icons.arrow_upward),
+          onPressed: current == null || _writing ? null : () => _open(_parents[current.folder.id]),
+        ),
         if (current != null && current.canCreate && current.folder.canCreateFolder)
-          TextButton.icon(
-            onPressed: _writing ? null : () => _newFolder(current),
-            icon: const Icon(Icons.create_new_folder_outlined),
-            label: const Text('New folder'),
-          ),
+          Expanded(child: Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _writing ? null : () => _newFolder(current),
+              icon: const Icon(Icons.create_new_folder_outlined),
+              label: const Text('New folder'),
+            ),
+          )),
       ]),
-      if (children.isNotEmpty)
-        SizedBox(
-          height: (children.length * 64.0).clamp(64.0, 208.0).toDouble(),
-          child: ListView.builder(
-            key: ValueKey(id), primary: false, padding: EdgeInsets.zero,
-            itemCount: children.length,
-            itemBuilder: (_, index) {
-              final child = children[index];
+      Row(children: [
+        IconButton(
+          tooltip: 'Select a folder', icon: const Icon(Icons.home_outlined),
+          onPressed: current == null || _writing ? null : () => _open(null),
+        ),
+        if (current == null)
+          const Expanded(child: Text('Select a folder'))
+        else
+          Expanded(child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              key: ValueKey(current.folder.id),
+              scrollDirection: Axis.horizontal,
+              reverse: true,
+              child: Row(children: [
+                for (final part in [...current.ancestors, current.folder]) ...[
+                  const Icon(Icons.chevron_right, size: 16),
+                  if (path[part.id] case final destination?)
+                    TextButton(
+                      onPressed: _writing || destination == current ? null : () => _open(destination),
+                      child: Text(part.title),
+                    )
+                  else
+                    Text(part.title, style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ]),
+            ),
+          )),
+      ]),
+    ]);
+  }
+
+  Widget _entries(_FolderContents? contents) {
+    final id = _destination?.folder.id;
+    final folders = [...?_children[id]]..sort((a, b) => a.folder.title.compareTo(b.folder.title));
+    final playlists = contents?.entries ?? const <DidlContainer>[];
+    final count = folders.length + playlists.length;
+    final rows = count + (contents?.nextStart == null ? 0 : 1);
+    if (rows == 0) {
+      if (_searches.containsKey(id) || _failed.contains(id)) return const SizedBox.shrink();
+      if (_destination != null) return const Text('No writable playlists here');
+      return Text(widget.server.device.isSubsonicBridge
+          ? 'No writable playlists on this server.' : 'No writable destination folders.');
+    }
+
+    // Wait for the list to be laid out. Folder discovery can still insert
+    // rows above the remembered playlist or the next page of results.
+    if (_revealIndex case final index?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _destination?.folder.id != id || _revealIndex != index || !_scroll.hasClients) return;
+        if (!_searches.containsKey(id)) _revealIndex = null;
+        final offset = (folders.length + index) * _rowHeight;
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+      });
+    }
+    return SizedBox(
+      height: _rowHeight * rows.clamp(1, 3),
+      child: Scrollbar(
+        controller: _scroll,
+        thumbVisibility: rows > 3,
+        child: ListView.builder(
+          key: ValueKey(id),
+          controller: _scroll,
+          padding: EdgeInsets.zero,
+          itemExtent: _rowHeight,
+          itemCount: rows,
+          itemBuilder: (_, index) {
+            if (index == count) {
+              return TextButton(
+                onPressed: _writing ? null : () => setState(() => _reload(previous: contents)),
+                child: const Text('Load more'),
+              );
+            }
+            if (index < folders.length) {
+              final child = folders[index];
               final name = child.folder.title;
-              final ambiguous = (index > 0 && children[index - 1].folder.title == name) ||
-                  (index + 1 < children.length && children[index + 1].folder.title == name);
+              final ambiguous = (index > 0 && folders[index - 1].folder.title == name) ||
+                  (index + 1 < folders.length && folders[index + 1].folder.title == name);
               return ListTile(
-                leading: const Icon(Icons.folder_outlined), title: Text(name),
-                subtitle: ambiguous ? Text(child.ancestors.map((part) => part.title).join(' / ')) : null,
+                dense: true,
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: ambiguous ? Text(child.ancestors.map((part) => part.title).join(' / '),
+                    maxLines: 1, overflow: TextOverflow.ellipsis) : null,
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _writing ? null : () => _open(child),
               );
-            },
-          ),
+            }
+            final playlist = playlists[index - folders.length];
+            final selected = _playlist?.id == playlist.id;
+            return ListTile(
+              key: ValueKey(playlist.id),
+              selected: selected,
+              selectedTileColor: Theme.of(context).colorScheme.secondaryContainer,
+              leading: const Icon(Icons.playlist_play),
+              title: Text(playlist.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: selected ? const Icon(Icons.check) : null,
+              onTap: _writing ? null : () {
+                _nameFocus.unfocus();
+                setState(() => _selectPlaylist(playlist));
+              },
+            );
+          },
         ),
-      if (_searches.containsKey(id)) const LinearProgressIndicator(),
-      if (_failed.contains(id)) ...[
-        const Text('Could not load all destination folders.'),
-        TextButton(onPressed: _writing ? null : () => setState(() => _discover(current)),
-            child: const Text('Retry folders')),
-      ] else if (children.isEmpty && _finished.contains(id))
-        Text(current == null ? 'No writable destination folders.' : 'No writable subfolders.'),
-    ]);
+      ),
+    );
   }
 
   @override
@@ -524,86 +641,64 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       future: _listing,
       builder: (context, snapshot) {
         final contents = snapshot.connectionState == ConnectionState.done ? snapshot.data : null;
-        final playlists = contents?.entries ?? const <DidlContainer>[];
+        final flat = widget.server.device.isSubsonicBridge;
+        final id = _destination?.folder.id;
         final destination = _destination;
         final loading = _listing != null && snapshot.connectionState == ConnectionState.waiting;
-        final canCreate = destination?.canCreate == true;
+        final canCreate = contents != null && destination?.canCreate == true && !_writing;
         final canSave = !_writing && contents != null &&
-            (_playlist != null || (canCreate && (_newName?.trim().isNotEmpty ?? false)));
+            (_playlist != null || (canCreate && _creating && _name.text.trim().isNotEmpty));
         return AlertDialog(
           scrollable: true,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          insetPadding: const EdgeInsets.all(12),
+          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
           title: const Text('Add to server playlist'),
           content: SizedBox(
-            width: 420,
+            width: 520,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(widget.tracks.length == 1 ? widget.tracks.single.title : '${widget.tracks.length} tracks selected',
                     maxLines: 2, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 16),
-                if (!widget.server.device.isSubsonicBridge)
-                  _folderBrowser()
-                else if (_searches.containsKey(null))
-                  const LinearProgressIndicator()
-                else if (_failed.contains(null))
-                  TextButton(onPressed: () => setState(() => _discover(null)), child: const Text('Retry playlists'))
-                else if (destination == null)
-                  const Text('No writable playlists on this server.'),
-                const SizedBox(height: 12),
-                if (_writing || loading)
-                  const LinearProgressIndicator()
-                else if (destination != null && snapshot.hasError) ...[
+                if (!flat) _navigation(),
+                const Divider(),
+                if (_writing || loading || _searches.containsKey(id)) const LinearProgressIndicator(),
+                if (destination != null && snapshot.hasError) ...[
                   const Text('Could not load this folder.'),
+                  TextButton(onPressed: () => setState(_reload), child: const Text('Retry')),
+                ] else if (!loading)
+                  _entries(contents),
+                if (_failed.contains(id)) ...[
+                  if (!flat) const Text('Could not load all destination folders.'),
                   TextButton(
-                    onPressed: () => setState(_reload),
-                    child: const Text('Retry'),
+                    onPressed: _writing ? null : () => setState(() => _discover(destination)),
+                    child: Text(flat ? 'Retry playlists' : 'Retry folders'),
                   ),
-                ] else ...[
-                  Row(children: [
-                    Expanded(
-                      child: DropdownButtonFormField<DidlContainer>(
-                        initialValue: _playlist,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Playlist', border: OutlineInputBorder()),
-                        hint: Text(destination != null && playlists.isEmpty ? 'No writable playlists here' : 'Select a playlist',
-                            overflow: TextOverflow.ellipsis),
-                        items: [
-                          for (final playlist in playlists)
-                            DropdownMenuItem(value: playlist, child: Text(playlist.title, overflow: TextOverflow.ellipsis)),
-                        ],
-                        onChanged: playlists.isEmpty ? null : (value) => setState(() {
-                          _playlist = value;
-                          _newName = null;
-                        }),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: contents != null && canCreate && _newName == null ? () => setState(() {
-                        _playlist = null;
-                        _newName = '';
-                      }) : null,
-                      child: const Text('New'),
-                    ),
-                  ]),
-                  if (destination != null && !canCreate)
-                    const Text('Choose an existing playlist in this folder.'),
-                  if (_newName != null) ...[
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      initialValue: _newName,
-                      autofocus: true,
-                      decoration: const InputDecoration(labelText: 'Playlist name', border: OutlineInputBorder()),
-                      onChanged: (value) => setState(() => _newName = value),
-                    ),
-                  ],
-                  if (contents?.nextStart != null && destination != null)
-                    TextButton(
-                      onPressed: () => setState(() => _reload(previous: contents)),
-                      child: const Text('Load more'),
-                    ),
                 ],
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(child: TextFormField(
+                    controller: _name,
+                    focusNode: _nameFocus,
+                    enabled: canCreate,
+                    decoration: const InputDecoration(labelText: 'Playlist name', border: OutlineInputBorder()),
+                    onChanged: (_) => setState(() {
+                      _playlist = null;
+                      _revealIndex = null;
+                      _creating = true;
+                    }),
+                  )),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: !canCreate ? null : () {
+                      setState(() => _selectPlaylist(null, creating: true));
+                      _nameFocus.requestFocus();
+                    },
+                    child: const Text('New'),
+                  ),
+                ]),
+                if (destination != null && !destination.canCreate)
+                  const Text('Choose an existing playlist in this folder.'),
                 if (_error case final error?) ...[
                   const SizedBox(height: 12),
                   Text(error, style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -613,7 +708,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           ),
           actions: [
             TextButton(onPressed: _writing ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-            FilledButton(onPressed: canSave ? _save : null, child: Text(_newName == null ? 'Add' : 'Create and add')),
+            FilledButton(onPressed: canSave ? _save : null, child: Text(_creating ? 'Create and add' : 'Add')),
           ],
         );
       },

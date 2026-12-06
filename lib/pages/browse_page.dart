@@ -588,6 +588,8 @@ class ItemTile extends StatelessWidget {
     return ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
+      // Tint only the background so track details retain their normal contrast.
+      tileColor: choice?.checked == true ? theme.colorScheme.primary.withValues(alpha: 0.14) : null,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
       leading: Row(mainAxisSize: MainAxisSize.min, children: [
