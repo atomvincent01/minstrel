@@ -2,36 +2,69 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../app_services.dart';
+import '../flac_description.dart';
 import 'cover_art.dart' show formatDuration;
 import 'playlist_picker.dart';
 
 /// Everything the server sent about a track: the usual fields first, then
 /// any other tags it carried. [resource] is the format being played, when
 /// there is one; otherwise the first the server lists.
-Future<void> showTrackInfo(BuildContext pageContext, DidlItem item, {DidlResource? resource}) =>
-    showModalBottomSheet<void>(
-      context: pageContext,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.6,
-        maxChildSize: 0.95,
-        builder: (context, scroll) => SafeArea(
-          child: ListView(
-            controller: scroll,
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-            children: [
-              Text(item.title, style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 8),
-              ?serverPlaylistAction(pageContext, item),
-              for (final (label, value) in trackInfoRows(item, resource: resource))
-                _Row(label: label, value: value),
-            ],
-          ),
+Future<void> showTrackInfo(BuildContext pageContext, DidlItem item, {DidlResource? resource}) {
+  final rows = trackInfoRows(item, resource: resource);
+  final flac = [?resource, ...item.resources]
+      .where((r) => r.isHttp && (r.mimeType == 'audio/flac' ||
+          (r.mimeType == null && r.uri.path.toLowerCase().endsWith('.flac'))))
+      .firstOrNull;
+  // One lookup per opened sheet, never while listing tracks or dragging the sheet.
+  final description = flac == null ? null : _fullDescription(flac.uri);
+  final fallback = rows.where((row) => row.$1 == 'Description').map((row) => row.$2).join('\n\n');
+  return showModalBottomSheet<void>(
+    context: pageContext,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (context) => DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.6,
+      maxChildSize: 0.95,
+      builder: (context, scroll) => SafeArea(
+        child: ListView(
+          controller: scroll,
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+          children: [
+            Text(item.title, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            ?serverPlaylistAction(pageContext, item),
+            if (description != null)
+              FutureBuilder<String?>(
+                future: description,
+                builder: (context, snapshot) {
+                  final text = snapshot.data ?? fallback;
+                  if (text.isEmpty) return const SizedBox.shrink();
+                  return ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Description'),
+                    expandedAlignment: Alignment.centerLeft,
+                    childrenPadding: const EdgeInsets.only(bottom: 12),
+                    children: [SelectableText(text)],
+                  );
+                },
+              ),
+            for (final (label, value) in rows)
+              if (description == null || label != 'Description') _Row(label: label, value: value),
+          ],
         ),
       ),
-    );
+    ),
+  );
+}
+
+Future<String?> _fullDescription(Uri uri) {
+  if (HomeProxy.isHomeUrl(uri) || HomeProxy.isRelayUrl(uri)) {
+    uri = AppServices.instance.homes.proxy.rehome(uri);
+  }
+  return flacDescription(uri);
+}
 
 /// The label and value of each line in [showTrackInfo].
 List<(String, String)> trackInfoRows(DidlItem item, {DidlResource? resource}) {

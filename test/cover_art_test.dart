@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 
+import 'http_binding.dart';
+
 // A 50-pixel blue square. Rendering a frame exercises the real image decoder.
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAADIAAAAyCAYAAAAeP4ixAAAASElEQVR42u3PMQ0AMAgA'
@@ -14,13 +16,8 @@ final _png = base64Decode(
   'REREQ2BgNuaUcSjuqqAAAAAElFTkSuQmCC',
 );
 
-class _HttpBinding extends AutomatedTestWidgetsFlutterBinding {
-  @override
-  bool get overrideHttpClient => false;
-}
-
 void main() {
-  _HttpBinding();
+  HttpBinding();
   late HttpServer server;
   final requests = <String>[];
   // A null response simulates a socket closing before the HTTP status arrives.
