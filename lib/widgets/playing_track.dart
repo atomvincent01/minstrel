@@ -1,0 +1,129 @@
+import 'dart:math' as math;
+
+import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart';
+import 'package:minstrel_core/minstrel_core.dart';
+import 'package:rxdart/rxdart.dart';
+
+import '../app_services.dart';
+import '../cache/cache_store.dart';
+
+/// One subscription per list, independent of the output and of position ticks.
+class PlayingTrackList extends StatefulWidget {
+  final List<DidlObject> tracks;
+  final Widget Function(int playingIndex) builder;
+
+  const PlayingTrackList({super.key, required this.tracks, required this.builder});
+
+  @override
+  State<PlayingTrackList> createState() => _PlayingTrackListState();
+}
+
+class _PlayingTrackListState extends State<PlayingTrackList> {
+  final _player = AppServices.instance.player;
+
+  // A replacement queue can start at the same index with the same play state.
+  // Use the original item even when the actual URL belongs to a cache or relay.
+  late final _playing = Rx.combineLatest2(
+    _player.playbackState,
+    _player.queue,
+    (PlaybackState state, List<MediaItem> _) {
+      final index = state.queueIndex;
+      final entries = _player.entries;
+      if (!state.playing || state.processingState != AudioProcessingState.ready ||
+          index == null || index < 0 || index >= entries.length) {
+        return null;
+      }
+      return entries[index].item;
+    },
+  ).distinct();
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<DidlItem?>(
+    stream: _playing,
+    builder: (_, snapshot) => widget.builder(_playingIndex(widget.tracks, snapshot.data)),
+  );
+}
+
+// Prefer the original row. After browsing again, an ID alone is ambiguous
+// across servers and an audio URL alone can occur more than once in a list.
+int _playingIndex(List<DidlObject> rows, DidlItem? current) {
+  if (current == null || !current.isAudio) return -1;
+  final exact = rows.indexOf(current);
+  if (exact >= 0) return exact;
+  final keys = _audioKeys(current).toSet();
+  if (keys.isEmpty) return -1;
+  int? first;
+  for (final (index, row) in rows.indexed) {
+    if (row is! DidlItem || !row.isAudio || !_audioKeys(row).any(keys.contains)) continue;
+    if (row.id == current.id && row.parentId == current.parentId) return index;
+    first ??= index;
+  }
+  return first ?? -1;
+}
+
+Iterable<String> _audioKeys(DidlItem item) => item.resources
+    .where((r) => r.mimeType?.startsWith('audio/') ?? true)
+    .map((r) => CacheStore.keyFor(r.uri)).nonNulls;
+
+/// A visual playback indicator, independent of the audio signal.
+class PlayingBars extends StatefulWidget {
+  const PlayingBars({super.key});
+
+  @override
+  State<PlayingBars> createState() => _PlayingBarsState();
+}
+
+class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Now playing',
+    child: RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: const Color(0xB8000000), borderRadius: BorderRadius.circular(4)),
+        child: Center(child: MediaQuery.disableAnimationsOf(context)
+            ? const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20)
+            : CustomPaint(size: const Size(18, 18), painter: _BarsPainter(_controller))),
+      ),
+    ),
+  );
+}
+
+class _BarsPainter extends CustomPainter {
+  final Animation<double> phase;
+  _BarsPainter(this.phase) : super(repaint: phase);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 3.5
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 3; i++) {
+      final x = 3.0 + i * 6;
+      final height = 8 + 6 * math.sin(2 * math.pi * phase.value * (i + 2) + i * 2);
+      canvas.drawLine(Offset(x, 16), Offset(x, 16 - height), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BarsPainter oldDelegate) => oldDelegate.phase != phase;
+}
