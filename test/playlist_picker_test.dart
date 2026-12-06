@@ -1255,7 +1255,7 @@ void main() {
       tester.binding.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
       final current = tester.widget<ItemTile>(find.widgetWithText(ItemTile, 'Song M')).item;
-      addTearDown(() => app.player.report(0, playing: false));
+      addTearDown(() => app.player.loadTracks(const []));
       app.player.loadTracks([current]);
       app.player.report(0);
       await tester.pumpAndSettle();
@@ -1269,6 +1269,11 @@ void main() {
       expectReadable();
       app.player.report(0, playing: false);
       await tester.pumpAndSettle();
+      expect(find.descendant(of: marker, matching: find.byIcon(Icons.pause_rounded)), findsOneWidget);
+      expect(tester.widget<ListTile>(row).tileColor, tint);
+      app.player.loadTracks(const []);
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
       await tap(tester, 'Song M');
       expect(tester.widget<Checkbox>(check).value, isFalse);
       expect(tester.widget<ListTile>(row).tileColor, isNull);

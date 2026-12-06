@@ -30,19 +30,47 @@ class _PlayingTrackListState extends State<PlayingTrackList> {
     (PlaybackState state, List<MediaItem> _) {
       final index = state.queueIndex;
       final entries = _player.entries;
-      if (!state.playing || state.processingState != AudioProcessingState.ready ||
-          index == null || index < 0 || index >= entries.length) {
-        return null;
-      }
-      return entries[index].item;
+      if (index == null || index < 0 || index >= entries.length) return null;
+      final phase = switch (state.processingState) {
+        AudioProcessingState.ready => state.playing ? _Phase.playing : _Phase.paused,
+        AudioProcessingState.loading || AudioProcessingState.buffering => _Phase.buffering,
+        _ => null,
+      };
+      return phase == null ? null : (entries[index].item, phase);
     },
   ).distinct();
 
   @override
-  Widget build(BuildContext context) => StreamBuilder<DidlItem?>(
+  Widget build(BuildContext context) => StreamBuilder<(DidlItem, _Phase)?>(
     stream: _playing,
-    builder: (_, snapshot) => widget.builder(_playingIndex(widget.tracks, snapshot.data)),
+    builder: (_, snapshot) {
+      final current = snapshot.data;
+      return _TrackStatus(
+        phase: current?.$2,
+        child: widget.builder(_playingIndex(widget.tracks, current?.$1)),
+      );
+    },
   );
+}
+
+enum _Phase {
+  playing('Now playing', Icons.play_arrow_rounded),
+  paused('Paused', Icons.pause_rounded),
+  buffering('Buffering', Icons.hourglass_empty_rounded);
+
+  const _Phase(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+// The active marker shares the list's subscription, including when its row
+// stays the same but the output pauses, resumes or starts buffering.
+class _TrackStatus extends InheritedWidget {
+  const _TrackStatus({required this.phase, required super.child});
+  final _Phase? phase;
+
+  @override
+  bool updateShouldNotify(_TrackStatus oldWidget) => phase != oldWidget.phase;
 }
 
 // Prefer the actual row, then its server occurrence. Only fall back to the
@@ -90,11 +118,13 @@ class PlayingBars extends StatefulWidget {
 
 class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStateMixin {
   late final _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
+  late _Phase _phase;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    _phase = context.dependOnInheritedWidgetOfExactType<_TrackStatus>()?.phase ?? _Phase.playing;
+    if (_phase != _Phase.playing || MediaQuery.disableAnimationsOf(context)) {
       _controller.stop();
     } else if (!_controller.isAnimating) {
       _controller.repeat();
@@ -109,13 +139,13 @@ class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) => Semantics(
-    label: 'Now playing',
+    label: _phase.label,
     child: RepaintBoundary(
       child: DecoratedBox(
         decoration: BoxDecoration(color: const Color(0xB8000000), borderRadius: BorderRadius.circular(4)),
-        child: Center(child: MediaQuery.disableAnimationsOf(context)
-            ? const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20)
-            : CustomPaint(size: const Size(18, 18), painter: _BarsPainter(_controller))),
+        child: Center(child: _controller.isAnimating
+            ? CustomPaint(size: const Size(18, 18), painter: _BarsPainter(_controller))
+            : Icon(_phase.icon, color: Colors.white, size: 20)),
       ),
     ),
   );

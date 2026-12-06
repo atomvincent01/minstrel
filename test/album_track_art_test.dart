@@ -217,7 +217,7 @@ void main() {
 
   testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {
     final player = services.player;
-    addTearDown(() => player.report(0, playing: false));
+    addTearDown(() => player.loadTracks(const []));
     await services.trackArtwork.setEnabled(true);
     addTearDown(() => services.trackArtwork.setEnabled(false));
     await browse(tester);
@@ -245,17 +245,29 @@ void main() {
     expect(find.descendant(of: activeRow(), matching: find.byType(CoverArt)), findsNothing);
     player.report(1, playing: false);
     await tester.pumpAndSettle();
-    expect(indicator, findsNothing);
-    for (final state in [AudioProcessingState.buffering, AudioProcessingState.completed, AudioProcessingState.error]) {
-      player.report(1, state: state);
-      await tester.pump();
+    expect(find.descendant(of: indicator, matching: find.byIcon(Icons.pause_rounded)), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Paused')), findsWidgets);
+    expect(tester.widget<ItemTile>(activeRow()).item.title, 'First');
+    for (final state in [AudioProcessingState.loading, AudioProcessingState.buffering]) {
+      player.report(0, state: state, playing: state == AudioProcessingState.buffering);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: indicator, matching: find.byIcon(Icons.hourglass_empty_rounded)), findsOneWidget);
+      expect(tester.widget<ItemTile>(activeRow()).item.title, 'Second');
+    }
+    player.report(0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.descendant(of: indicator, matching: find.byType(CustomPaint)), findsOneWidget);
+    for (final state in [AudioProcessingState.idle, AudioProcessingState.completed, AudioProcessingState.error]) {
+      player.report(0, state: state);
+      await tester.pumpAndSettle();
       expect(indicator, findsNothing);
     }
   });
 
   testWidgets('playlist occurrences, album references and server boundaries identify one row', (tester) async {
     final player = services.player;
-    addTearDown(() => player.report(0, playing: false));
+    addTearDown(() => player.loadTracks(const []));
     tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
