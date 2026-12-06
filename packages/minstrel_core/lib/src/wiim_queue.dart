@@ -191,15 +191,14 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   }
 
   @override
-  Future<void> setQueueRepeat(QueueRepeat mode) async {
+  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply}) async {
     _loopMode = switch (mode) { QueueRepeat.off => 4, QueueRepeat.all => 0, QueueRepeat.one => 1 };
-    // Session setup also runs before a read-only attach to an existing queue.
-    if (_started) await _applyLoopMode();
+    if (apply) await _applyLoopMode();
   }
 
   @override
   Future<bool> setRepeat(bool on) async {
-    await setQueueRepeat(on ? QueueRepeat.all : QueueRepeat.off);
+    await setQueueRepeat(on ? QueueRepeat.all : QueueRepeat.off, apply: _started);
     return true;
   }
 

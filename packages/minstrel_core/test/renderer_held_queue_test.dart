@@ -667,7 +667,10 @@ void main() {
     });
 
     test('inserting before the album and removing a duplicate keep the playing occurrence', () async {
-      final queue = await connect();
+      final session = await connect() as RendererHeldQueue;
+      // A native batch queue must stay complete beyond the streaming limit.
+      final queue = RendererHeldQueue(session.backend, maxLoaded: 3);
+      addTearDown(queue.dispose);
       await queue.playQueue([entry(1), entry(2), entry(1)], startIndex: 2);
       final playing = list.current;
       await queue.insert(0, [entry(9)]);
@@ -704,6 +707,9 @@ void main() {
       expect(again.index, 2);
       expect(again.queue, saved);
       expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo'])));
+      await again.setRepeat(QueueRepeat.all);
+      expect(list.calls.last, 'SetQueueLoopMode');
+      expect(list.repeat, isTrue);
     });
   });
 

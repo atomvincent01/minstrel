@@ -60,7 +60,7 @@ abstract interface class PlaylistBackend {
 /// A device that accepts a whole list and starts it at a specified position.
 abstract interface class BatchPlaylistBackend implements PlaylistBackend {
   Future<List<int>> load(List<QueueEntry> entries, int startIndex);
-  Future<void> setQueueRepeat(QueueRepeat mode);
+  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply});
 }
 
 /// A queue held by the renderer itself. The renderer advances through the
@@ -121,6 +121,7 @@ class RendererHeldQueue implements RendererQueue {
   }
 
   int get _loadedEnd => _base + _ids.length;
+  bool get _hasRoom => backend is BatchPlaylistBackend || _ids.length < maxLoaded;
 
   @override
   Future<void> playQueue(List<QueueEntry> entries, {int startIndex = 0}) {
@@ -213,15 +214,15 @@ class RendererHeldQueue implements RendererQueue {
     try {
       while (await _serial(() async {
         if (generation != _generation) return false;
-        final end = (_base + maxLoaded).clamp(0, _queue.length);
-        if (_loadedEnd < end) {
+        if (!_hasRoom) return false;
+        if (_loadedEnd < _queue.length) {
           _ids.add(await backend.insert(_ids.isEmpty ? 0 : _ids.last, _queue[_loadedEnd]));
           return true;
         }
         // Going round the queue needs the tracks before the one it was
         // loaded from, too: put them in front.
         if ((_repeat == QueueRepeat.all || backend is BatchPlaylistBackend) &&
-            _base > 0 && _ids.isNotEmpty && _ids.length < maxLoaded) {
+            _base > 0 && _ids.isNotEmpty) {
           _ids.insert(0, await backend.insert(0, _queue[_base - 1]));
           _base--;
           return true;
@@ -244,7 +245,7 @@ class RendererHeldQueue implements RendererQueue {
         if (at < _base || (at == _base && backend is! BatchPlaylistBackend)) {
           // Before the loaded part: kept by the phone, sent if skipped back to.
           _base += entries.length;
-        } else if (at <= _loadedEnd && _ids.length < maxLoaded) {
+        } else if (at <= _loadedEnd && _hasRoom) {
           var pos = at - _base;
           var after = pos == 0 ? 0 : _ids[pos - 1];
           for (final e in entries) {
@@ -331,7 +332,9 @@ class RendererHeldQueue implements RendererQueue {
         _repeat = mode;
         try {
           if (backend case final BatchPlaylistBackend batch) {
-            await batch.setQueueRepeat(mode);
+            // Session setup can precede a read-only attach. Only change the
+            // device after we have loaded or confirmed the current list.
+            await batch.setQueueRepeat(mode, apply: _ids.isNotEmpty);
             _renderRepeats = true;
           } else {
             _renderRepeats = await backend.setRepeat(mode == QueueRepeat.all);
