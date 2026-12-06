@@ -126,7 +126,7 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
-                              playlistChoice: choice(t),
+                              playlistChoice: choice(t, i),
                               trackDetails: AppServices.instance.trackDetails,
                               // One result plays alone; the rest of the list
                               // follows only if asked for from here.

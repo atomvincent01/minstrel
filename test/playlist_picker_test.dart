@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -494,7 +495,14 @@ void main() {
     expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-103'))).value, isTrue);
   });
 
-  testWidgets('a held selection follows edge scrolling beyond its original rows', (tester) async {
+  Future<TestGesture> hold(WidgetTester tester, Finder start) async {
+    final gesture = await tester.startGesture(tester.getCenter(start));
+    await tester.pump(kLongPressTimeout);
+    await tester.pump();
+    return gesture;
+  }
+
+  Future<void> longPlaylist(WidgetTester tester) async {
     setScreenSize(tester, const Size(360, 420));
     directory.actions.add(ContentDirectory.updatePlaylistAction);
     for (var id = 105; id <= 120; id++) {
@@ -502,6 +510,46 @@ void main() {
       directory.sources['$id'] = '$id';
     }
     await edit(tester);
+  }
+
+  testWidgets('a fast sweep from the title past the last row includes every crossed entry', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    final gesture = await hold(tester, find.text('Recording 17'));
+    await gesture.moveTo(tester.getBottomRight(find.byType(ReorderableListView)) - const Offset(12, 12));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Remove 3 selected tracks from playlist'), findsNWidgets(3));
+    expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-101'))).value, isFalse);
+    expect(visibleOrder(tester), directory.entries);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('holding checkboxes selects and clears across both edges without moving tracks', (tester) async {
+    await longPlaylist(tester);
+    final list = tester.getRect(find.byType(ReorderableListView));
+    final down = await hold(tester, find.byKey(const ValueKey('select-101')));
+    await down.moveTo(list.bottomCenter - const Offset(0, 2));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('select-101')), findsNothing);
+    expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-120'))).value, isTrue);
+    await down.up();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Remove 20 selected tracks from playlist'), findsWidgets);
+    final up = await hold(tester, find.byKey(const ValueKey('select-120')));
+    await up.moveTo(list.topCenter + const Offset(0, 2));
+    await tester.pumpAndSettle();
+    await up.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-101'))).value, isFalse);
+    await selectTracks(tester, ['101', '103']);
+    expect(find.byTooltip('Remove 2 selected tracks from playlist'), findsNWidgets(2));
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNull);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('a held selection follows edge scrolling beyond its original rows', (tester) async {
+    await longPlaylist(tester);
     await selectTracks(tester, ['103', '101']);
     final bottom = tester.getBottomRight(find.byType(ReorderableListView)) - const Offset(28, 2);
     final gesture = await dragTo(tester, '103', bottom);
@@ -570,6 +618,13 @@ void main() {
     await selectTracks(tester, ['104', '101']);
     expect(find.byTooltip('Remove 2 selected tracks from playlist'), findsNWidgets(2));
     await removeTracks(tester, ['101']);
+    expect(find.text('Remove 2 selected tracks?'), findsOneWidget);
+    await tap(tester, 'Cancel');
+    expect(visibleOrder(tester), directory.entries);
+    expect(find.byTooltip('Remove 2 selected tracks from playlist'), findsNWidgets(2));
+    expect(directory.writes, isEmpty);
+    await removeTracks(tester, ['104']);
+    await tap(tester, 'Remove');
     expect(find.text('Same recording'), findsOneWidget);
     expect(find.text('Recording 29'), findsNothing);
     expect(find.byKey(const ValueKey('103')), findsOneWidget);
@@ -586,8 +641,10 @@ void main() {
     await edit(tester);
     await selectTracks(tester, ['101', '103']);
     await removeTracks(tester, ['102']);
+    expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('Same recording'), findsNWidgets(2));
     await removeTracks(tester, ['103']);
+    await tap(tester, 'Remove');
     expect(find.text('Same recording'), findsNothing);
     expect(directory.writes, isEmpty);
     await tap(tester, 'Save');
@@ -1012,6 +1069,36 @@ void main() {
       expect(find.text('Rename playlist…'), findsNothing);
       expect(find.text('Move playlist…'), findsNothing);
       expect(directory.probes, blocked == 'unsupported' ? 1 : 0);
+    });
+  }
+
+  for (final search in [false, true]) {
+    testWidgets('sweeping tracks restores checks on reversal and cancellation (search: $search)', (tester) async {
+      await trackList(tester, search: search);
+      await tap(tester, 'Select tracks');
+      final songs = find.byType(ItemTile).evaluate().map((e) => (e.widget as ItemTile).item)
+          .where((item) => item.isAudio).map((item) => item.title).toList();
+      expect(songs, hasLength(3));
+      await tap(tester, songs.last);
+      final first = rowWithTitle(songs.first);
+      final gesture = await hold(tester, find.descendant(of: first, matching: find.byType(Checkbox)));
+      expect(find.text('2 selected'), findsOneWidget);
+      await gesture.moveTo(tester.getCenter(rowWithTitle(search ? songs.last : 'Film')));
+      await tester.pump();
+      expect(find.text('3 selected'), findsOneWidget);
+      await gesture.moveTo(tester.getCenter(first));
+      await tester.pump();
+      expect(find.text('2 selected'), findsOneWidget);
+      expect(tester.widget<ListTile>(rowWithTitle(songs.last)).tileColor, isNotNull);
+      await gesture.cancel();
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsOneWidget);
+      final clear = await hold(tester, find.text(songs.last));
+      await clear.moveTo(tester.getCenter(first));
+      await clear.up();
+      await tester.pumpAndSettle();
+      expect(find.text('0 selected'), findsOneWidget);
+      expect(directory.writes, isEmpty);
     });
   }
 

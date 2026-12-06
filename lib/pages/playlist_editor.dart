@@ -1,11 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderMetaData;
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/track_drag.dart';
 
 enum PlaylistEditResult { saved, deleted }
 
@@ -85,7 +85,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   List<DidlItem> _tracks = [];
   final _selected = <String>{};
   final _groupDrag = VerticalMultiDragGestureRecognizer();
-  _SelectionDrag? _activeDrag;
+  TrackDrag? _activeDrag;
+  late final _range = TrackRangeSelection(setState, (index) => index < _tracks.length ? _tracks[index].id : null);
   List<DidlItem>? _preview;
   List<DidlItem>? _intended;
   bool _loading = false;
@@ -100,6 +101,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       (_nativeReorder || ContentDirectory.supportsReferenceReorder(widget.actions));
   bool get _canDelete => widget.actions.contains(ContentDirectory.deletePlaylistAction);
   bool get _canRemove => !_unsupportedOrder && (_nativeUpdate || (!_nativeReorder && _canDelete));
+  bool get _canSelect => _canReorder || (_canRemove && _original.length > 1);
+  bool get _ready => !_loading && !_writing && _error == null && _preview == null && !_range.active;
   static List<String> _ids(List<DidlItem> tracks) => [for (final track in tracks) track.id];
 
   bool _isSelected(DidlItem track) => _selected.contains(track.id);
@@ -107,19 +110,36 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
 
   @override
   void dispose() {
+    _range.dispose();
     _activeDrag?.stop();
     _groupDrag.dispose();
     super.dispose();
   }
 
-  void _removeTracks(DidlItem track) => setState(() {
-    if (_isSelected(track)) {
-      _tracks.removeWhere(_isSelected);
-      _selected.clear();
-    } else {
-      _tracks.remove(track);
+  Future<void> _removeTracks(DidlItem track) async {
+    if (_inGroup(track)) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text('Remove ${_selected.length} selected tracks?'),
+          content: const Text('This changes only the playlist. Tap Save to apply the changes.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Remove')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
     }
-  });
+    setState(() {
+      if (_isSelected(track)) {
+        _tracks.removeWhere(_isSelected);
+        _selected.clear();
+      } else {
+        _tracks.remove(track);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -231,11 +251,11 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   // as soon as the selected rows come together. Only release commits the preview.
   void _dragSelection(PointerDownEvent event, ScrollableState scrollable, DidlItem track) {
     _groupDrag.onStart = (position) {
-      if (_activeDrag != null || !_inGroup(track) || _writing || !_tracks.contains(track)) return null;
+      if (_range.active || _activeDrag != null || !_inGroup(track) || _writing || !_tracks.contains(track)) return null;
       final offset = _tracks.takeWhile((item) => item.id != track.id).where(_isSelected).length;
       final lastGap = _tracks.length - _selected.length;
       var gap = -1;
-      return _activeDrag = _SelectionDrag(scrollable, position, (row) {
+      return _activeDrag = TrackDrag(scrollable, position, (row) {
         final next = row == null ? lastGap : (row - offset).clamp(0, lastGap);
         if (gap == next) return;
         gap = next;
@@ -270,10 +290,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     );
   }
 
-  Widget _trackRow(DidlItem track, int index, {Widget? actions}) => MetaData(
-    key: ValueKey(track.id),
-    metaData: (playlistIndex: index,),
-    behavior: HitTestBehavior.opaque,
+  Widget _trackRow(DidlItem track, int index, {Widget? actions}) => TrackDrag.row(
+    index, key: ValueKey(track.id),
     child: ListTile(
       tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
       minLeadingWidth: 0,
@@ -283,7 +301,9 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
           Padding(padding: const EdgeInsets.only(right: 8), child: CoverArt(track.albumArt, size: 32)),
         Text('${index + 1}'),
       ]),
-      title: Text(track.title),
+      title: actions == null || !_canSelect ? Text(track.title) : Builder(
+        builder: (context) => _range.listen(context, index, _selected, enabled: _ready, child: Text(track.title)),
+      ),
       subtitle: track.performer == null ? null : Text(track.performer!),
       trailing: actions,
     ),
@@ -311,7 +331,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   );
 
   Widget _buildEditor(BuildContext context, Widget? _) {
-    final ready = !_loading && !_writing && _error == null && _preview == null;
+    final ready = _ready;
     final reorder = ready && _canReorder;
     return PopScope(
       canPop: !_writing,
@@ -370,19 +390,13 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
                         icon: const Icon(Icons.remove_circle_outline),
                         onPressed: ready ? () => _removeTracks(track) : null,
                       ),
-                    if (_canReorder || (_canRemove && _original.length > 1))
-                      Checkbox(
+                    if (_canSelect)
+                      _range.listen(context, index, _selected, enabled: ready, child: Checkbox(
                         key: ValueKey('select-${track.id}'),
                         value: _isSelected(track),
                         semanticLabel: 'Select track ${index + 1}, ${track.title}',
-                        onChanged: !ready ? null : (checked) => setState(() {
-                          if (checked == true) {
-                            _selected.add(track.id);
-                          } else {
-                            _selected.remove(track.id);
-                          }
-                        }),
-                      ),
+                        onChanged: ready ? (_) => _range.toggle(_selected, track.id) : null,
+                      )),
                     if (_canReorder) _dragHandle(context, index, track, group, reorder),
                   ]),
                 );
@@ -392,63 +406,5 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
         ]),
       ),
     );
-  }
-}
-
-/// Follow the row under the finger, even if its height changes or the list scrolls.
-class _SelectionDrag extends Drag {
-  final ValueChanged<int?> onRow;
-  final ValueChanged<bool> onFinish;
-  final RenderBox _viewport;
-  Offset _pointer;
-  EdgeDraggingAutoScroller? _scroller;
-
-  _SelectionDrag(ScrollableState scrollable, this._pointer, this.onRow, this.onFinish)
-      : _viewport = scrollable.context.findRenderObject()! as RenderBox {
-    _scroller = EdgeDraggingAutoScroller(scrollable, velocityScalar: 50, onScrollViewScrolled: _updateRow);
-  }
-
-  @override
-  void update(DragUpdateDetails details) {
-    _pointer += details.delta;
-    _updateRow();
-  }
-
-  void _updateRow() {
-    final scroller = _scroller;
-    if (scroller == null || !_viewport.attached || _viewport.size.isEmpty) return;
-    final size = _viewport.size;
-    final y = _viewport.globalToLocal(_pointer).dy.clamp(0.0, size.height - 1);
-    final hit = BoxHitTestResult();
-    _viewport.hitTest(hit, position: Offset(size.width / 2, y));
-    // A short playlist can leave empty space below the last row.
-    int? row;
-    for (final entry in hit.path) {
-      if (entry.target case RenderMetaData(metaData: (playlistIndex: int index))) {
-        row = index;
-        break;
-      }
-    }
-    onRow(row);
-    scroller.startAutoScrollIfNecessary(
-      Rect.fromCenter(center: _pointer, width: 1, height: size.height.clamp(0.0, 48.0)),
-    );
-  }
-
-  void stop() {
-    _scroller?.stopAutoScroll();
-    _scroller = null;
-  }
-
-  @override
-  void end(DragEndDetails details) {
-    stop();
-    onFinish(true);
-  }
-
-  @override
-  void cancel() {
-    stop();
-    onFinish(false);
   }
 }

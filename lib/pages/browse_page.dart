@@ -251,7 +251,7 @@ class _BrowsePageState extends State<BrowsePage> {
           : PlaylistTrackList(
               key: ValueKey((widget.server, widget.containerId, _filter)),
               server: widget.server,
-              tracks: shown.whereType<DidlItem>(),
+              tracks: shown,
               builder: (choice) => NotificationListener<ScrollNotification>(
               onNotification: (n) {
                 if (n.metrics.extentAfter < 800) _loadMore();
@@ -346,7 +346,7 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     DidlItem item => ItemTile(
                         item: item,
-                        playlistChoice: choice(item),
+                        playlistChoice: choice(item, i),
                         trackDetails: AppServices.instance.trackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
@@ -585,7 +585,7 @@ class ItemTile extends StatelessWidget {
     final choice = playlistChoice;
     // Title only by default: listeners asked to fit more tracks on a phone screen.
     final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
-    return ListTile(
+    final tile = ListTile(
       dense: true,
       visualDensity: VisualDensity.compact,
       // Tint only the background so track details retain their normal contrast.
@@ -622,6 +622,7 @@ class ItemTile extends StatelessWidget {
       onTap: choice == null ? onTap : choice.toggle,
       onLongPress: choice == null ? onMore : null,
     );
+    return choice == null ? tile : choice.wrap(context, tile);
   }
 }
 

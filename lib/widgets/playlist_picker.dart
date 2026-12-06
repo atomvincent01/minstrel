@@ -6,6 +6,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../pages/playlist_editor.dart';
+import 'track_drag.dart';
 
 bool _canReference(DidlItem track, MediaServer server) =>
     track.serverUdn == server.udn && track.id.isNotEmpty && track.isAudio;
@@ -117,12 +118,12 @@ Widget _playlistAction(BuildContext context, Future<Set<String>> actions, {
   );
 
 /// The existing track rows become checkboxes only while choosing tracks.
-typedef PlaylistTrackChoice = ({bool checked, VoidCallback? toggle});
+typedef PlaylistTrackChoice = ({bool checked, VoidCallback? toggle, Widget Function(BuildContext, Widget) wrap});
 
 class PlaylistTrackList extends StatefulWidget {
   final MediaServer server;
-  final Iterable<DidlItem> tracks;
-  final Widget Function(PlaylistTrackChoice? Function(DidlItem) choice) builder;
+  final List<DidlObject> tracks;
+  final Widget Function(PlaylistTrackChoice? Function(DidlItem, int) choice) builder;
   const PlaylistTrackList({super.key, required this.server, required this.tracks, required this.builder});
 
   @override
@@ -131,6 +132,17 @@ class PlaylistTrackList extends StatefulWidget {
 
 class _PlaylistTrackListState extends State<PlaylistTrackList> {
   Set<String>? _selected;
+  late final _range = TrackRangeSelection(setState, (index) {
+    if (index >= widget.tracks.length) return null;
+    final item = widget.tracks[index];
+    return item is DidlItem && _canReference(item, widget.server) ? item.id : null;
+  });
+
+  @override
+  void dispose() {
+    _range.dispose();
+    super.dispose();
+  }
 
   Future<void> _add(List<DidlItem> tracks) async {
     final handled = await _pickForTracks(context, widget.server, tracks);
@@ -145,7 +157,7 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: AppServices.instance.serverPlaylists,
     builder: (context, enabled, _) {
-      final eligible = widget.tracks.where((track) => _canReference(track, widget.server));
+      final eligible = widget.tracks.whereType<DidlItem>().where((track) => _canReference(track, widget.server));
       return FutureBuilder<Set<String>>(
         future: enabled && eligible.isNotEmpty ? widget.server.contentDirectory.playlistActions() : null,
         builder: (context, snapshot) {
@@ -155,16 +167,15 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
           final remaining = {...?selected};
           final ordered = remaining.isEmpty ? const <DidlItem>[] :
               eligible.where((track) => remaining.remove(track.id)).toList();
-          PlaylistTrackChoice? choice(DidlItem track) {
+          PlaylistTrackChoice? choice(DidlItem track, int index) {
             if (selected == null) return null;
-            final checked = selected.contains(track.id);
-            return (checked: checked, toggle: !_canReference(track, widget.server) ? null : () => setState(() {
-              if (checked) {
-                selected.remove(track.id);
-              } else {
-                selected.add(track.id);
-              }
-            }));
+            final allowed = _canReference(track, widget.server);
+            return (
+              checked: selected.contains(track.id),
+              toggle: allowed ? () => _range.toggle(selected, track.id) : null,
+              wrap: (context, tile) => TrackDrag.row(index,
+                  child: _range.listen(context, index, selected, enabled: allowed, child: tile)),
+            );
           }
           return Column(children: [
             if (supported && selected == null)
@@ -175,9 +186,9 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
             else if (selected != null)
               Row(children: [
                 IconButton(tooltip: 'Cancel selection', icon: const Icon(Icons.close),
-                    onPressed: () => setState(() => _selected = null)),
+                    onPressed: _range.active ? null : () => setState(() => _selected = null)),
                 Expanded(child: Text('${ordered.length} selected')),
-                TextButton.icon(onPressed: ordered.isEmpty ? null : () => _add(ordered),
+                TextButton.icon(onPressed: _range.active || ordered.isEmpty ? null : () => _add(ordered),
                     icon: const Icon(Icons.playlist_add), label: const Text('Add to playlist')),
               ]),
             Expanded(child: widget.builder(choice)),
