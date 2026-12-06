@@ -28,6 +28,15 @@ class SoapClient {
 
   SoapClient(this._http, {this.timeout = const Duration(seconds: 15)});
 
+  /// Action names from a service description. Argument and state-variable
+  /// names can resemble actions and do not advertise support for them.
+  Future<Set<String>> actionNames(Uri scpdUrl) async {
+    final bytes = await _http.readBytes(scpdUrl).timeout(timeout);
+    final root = XmlDocument.parse(utf8.decode(bytes)).rootElement;
+    final actions = root.child('actionList')?.children$('action') ?? const <XmlElement>[];
+    return actions.map((e) => e.childText('name')).whereType<String>().toSet();
+  }
+
   /// Invokes [action] and returns the response arguments by name.
   /// Argument order matters to some devices, so pass an ordered map.
   Future<Map<String, String>> invoke(
