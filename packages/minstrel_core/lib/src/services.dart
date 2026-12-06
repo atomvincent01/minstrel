@@ -43,6 +43,7 @@ class PlaylistReferenceException implements Exception {
 class ContentDirectory {
   static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
   static const updatePlaylistAction = 'X_gerbera.io_UpdatePlaylist';
+  static const movePlaylistAction = 'X_gerbera.io_MovePlaylist';
   static const renamePlaylistAction = 'UpdateObject';
   static const deletePlaylistAction = 'DestroyObject';
   static const createReferenceAction = 'CreateReference';
@@ -119,12 +120,16 @@ class ContentDirectory {
   Stream<PlaylistDestination> playlistDestinations({
     String? below,
     UpnpDevice? device,
+    bool forMove = false,
     bool Function()? active,
     BrowseResult? firstPage,
   }) async* {
     final actions = await playlistActions();
-    if (active?.call() == false || !actions.contains(createReferenceAction)) return;
-    final create = actions.contains('CreateObject');
+    if (active?.call() == false || (forMove && device?.isGerbera != true) ||
+        !actions.contains(forMove ? movePlaylistAction : createReferenceAction)) {
+      return;
+    }
+    final create = forMove || actions.contains('CreateObject');
     final start = below ?? '0';
     // Launchpad publishes the account's flat playlist collection directly under
     // the root. Browsing its artists and albums cannot produce another target.
@@ -138,7 +143,7 @@ class ContentDirectory {
     }
     (Object, StackTrace)? failure;
     DidlContainer? root;
-    if (below == null) {
+    if (below == null && !forMove) {
       try {
         final object = await metadata(start);
         if (object is DidlContainer && object.id == start && !object.isPlaylist) root = object;
@@ -180,6 +185,7 @@ class ContentDirectory {
           // Gerbera grants playlist creation only on the physical tree. Its
           // filesystem root is ID 1; honor its visibility in normal Browse.
           final physical = gerberaRoot ? folders.where((c) => c.id == '1' && !c.isPlaylist).singleOrNull : null;
+          if (forMove && physical == null) return;
           pages = Stream.value(physical == null ? folders : [physical]);
         }
         final path = owner == null || id == '0' ? ancestors : [...ancestors, owner];
@@ -204,24 +210,45 @@ class ContentDirectory {
   }
 
   /// Complete, ordered occurrences. Stopping the stream also stops paging.
-  Stream<DidlItem> playlistEntries(String playlistId) async* {
+  Stream<DidlItem> playlistEntries(String playlistId) => _checkedChildren<DidlItem>(playlistId);
+
+  Stream<T> _checkedChildren<T extends DidlObject>(String parentId) async* {
     final seen = <String>{};
     BrowseResult? first;
-    await for (final page in _browsePages(playlistId, 200)) {
+    await for (final page in _browsePages(parentId, 200)) {
       first ??= page;
       if (page.updateId != first.updateId || page.totalMatches != first.totalMatches ||
           (page.numberReturned != null && page.numberReturned != page.objects.length) ||
           (page.totalMatches > 0 && (seen.length + page.objects.length > page.totalMatches || page.objects.isEmpty))) {
-        throw const FormatException('Playlist changed or the server returned an incomplete page');
+        throw const FormatException('Container changed or the server returned an incomplete page');
       }
       for (final entry in page.objects) {
-        if (entry is! DidlItem || entry.parentId != playlistId ||
-            entry.id.trim().isEmpty || entry.id == playlistId || !seen.add(entry.id)) {
-          throw const FormatException('Missing or ambiguous playlist entry ID');
+        if (entry is! T || entry.parentId != parentId ||
+            entry.id.trim().isEmpty || entry.id == parentId || !seen.add(entry.id)) {
+          throw const FormatException('Missing or ambiguous child ID');
         }
         yield entry;
       }
     }
+  }
+
+  /// Only the writable container can be replaced, never its playlistItem file.
+  Future<DidlContainer?> playlistMoveConflict(DidlContainer playlist, DidlContainer folder) async {
+    if (!playlist.isWritablePlaylist || playlist.id.trim().isEmpty || playlist.title.trim().isEmpty ||
+        folder.isPlaylist || !folder.canCreatePlaylist || folder.id.trim().isEmpty ||
+        folder.id == playlist.id || folder.id == playlist.parentId) {
+      throw StateError('Invalid playlist or destination folder');
+    }
+    DidlContainer? conflict;
+    await for (final child in _checkedChildren<DidlObject>(folder.id)) {
+      if (child.id == playlist.id) throw StateError('Playlist already in this folder');
+      if (child is! DidlContainer || !child.isPlaylist || child.title != playlist.title) continue;
+      if (!child.isWritablePlaylist || conflict != null) {
+        throw StateError('Read-only or ambiguous playlist at destination');
+      }
+      conflict = child;
+    }
+    return conflict;
   }
 
   /// The audio tracks under [containerId], depth first, for queueing a
@@ -315,6 +342,11 @@ class ContentDirectory {
   /// Appends a track from this server and returns the new reference's ID.
   Future<String> addToPlaylist(String playlistId, String trackId) => _writePlaylist(
         createReferenceAction, {'ContainerID': playlistId, 'ObjectID': trackId}, 'NewID',
+      );
+
+  /// Supply [replaceId] only after confirmation of that specific conflict.
+  Future<String> movePlaylist(String playlistId, String destinationId, {String? replaceId}) => _writePlaylist(
+        movePlaylistAction, {'ObjectID': playlistId, 'DestinationID': destinationId, 'ReplaceID': replaceId ?? ''}, 'NewID',
       );
 
   /// Older Gerbera versions accept only a permutation of all occurrences.

@@ -151,6 +151,13 @@ class _Directory extends ContentDirectory {
   }
 
   @override
+  Future<String> movePlaylist(String playlistId, String destinationId, {String? replaceId}) async {
+    writes.add((playlistId, destinationId, replaceId ?? ''));
+    if (writeError case final error?) throw error;
+    return '$destinationId/moved';
+  }
+
+  @override
   Future<void> renamePlaylist(String playlistId, String currentTitle, String newTitle) async {
     writes.add((playlistId, currentTitle, newTitle));
     if (writeError case final error?) throw error;
@@ -365,6 +372,17 @@ void main() {
   Future<void> edit(WidgetTester tester, {VoidCallback? onDeleted}) async {
     await editMenu(tester, onChanged: onDeleted);
     await tap(tester, 'Edit playlist');
+  }
+
+  Future<void> openMove(WidgetTester tester, {String id = 'Private/mix'}) async {
+    directory.actions
+      ..clear()
+      ..add(ContentDirectory.movePlaylistAction);
+    directory.folderContents['0'] = directory._folderXml('1', '0', 'PC Directory');
+    directory.folderContents['1'] = directory._folderXml('Private', '1', 'Private') +
+        directory._folderXml('Party', '1', 'Party');
+    await editMenu(tester, id: id);
+    await tap(tester, 'Move playlist…');
   }
 
   Future<void> move(WidgetTester tester, String id, String pastId) async {
@@ -752,10 +770,86 @@ void main() {
     expect(find.textContaining('name changed on the server'), findsOneWidget);
   });
 
+  testWidgets('move requires another folder and refreshes both folders after one native write', (tester) async {
+    directory.emptyFolder = 'Party';
+    final changed = <String>[];
+    for (final folder in ['Private', 'Party']) {
+      final subscription = server.changesToPlaylistFolder(folder).listen((_) => changed.add(folder));
+      addTearDown(subscription.cancel);
+    }
+    await openMove(tester);
+    expect(playlistName(), findsNothing);
+    await tap(tester, 'Private');
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Move here')).onPressed, isNull);
+    await tap(tester, 'Up one level', tooltip: true);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(directory.writes, [('Private/mix', 'Party', '')]);
+    expect(changed, unorderedEquals(['Private', 'Party']));
+    expect(app.lastPlaylistDestination(server)?.playlist, 'Party/moved');
+    expect(find.text('Moved “Mix” to “Party”'), findsOneWidget);
+  });
+
+  testWidgets('only an explicit overwrite replaces the exact namesake on a later page', (tester) async {
+    directory.shortPages = true;
+    directory.folderContents['Party'] = _playlistXml('Party/first', title: 'Other') + _playlistXml('Party/mix');
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(find.textContaining('PC Directory / Party'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    final cancel = find.widgetWithText(TextButton, 'Cancel').hitTestable();
+    expect(tester.widget<TextButton>(cancel).autofocus, isTrue);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(directory.writes, isEmpty);
+    expect(app.lastPlaylistDestination(server), isNull);
+    directory.folderContents['Party'] = _playlistXml('Party/changed');
+    await tap(tester, 'Move here');
+    await tap(tester, 'Overwrite');
+    expect(directory.writes, [('Private/mix', 'Party', 'Party/changed')]);
+  });
+
+  testWidgets('an unsafe namesake or disabled preference prevents a move', (tester) async {
+    directory.folderContents['Party'] = _playlistXml('Party/mix', restricted: true);
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(find.textContaining('Could not verify'), findsOneWidget);
+    expect(find.text('Overwrite'), findsNothing);
+    directory.folderContents.remove('Party');
+    await tap(tester, 'Move here');
+    await app.serverPlaylists.setEnabled(false);
+    await tap(tester, 'Overwrite');
+    await tap(tester, 'Cancel');
+    expect(directory.writes, isEmpty);
+    expect(app.lastPlaylistDestination(server), isNull);
+  });
+
+  for (final code in [402, 800]) {
+    testWidgets('a refused move from a virtual view ($code) never retries or deletes the target', (tester) async {
+      directory.writeError = UpnpActionException(ContentDirectory.movePlaylistAction, code: code);
+      await openMove(tester, id: 'virtual/mix');
+      await tap(tester, 'Party');
+      await tap(tester, 'Move here');
+      await tap(tester, 'Overwrite');
+      expect(directory.writes, [('virtual/mix', 'Party', 'Party/mix')]);
+      expect(find.textContaining(code == 402 ? 'different writable folder' : 'changed on the server'), findsOneWidget);
+      expect(app.lastPlaylistDestination(server), isNull);
+    });
+  }
+
+  testWidgets('only Gerbera can offer its native move action', (tester) async {
+    directory.actions.add(ContentDirectory.movePlaylistAction);
+    await editMenu(tester, target: makeServer(gerbera: false));
+    expect(find.text('Move playlist…'), findsNothing);
+  });
+
   for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only', 'ordinary proxy',
     'favorites', 'other home control', 'other origin SCPD']) {
     testWidgets('playlist actions through a paired home: $access', (tester) async {
-      directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction]);
+      directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction,
+        ContentDirectory.movePlaylistAction]);
       if (access == 'read-only account') directory.actions.clear();
       if (access == 'rename only') directory.actions.remove(ContentDirectory.deletePlaylistAction);
       final calls = <String>[];
@@ -768,6 +862,7 @@ void main() {
       expect(find.text('Edit playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Delete playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Rename playlist…'), writable || access == 'rename only' ? findsOneWidget : findsNothing);
+      expect(find.text('Move playlist…'), findsNothing);
       expect(calls, ['writable', 'read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
       if (writable) {
         await tap(tester, 'Edit playlist');
@@ -794,7 +889,8 @@ void main() {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
       if (blocked == 'public') directory = _Directory(host: 'player.example.org');
       if (blocked != 'unsupported') {
-        directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction]);
+        directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction,
+          ContentDirectory.movePlaylistAction]);
       }
       final target = MediaServer(server.device, directory,
           homeId: blocked == 'home' ? 'remote' : null, via: blocked == 'via' ? 'remote' : null);
@@ -802,6 +898,7 @@ void main() {
       expect(find.text('Edit playlist'), findsNothing);
       expect(find.text('Delete playlist'), findsNothing);
       expect(find.text('Rename playlist…'), findsNothing);
+      expect(find.text('Move playlist…'), findsNothing);
       expect(directory.probes, blocked == 'unsupported' ? 1 : 0);
     });
   }
