@@ -57,12 +57,18 @@ abstract interface class PlaylistBackend {
   Future<PlaylistPoll> poll();
 }
 
+/// A device that accepts a whole list and starts it at a specified position.
+abstract interface class BatchPlaylistBackend implements PlaylistBackend {
+  Future<List<int>> load(List<QueueEntry> entries, int startIndex);
+  Future<void> setQueueRepeat(QueueRepeat mode);
+}
+
 /// A queue held by the renderer itself. The renderer advances through the
 /// tracks on its own, so playback continues while the phone sleeps, loses
 /// Wi-Fi or is switched off. The phone only loads the list and follows
 /// along.
 ///
-/// The list is loaded from the requested start track onward (going back
+/// Except for whole-list backends the list loads from the start track onward (going back
 /// before it reloads), and the first track starts playing before the rest
 /// are inserted, so a long album starts as quickly as a single track.
 class RendererHeldQueue implements RendererQueue {
@@ -131,10 +137,15 @@ class RendererHeldQueue implements RendererQueue {
         final list = await backend.readList();
         if (list.isEmpty) return false;
         final p = await backend.poll();
-        final generation = ++_generation;
-
         final uris = [for (final e in list) normaliseUri(e.uri.toString())];
         final base = _findSlice(saved, uris);
+        // A WiiM can retain an old CurrentQueue while another source plays.
+        // Never fill it on reconnect or adopt it from a partial match.
+        final batch = backend is BatchPlaylistBackend;
+        if (batch && (base != 0 || saved.length != list.length || !list.any((e) => e.id == p.currentId))) {
+          return false;
+        }
+        final generation = ++_generation;
         if (base >= 0) {
           _queue = List.of(saved);
           _base = base;
@@ -154,7 +165,7 @@ class RendererHeldQueue implements RendererQueue {
             state: p.state, index: _index, position: p.position, duration: p.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
-        if (base >= 0) unawaited(_fill(generation));
+        if (!batch && base >= 0) unawaited(_fill(generation));
         return true;
       });
 
@@ -174,21 +185,26 @@ class RendererHeldQueue implements RendererQueue {
     final generation = ++_generation;
     _stopped = false;
     _moves++;
-    _base = start;
     _ids.clear();
-    await backend.prepare();
-    await backend.clear();
-    final first = await backend.insert(0, _queue[start]);
-    _ids.add(first);
+    if (backend case final BatchPlaylistBackend batch) {
+      _base = 0;
+      _ids.addAll(await batch.load(_queue, start));
+    } else {
+      _base = start;
+      await backend.prepare();
+      await backend.clear();
+      final first = await backend.insert(0, _queue[start]);
+      _ids.add(first);
+      await backend.start(first);
+    }
     _index = start;
-    await backend.start(first);
     _emit(RendererStatus(
         state: TransportState.transitioning,
         index: start,
         position: Duration.zero,
         duration: _queue[start].item.duration));
     _timer ??= Timer.periodic(pollInterval, (_) => _poll());
-    unawaited(_fill(generation));
+    if (backend is! BatchPlaylistBackend) unawaited(_fill(generation));
   }
 
   /// Inserts the remaining tracks behind the ones already loaded, one per
@@ -204,7 +220,8 @@ class RendererHeldQueue implements RendererQueue {
         }
         // Going round the queue needs the tracks before the one it was
         // loaded from, too: put them in front.
-        if (_repeat == QueueRepeat.all && _base > 0 && _ids.isNotEmpty && _ids.length < maxLoaded) {
+        if ((_repeat == QueueRepeat.all || backend is BatchPlaylistBackend) &&
+            _base > 0 && _ids.isNotEmpty && _ids.length < maxLoaded) {
           _ids.insert(0, await backend.insert(0, _queue[_base - 1]));
           _base--;
           return true;
@@ -224,12 +241,12 @@ class RendererHeldQueue implements RendererQueue {
         final wasFullyLoaded = _loadedEnd >= _queue.length;
         _queue.insertAll(at, entries);
         if (_index >= 0 && at <= _index) _index += entries.length;
-        if (at <= _base) {
+        if (at < _base || (at == _base && backend is! BatchPlaylistBackend)) {
           // Before the loaded part: kept by the phone, sent if skipped back to.
           _base += entries.length;
         } else if (at <= _loadedEnd && _ids.length < maxLoaded) {
-          var after = _ids[at - _base - 1];
           var pos = at - _base;
+          var after = pos == 0 ? 0 : _ids[pos - 1];
           for (final e in entries) {
             after = await backend.insert(after, e);
             _ids.insert(pos++, after);
@@ -269,7 +286,7 @@ class RendererHeldQueue implements RendererQueue {
 
         _queue.insert(to, e);
         if (to <= _index) _index++;
-        if (to < _base || (to == _base && _index != _base)) {
+        if (to < _base || (to == _base && _index != _base && backend is! BatchPlaylistBackend)) {
           _base++;
         } else if (to <= _loadedEnd) {
           final pos = to - _base;
@@ -313,7 +330,12 @@ class RendererHeldQueue implements RendererQueue {
   Future<void> setRepeat(QueueRepeat mode) => _serial(() async {
         _repeat = mode;
         try {
-          _renderRepeats = await backend.setRepeat(mode == QueueRepeat.all);
+          if (backend case final BatchPlaylistBackend batch) {
+            await batch.setQueueRepeat(mode);
+            _renderRepeats = true;
+          } else {
+            _renderRepeats = await backend.setRepeat(mode == QueueRepeat.all);
+          }
         } on Object {
           _renderRepeats = false;
         }
@@ -398,7 +420,8 @@ class RendererHeldQueue implements RendererQueue {
         duration: p.duration ?? (_index >= 0 ? _queue[_index].item.duration : null),
         detached: detached,
       ));
-      if (!detached && p.state == TransportState.stopped && wasPlaying && !_stopped) {
+      if (!detached && (at >= 0 || backend is! BatchPlaylistBackend) &&
+          p.state == TransportState.stopped && wasPlaying && !_stopped) {
         unawaited(_ended());
       }
     } on Object {
