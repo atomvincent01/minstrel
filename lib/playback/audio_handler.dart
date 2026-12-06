@@ -579,7 +579,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         chosen = res.withUri(via);
       }
       if (i <= start) index = entries.length;
-      entries.add(QueueEntry(items[i], chosen));
+      entries.add(QueueEntry(items[i], chosen, copiedFrom: copy == null ? null : res.uri));
     }
     return _Resolved(entries, index, unplayable, needRelay);
   }
@@ -591,7 +591,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_shuffled) _unshuffled = matchOrder(_unshuffled, entries);
     // The relay serves the queue and nothing else, so a URL that leaks off
     // this network is worth only what is playing.
-    relay?.setQueue([for (final e in entries) e.resource.uri]);
+    relay?.setQueue(entries);
     queue.add([for (final e in entries) _mediaItem(e)]);
     _saveSoon();
   }

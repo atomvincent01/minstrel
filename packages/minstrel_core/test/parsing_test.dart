@@ -101,19 +101,69 @@ void main() {
       expect(sent.trackNumber, 6);
     });
 
-    test('metadata for a home track sent by its server address names that address', () {
-      const xml = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
-          'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
-          '<item id="track/1" parentID="album/2"><dc:title>T</dc:title>'
-          '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
-          '<res protocolInfo="http-get:*:audio/flac:*" size="1000" duration="0:02:05.000">'
-          'http://127.0.0.1:47380/h/abc/u/192.168.1.126:7445/m/tok.sig/s/1</res></item></DIDL-Lite>';
-      final item = parseDidlLite(xml).single as DidlItem;
-      final lan = HomeProxy.lanParts(item.resources.single.uri)!.url;
-      final sent = parseDidlLite(QueueEntry(item, item.resources.single.withUri(lan)).didl).single as DidlItem;
-      expect(sent.resources.single.uri, Uri.parse('http://192.168.1.126:7445/m/tok.sig/s/1'),
-          reason: 'the loopback URL means nothing to the player');
-      expect(sent.resources.single.size, 1000);
+    const home = 'http://127.0.0.1:47380/h/abc';
+    const origin = '192.168.1.126:7445';
+    const source = '$home/u/$origin';
+    const albumCover = 'm/art.sig/a/cover%2B1?size=300&v=1';
+    const largeCover = 'm/art.sig/a/cover%2B1?size=800&v=1';
+    final direct = Uri.parse('http://$origin/');
+    final relayed = Uri.parse('http://192.168.7.22:51000/r/tok/h/abc/u/$origin/');
+
+    DidlItem homeTrackWithCovers(List<String> covers) {
+      final artwork = covers.map((uri) =>
+          '<upnp:albumArtURI dlna:profileID="JPEG_TN">${XmlText(uri).toXmlString()}</upnp:albumArtURI>').join();
+      return parseDidlLite(wrapDidlLite(
+        '<item id="track/1" parentID="album/2"><dc:title>T</dc:title>'
+        '<upnp:class>object.item.audioItem.musicTrack</upnp:class>$artwork'
+        '<res protocolInfo="http-get:*:audio/flac:*" size="1000" duration="0:02:05.000">'
+        '$source/m/tok.sig/s/1</res></item>',
+      )).single as DidlItem;
+    }
+
+    for (final (label, route) in [('directly', direct), ('over the relay', relayed)]) {
+      test('renderer fetches both the home track and its artwork $label', () {
+        final item = homeTrackWithCovers(['$source/$albumCover', '$source/$largeCover']);
+        final resource = item.resources.single.withUri(route.resolve('m/tok.sig/s/1'));
+        final entry = QueueEntry(item, resource);
+        final sent = parseDidlLite(entry.didl).single as DidlItem;
+        expect(sent.resources.single.uri, resource.uri);
+        expect(sent.resources.single.size, 1000);
+        expect(sent.albumArt, route.resolve(albumCover));
+        expect(sent.additionalAlbumArt, [route.resolve(largeCover)]);
+        expect(entry.didl, contains('dlna:profileID="JPEG_TN"'));
+        expect(entry.relayedArtwork, route == relayed ? [sent.albumArt, ...sent.additionalAlbumArt] : []);
+        expect(item.albumArt, Uri.parse('$source/$albumCover'), reason: 'the phone keeps its own route');
+        expect((parseDidlLite(item.toDidlLite()).single as DidlItem).albumArt, item.albumArt);
+        final snapshot = QueueSnapshot(outputId: 'renderer', entries: [entry], index: 0, position: Duration.zero);
+        final restored = QueueSnapshot.decode(snapshot.encode())!.entries.single;
+        expect(restored.didl, entry.didl, reason: 'restoring the queue keeps both covers');
+      });
+    }
+
+    test('artwork cannot open another home, origin or Launchpad API to the renderer', () {
+      for (final cover in [
+        'http://127.0.0.1:47380/h/other/u/$origin/$albumCover',
+        '$home/u/192.168.1.99:7445/$albumCover',
+        '$home/api/info',
+      ]) {
+        final item = homeTrackWithCovers([cover]);
+        final entry = QueueEntry(item, item.resources.single.withUri(relayed.resolve('m/tok.sig/s/1')));
+        expect((parseDidlLite(entry.didl).single as DidlItem).albumArt, isNull, reason: cover);
+        expect(entry.relayedArtwork, isEmpty, reason: cover);
+      }
+    });
+
+    test('a cached copy grants artwork only for its selected source', () {
+      final item = homeTrackWithCovers(['$source/$albumCover']);
+      final original = item.resources.single;
+      final copy = original.withUri(relayed.resolve('/r/tok/c/track.flac'));
+      final selected = QueueEntry(item, copy, copiedFrom: original.uri);
+      expect(selected.relayedArtwork, [relayed.resolve(albumCover)]);
+      for (final other in [null, Uri.parse('http://127.0.0.1:47380/h/other/u/$origin/a.flac')]) {
+        final unverified = QueueEntry(item, copy, copiedFrom: other);
+        expect(unverified.relayedArtwork, isEmpty);
+        expect((parseDidlLite(unverified.didl).single as DidlItem).albumArt, isNull);
+      }
     });
 
     test('metadata for a track the player fetches itself is passed through', () {
@@ -122,6 +172,23 @@ void main() {
           .first;
       final entry = QueueEntry(item, item.resources.single);
       expect(entry.didl, item.toDidlLite(), reason: 'no rewriting where none is needed');
+    });
+
+    test('direct Gerbera artwork names the browse server in renderer metadata', () {
+      final base = Uri.parse('http://192.168.1.9:49152/upnp/control/ContentDirectory');
+      const cover = '/content/media/object_id/42/res_id/1/image.jpg';
+      for (final advertised in [base.resolve(cover).toString(), cover]) {
+        final item = parseDidlLite(wrapDidlLite(
+          '<item id="42" parentID="1"><dc:title>Track</dc:title>'
+          '<upnp:albumArtURI dlna:profileID="JPEG_TN">$advertised</upnp:albumArtURI>'
+          '<res protocolInfo="http-get:*:audio/flac:*">http://192.168.1.9:49152/track.flac</res></item>',
+        ), base: base).single as DidlItem;
+        final entry = QueueEntry(item, item.resources.single);
+        final sent = parseDidlLite(entry.didl).single as DidlItem;
+        expect(sent.albumArt, base.resolve(cover));
+        expect(sent.resources.single.uri, item.resources.single.uri);
+        expect(entry.didl, contains('dlna:profileID="JPEG_TN"'));
+      }
     });
 
     test('tags without a field of their own are kept for display', () {

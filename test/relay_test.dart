@@ -45,6 +45,37 @@ void main() {
     expect(HomeProxy.isRelayUrl(url), isTrue);
   });
 
+  test('the relay admits a cover only while its track is queued', () async {
+    final relay = build();
+    await relay.allow(renderer);
+    final art = homeUrl.resolve('cover.jpg');
+    final item = parseDidlLite(wrapDidlLite(
+      '<item id="1"><upnp:albumArtURI>$art</upnp:albumArtURI>'
+      '<res protocolInfo="http-get:*:audio/flac:*">$homeUrl</res></item>',
+    )).single as DidlItem;
+    final entry = QueueEntry(item, item.resources.single.withUri(relay.urlFor(homeUrl)!));
+    final cover = relay.urlFor(art)!;
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    // The listener counts requests admitted by its queue gate before it
+    // contacts the home. No remote server is needed to exercise that gate.
+    Future<void> fetchCover() async {
+      final request = await client.getUrl(cover);
+      final response = await request.close();
+      await response.drain<void>();
+    }
+
+    await fetchCover();
+    expect(relay.served, 0);
+    relay.setQueue([entry]);
+    await fetchCover();
+    expect(relay.served, 1);
+    relay.setQueue([]);
+    await fetchCover();
+    expect(relay.served, 1, reason: 'removing the track also withdraws cover access');
+  });
+
   test('moving to another network takes the permission away', () async {
     final relay = build();
     await relay.allow(renderer);
