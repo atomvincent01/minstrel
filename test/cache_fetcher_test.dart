@@ -1,5 +1,6 @@
 // What fills the cache: tracks that were actually played, fetched on the
 // home network and remembered until the next visit if we are away.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -285,9 +286,14 @@ void main() {
 
     test('a track already held can still be pinned', () async {
       await play('a.flac');
+      // fetcher.saved covers the queue file. The store notifies after writing the pin to its index.
+      final pinned = Completer<void>();
+      store.addListener(pinned.complete);
+      addTearDown(() => store.removeListener(pinned.complete));
       final again = await download(['a.flac'], pin: true);
       expect(again.queued, 0, reason: 'nothing to fetch');
       expect(again.held, 1, reason: 'it is here, which is not the same as nothing');
+      await pinned.future;
       expect(store.entry('192.168.1.9:9790/a.flac')!.pinned, isTrue);
     });
 
