@@ -16,6 +16,7 @@ import 'package:just_audio/just_audio.dart';
 /// the lock screen keeps the controls to resume it.
 class KeepAlive {
   AudioPlayer? _player;
+  bool _ready = false;
 
   /// What the renderer was last doing. The silence follows its changes
   /// only, so after another app interrupts it, it doesn't take the audio
@@ -31,28 +32,31 @@ class KeepAlive {
       _stop();
     } else if (!running) {
       _playing = playing;
-      unawaited(_start(playing));
+      unawaited(_start());
     } else if (playing != _playing) {
       _playing = playing;
-      unawaited(playing ? _player!.play() : _player!.pause());
+      if (_ready) unawaited(playing ? _player!.play() : _player!.pause());
     }
   }
 
-  Future<void> _start(bool playing) async {
+  Future<void> _start() async {
     final p = _player = AudioPlayer();
     try {
       await p.setLoopMode(LoopMode.one);
       await p.setAudioSource(AudioSource.asset('assets/silence.wav'));
-      if (playing) unawaited(p.play());
+      if (!identical(_player, p)) return;
+      _ready = true;
+      if (_playing) unawaited(p.play());
     } on Object {
       // Without it, the queue still catches up when the app is reopened.
-      _stop();
+      if (identical(_player, p)) _stop();
     }
   }
 
   void _stop() {
     final p = _player;
     _player = null;
+    _ready = false;
     p?.dispose();
   }
 }
