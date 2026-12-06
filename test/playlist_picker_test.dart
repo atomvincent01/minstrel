@@ -387,24 +387,30 @@ void main() {
     await tap(tester, 'Move playlist…');
   }
 
-  Future<void> move(WidgetTester tester, String id, String pastId) async {
-    final start = tester.getCenter(find.byKey(ValueKey('drag-$id')));
-    final target = tester.getCenter(find.byKey(ValueKey('drag-$pastId')));
-    final direction = (target.dy - start.dy).sign;
-    final end = target + Offset(0, 5 * direction);
-    final gesture = await tester.startGesture(start);
-    await tester.pump();
-    for (var step = 1; step <= 12; step++) {
-      await gesture.moveTo(Offset.lerp(start, end, step / 12)!);
-      await tester.pump(const Duration(milliseconds: 45));
-    }
-    await gesture.up();
-    await tester.pumpAndSettle();
-  }
-
   List<String> visibleOrder(WidgetTester tester) => [...directory.entries]
     ..sort((a, b) => tester.getTopLeft(find.byKey(ValueKey(a))).dy.compareTo(
         tester.getTopLeft(find.byKey(ValueKey(b))).dy));
+
+  Offset handle(WidgetTester tester, String id) => tester.getCenter(find.byKey(ValueKey('drag-$id')));
+
+  Future<TestGesture> dragTo(WidgetTester tester, String id, Offset target, {bool past = false}) async {
+    final start = handle(tester, id);
+    if (past) target += Offset(0, 5 * (target.dy - start.dy).sign);
+    final gesture = await tester.startGesture(start);
+    await tester.pump();
+    for (var step = 1; step <= 12; step++) {
+      await gesture.moveTo(Offset.lerp(start, target, step / 12)!);
+      await tester.pump(const Duration(milliseconds: 45));
+    }
+    return gesture;
+  }
+
+  Future<void> move(WidgetTester tester, String id, String pastId, {List<String>? preview}) async {
+    final gesture = await dragTo(tester, id, handle(tester, pastId), past: true);
+    if (preview != null) expect(visibleOrder(tester), preview);
+    await gesture.up();
+    await tester.pumpAndSettle();
+  }
 
   Future<void> moveToIndex(WidgetTester tester, int from, int to) async {
     final list = tester.widget<ReorderableListView>(find.byType(ReorderableListView));
@@ -453,9 +459,9 @@ void main() {
     await edit(tester);
     // Select the two occurrences of the same recording in reverse click order.
     await selectTracks(tester, ['103', '101']);
-    await move(tester, '103', '104');
+    await move(tester, '103', '104', preview: ['102', '104', '101', '103']);
     expect(visibleOrder(tester), ['102', '104', '101', '103']);
-    await move(tester, '101', '102');
+    await move(tester, '101', '102', preview: ['101', '103', '102', '104']);
     expect(visibleOrder(tester), ['101', '103', '102', '104']);
     // A drag on an unselected row still moves just that row.
     await move(tester, '104', '101');
@@ -463,6 +469,52 @@ void main() {
     expect(directory.writes, isEmpty);
     await tap(tester, 'Save');
     expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,103,102')]);
+  });
+
+  testWidgets('the grabbed middle row anchors a live selection and cancelling restores the draft', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    await moveToIndex(tester, 3, 0);
+    final before = visibleOrder(tester);
+    await selectTracks(tester, ['103', '101', '104']);
+    final first = handle(tester, '104');
+    final gesture = await dragTo(tester, '101', handle(tester, '103'));
+    expect(visibleOrder(tester), ['102', '104', '101', '103']);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNull);
+    await gesture.moveTo(first);
+    await tester.pump();
+    expect(visibleOrder(tester), ['104', '101', '103', '102']);
+    await gesture.moveTo(tester.getBottomLeft(find.byType(ReorderableListView)) - const Offset(0, 60));
+    await tester.pump();
+    expect(visibleOrder(tester), ['102', '104', '101', '103']);
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(visibleOrder(tester), before);
+    expect(directory.writes, isEmpty);
+    expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-103'))).value, isTrue);
+  });
+
+  testWidgets('a held selection follows edge scrolling beyond its original rows', (tester) async {
+    setScreenSize(tester, const Size(360, 420));
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    for (var id = 105; id <= 120; id++) {
+      directory.entries.add('$id');
+      directory.sources['$id'] = '$id';
+    }
+    await edit(tester);
+    await selectTracks(tester, ['103', '101']);
+    final bottom = tester.getBottomRight(find.byType(ReorderableListView)) - const Offset(28, 2);
+    final gesture = await dragTo(tester, '103', bottom);
+    await tester.pumpAndSettle();
+    final tail = ['120', '101', '103'];
+    final positions = [for (final id in tail) tester.getCenter(find.byKey(ValueKey(id))).dy];
+    expect(positions[0], lessThan(positions[1]));
+    expect(positions[1], lessThan(positions[2]));
+    expect(directory.writes, isEmpty);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    await tap(tester, 'Save');
+    expect(directory.entries.skip(17), tail);
   });
 
   testWidgets('another server uses standard reordering even when it lists the Gerbera extension', (tester) async {

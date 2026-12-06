@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderMetaData;
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
@@ -82,6 +84,9 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   List<DidlItem> _original = const [];
   List<DidlItem> _tracks = [];
   final _selected = <String>{};
+  final _groupDrag = VerticalMultiDragGestureRecognizer();
+  _SelectionDrag? _activeDrag;
+  List<DidlItem>? _preview;
   List<DidlItem>? _intended;
   bool _loading = false;
   PlaylistEditResult? _pending;
@@ -99,6 +104,13 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
 
   bool _isSelected(DidlItem track) => _selected.contains(track.id);
   bool _inGroup(DidlItem track) => _selected.length > 1 && _isSelected(track);
+
+  @override
+  void dispose() {
+    _activeDrag?.stop();
+    _groupDrag.dispose();
+    super.dispose();
+  }
 
   void _removeTracks(DidlItem track) => setState(() {
     if (_isSelected(track)) {
@@ -208,26 +220,73 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       // Flutter's destination counts the dragged row as already removed.
       // Translate that gap to an index among the unselected rows.
       final gap = to > from ? to + 1 : to;
-      final insertAt = _tracks.take(gap).where((track) => !_isSelected(track)).length;
-      final group = _tracks.where(_isSelected).toList();
-      _tracks.removeWhere(_isSelected);
-      _tracks.insertAll(insertAt, group);
+      _tracks = _groupAt(_tracks.take(gap).where((track) => !_isSelected(track)).length);
     });
   }
 
-  ListTile _trackRow(DidlItem track, int index, {Widget? actions}) => ListTile(
+  List<DidlItem> _groupAt(int gap) => _tracks.where((track) => !_isSelected(track)).toList()
+    ..insertAll(gap, _tracks.where(_isSelected));
+
+  // Keep the gesture on the editor: the original handle may leave the viewport
+  // as soon as the selected rows come together. Only release commits the preview.
+  void _dragSelection(PointerDownEvent event, ScrollableState scrollable, DidlItem track) {
+    _groupDrag.onStart = (position) {
+      if (_activeDrag != null || !_inGroup(track) || _writing || !_tracks.contains(track)) return null;
+      final offset = _tracks.takeWhile((item) => item.id != track.id).where(_isSelected).length;
+      final lastGap = _tracks.length - _selected.length;
+      var gap = -1;
+      return _activeDrag = _SelectionDrag(scrollable, position, (row) {
+        final next = row == null ? lastGap : (row - offset).clamp(0, lastGap);
+        if (gap == next) return;
+        gap = next;
+        setState(() => _preview = _groupAt(gap));
+      }, (accept) {
+        _activeDrag = null;
+        setState(() {
+          if (accept && _preview != null) _tracks = _preview!;
+          _preview = null;
+        });
+      });
+    };
+    _groupDrag.addPointer(event);
+  }
+
+  Widget _dragHandle(BuildContext context, int index, DidlItem track, bool group, bool enabled) {
+    final key = ValueKey('drag-${track.id}');
+    final handle = Tooltip(
+      message: group ? 'Move ${_selected.length} selected tracks' : 'Move track',
+      child: Padding(padding: const EdgeInsets.all(12), child: Badge(
+        isLabelVisible: group,
+        label: Text('${_selected.length}'),
+        child: const Icon(Icons.drag_handle),
+      )),
+    );
+    if (!group) return ReorderableDragStartListener(key: key, index: index, enabled: enabled, child: handle);
+    return Listener(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: enabled ? (event) => _dragSelection(event, Scrollable.of(context), track) : null,
+      child: handle,
+    );
+  }
+
+  Widget _trackRow(DidlItem track, int index, {Widget? actions}) => MetaData(
     key: ValueKey(track.id),
-    tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
-    minLeadingWidth: 0,
-    horizontalTitleGap: 8,
-    leading: Row(mainAxisSize: MainAxisSize.min, children: [
-      if (AppServices.instance.trackArtwork.value && track.isAudio)
-        Padding(padding: const EdgeInsets.only(right: 8), child: CoverArt(track.albumArt, size: 32)),
-      Text('${index + 1}'),
-    ]),
-    title: Text(track.title),
-    subtitle: track.performer == null ? null : Text(track.performer!),
-    trailing: actions,
+    metaData: (playlistIndex: index,),
+    behavior: HitTestBehavior.opaque,
+    child: ListTile(
+      tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
+      minLeadingWidth: 0,
+      horizontalTitleGap: 8,
+      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (AppServices.instance.trackArtwork.value && track.isAudio)
+          Padding(padding: const EdgeInsets.only(right: 8), child: CoverArt(track.albumArt, size: 32)),
+        Text('${index + 1}'),
+      ]),
+      title: Text(track.title),
+      subtitle: track.performer == null ? null : Text(track.performer!),
+      trailing: actions,
+    ),
   );
 
   Future<void> _showIntendedOrder(List<DidlItem> draft) => showDialog<void>(
@@ -252,7 +311,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   );
 
   Widget _buildEditor(BuildContext context, Widget? _) {
-    final ready = !_loading && !_writing && _error == null;
+    final ready = !_loading && !_writing && _error == null && _preview == null;
     final reorder = ready && _canReorder;
     return PopScope(
       canPop: !_writing,
@@ -299,7 +358,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
                 if (reorder) _moveTracks(from, to);
               },
               itemBuilder: (context, index) {
-                final track = _tracks[index];
+                final track = (_preview ?? _tracks)[index];
                 final group = _inGroup(track);
                 return _trackRow(track, index,
                   actions: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -324,20 +383,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
                           }
                         }),
                       ),
-                    if (_canReorder)
-                      ReorderableDragStartListener(
-                        key: ValueKey('drag-${track.id}'),
-                        index: index,
-                        enabled: reorder,
-                        child: Tooltip(
-                          message: group ? 'Move ${_selected.length} selected tracks' : 'Move track',
-                          child: Padding(padding: const EdgeInsets.all(12), child: Badge(
-                            isLabelVisible: group,
-                            label: Text('${_selected.length}'),
-                            child: const Icon(Icons.drag_handle),
-                          )),
-                        ),
-                      ),
+                    if (_canReorder) _dragHandle(context, index, track, group, reorder),
                   ]),
                 );
               },
@@ -346,5 +392,63 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
         ]),
       ),
     );
+  }
+}
+
+/// Follow the row under the finger, even if its height changes or the list scrolls.
+class _SelectionDrag extends Drag {
+  final ValueChanged<int?> onRow;
+  final ValueChanged<bool> onFinish;
+  final RenderBox _viewport;
+  Offset _pointer;
+  EdgeDraggingAutoScroller? _scroller;
+
+  _SelectionDrag(ScrollableState scrollable, this._pointer, this.onRow, this.onFinish)
+      : _viewport = scrollable.context.findRenderObject()! as RenderBox {
+    _scroller = EdgeDraggingAutoScroller(scrollable, velocityScalar: 50, onScrollViewScrolled: _updateRow);
+  }
+
+  @override
+  void update(DragUpdateDetails details) {
+    _pointer += details.delta;
+    _updateRow();
+  }
+
+  void _updateRow() {
+    final scroller = _scroller;
+    if (scroller == null || !_viewport.attached || _viewport.size.isEmpty) return;
+    final size = _viewport.size;
+    final y = _viewport.globalToLocal(_pointer).dy.clamp(0.0, size.height - 1);
+    final hit = BoxHitTestResult();
+    _viewport.hitTest(hit, position: Offset(size.width / 2, y));
+    // A short playlist can leave empty space below the last row.
+    int? row;
+    for (final entry in hit.path) {
+      if (entry.target case RenderMetaData(metaData: (playlistIndex: int index))) {
+        row = index;
+        break;
+      }
+    }
+    onRow(row);
+    scroller.startAutoScrollIfNecessary(
+      Rect.fromCenter(center: _pointer, width: 1, height: size.height.clamp(0.0, 48.0)),
+    );
+  }
+
+  void stop() {
+    _scroller?.stopAutoScroll();
+    _scroller = null;
+  }
+
+  @override
+  void end(DragEndDetails details) {
+    stop();
+    onFinish(true);
+  }
+
+  @override
+  void cancel() {
+    stop();
+    onFinish(false);
   }
 }
