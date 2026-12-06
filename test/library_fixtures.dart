@@ -17,6 +17,21 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   @override
   final mediaItem = BehaviorSubject<MediaItem?>.seeded(null);
   @override
+  final playbackState = BehaviorSubject<PlaybackState>.seeded(PlaybackState());
+  @override
+  final queue = BehaviorSubject<List<MediaItem>>.seeded([]);
+  @override
+  List<QueueEntry> entries = const [];
+
+  void loadTracks(Iterable<DidlItem> items) {
+    entries = [for (final item in items) QueueEntry(item, item.resources.first)];
+    queue.add([for (final e in entries) MediaItem(id: e.resource.uri.toString(), title: e.item.title)]);
+  }
+
+  void report(int index, {bool playing = true, AudioProcessingState state = AudioProcessingState.ready}) {
+    playbackState.add(PlaybackState(queueIndex: index, playing: playing, processingState: state));
+  }
+  @override
   final outputListenable = ValueNotifier<Output>(_Output());
   @override
   Output get output => outputListenable.value;
@@ -24,6 +39,8 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   Future<void> dispose() async {
     outputListenable.dispose();
     await mediaItem.close();
+    await playbackState.close();
+    await queue.close();
   }
 }
 

@@ -6,6 +6,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../pages/playlist_editor.dart';
+import 'playing_track.dart';
 import 'track_drag.dart';
 
 bool _canReference(DidlItem track, MediaServer server) =>
@@ -129,7 +130,7 @@ typedef PlaylistTrackChoice = ({bool checked, VoidCallback? toggle, Widget Funct
 class PlaylistTrackList extends StatefulWidget {
   final MediaServer server;
   final List<DidlObject> tracks;
-  final Widget Function(PlaylistTrackChoice? Function(DidlItem, int) choice) builder;
+  final Widget Function(PlaylistTrackChoice? Function(DidlItem, int) choice, int playingIndex) builder;
   const PlaylistTrackList({super.key, required this.server, required this.tracks, required this.builder});
 
   @override
@@ -197,7 +198,10 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
                 TextButton.icon(onPressed: _range.active || ordered.isEmpty ? null : () => _add(ordered),
                     icon: const Icon(Icons.playlist_add), label: const Text('Add to playlist')),
               ]),
-            Expanded(child: widget.builder(choice)),
+            Expanded(child: PlayingTrackList(
+              tracks: widget.tracks,
+              builder: (playingIndex) => widget.builder(choice, playingIndex),
+            )),
           ]);
         },
       );

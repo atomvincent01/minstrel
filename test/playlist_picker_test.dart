@@ -11,6 +11,7 @@ import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
+import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel/widgets/playlist_picker.dart';
 import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -1223,8 +1224,10 @@ void main() {
       await tap(tester, 'Select tracks');
       final row = rowWithTitle('Song M');
       final check = find.descendant(of: row, matching: find.byType(Checkbox));
+      // The play icon uses a glyph on its own dark overlay, not on the row tint.
+      final labels = find.descendant(of: row, matching: find.byType(Text));
       List<Color> textColors() => tester.widgetList<RichText>(
-          find.descendant(of: row, matching: find.byType(RichText)))
+          find.descendant(of: labels, matching: find.byType(RichText)))
           .where((text) => text.text.toPlainText().isNotEmpty)
           .map((text) => text.text.style!.color!).toList();
       final original = textColors();
@@ -1237,12 +1240,35 @@ void main() {
       expect(tester.widget<ListTile>(rowWithTitle('Song A')).tileColor, isNull);
       expect(textColors(), original);
       final surface = Theme.of(tester.element(row)).scaffoldBackgroundColor;
-      final background = Color.alphaBlend(tint, surface).computeLuminance() + 0.05;
-      for (final color in original) {
-        final foreground = color.computeLuminance() + 0.05;
-        final contrast = foreground > background ? foreground / background : background / foreground;
-        expect(contrast, greaterThanOrEqualTo(4.5));
+      final background = Color.alphaBlend(tint, surface);
+      void expectContrast(Color ink, Color paper) {
+        final a = ink.computeLuminance() + 0.05;
+        final b = paper.computeLuminance() + 0.05;
+        expect(a > b ? a / b : b / a, greaterThanOrEqualTo(4.5));
       }
+      void expectReadable() {
+        for (final color in textColors()) {
+          expectContrast(color, background);
+        }
+      }
+      expectReadable();
+      tester.binding.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final current = tester.widget<ItemTile>(find.widgetWithText(ItemTile, 'Song M')).item;
+      addTearDown(() => app.player.report(0, playing: false));
+      app.player.loadTracks([current]);
+      app.player.report(0);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListTile>(row).tileColor, tint);
+      expect(tester.widget<Checkbox>(check).value, isTrue);
+      final marker = find.byType(PlayingBars);
+      final icon = tester.widget<Icon>(find.descendant(of: marker, matching: find.byIcon(Icons.play_arrow_rounded)));
+      final box = tester.widget<DecoratedBox>(find.descendant(of: marker, matching: find.byType(DecoratedBox)));
+      final overlay = (box.decoration as BoxDecoration).color!;
+      expectContrast(icon.color!, Color.alphaBlend(overlay, Colors.white));
+      expectReadable();
+      app.player.report(0, playing: false);
+      await tester.pumpAndSettle();
       await tap(tester, 'Song M');
       expect(tester.widget<Checkbox>(check).value, isFalse);
       expect(tester.widget<ListTile>(row).tileColor, isNull);

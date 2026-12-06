@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
@@ -7,6 +8,7 @@ import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
+import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -211,6 +213,71 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'Kürzlich. gehört');
     expect(find.text('First'), findsOneWidget);
+  });
+
+  testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {
+    final player = services.player;
+    addTearDown(() => player.report(0, playing: false));
+    await services.trackArtwork.setEnabled(true);
+    addTearDown(() => services.trackArtwork.setEnabled(false));
+    await browse(tester);
+    await tap(tester, 'The album');
+    final tracks = directory.tracks.whereType<DidlItem>().take(2);
+    final indicator = find.byType(PlayingBars);
+    Finder activeRow() => find.ancestor(of: indicator, matching: find.byType(ItemTile));
+    player.loadTracks(tracks);
+    player.report(0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(indicator, findsOneWidget);
+    expect(tester.widget<ItemTile>(activeRow()).item.title, 'First');
+    expect(tester.getRect(indicator), tester.getRect(find.descendant(of: activeRow(), matching: find.byType(CoverArt))));
+    expect(find.bySemanticsLabel(RegExp('Now playing')), findsWidgets);
+    player.report(1);
+    await tester.pump();
+    expect(tester.widget<ItemTile>(activeRow()).item.title, 'Second');
+    player.loadTracks(tracks.toList().reversed);
+    await tester.pump();
+    expect(tester.widget<ItemTile>(activeRow()).item.title, 'First');
+    await services.trackArtwork.setEnabled(false);
+    await tester.pump();
+    expect(indicator, findsOneWidget);
+    expect(find.descendant(of: activeRow(), matching: find.byType(CoverArt)), findsNothing);
+    player.report(1, playing: false);
+    await tester.pumpAndSettle();
+    expect(indicator, findsNothing);
+    for (final state in [AudioProcessingState.buffering, AudioProcessingState.completed, AudioProcessingState.error]) {
+      player.report(1, state: state);
+      await tester.pump();
+      expect(indicator, findsNothing);
+    }
+  });
+
+  testWidgets('playlist occurrences, album references and server boundaries identify one row', (tester) async {
+    final player = services.player;
+    addTearDown(() => player.report(0, playing: false));
+    const serverId = 'uuid:server';
+    final list = didl([
+      for (final id in ['first', 'second'])
+        track(id, 'Repeated').replaceFirst('parentID="p"', 'parentID="list" refID="song"'),
+    ], serverUdn: serverId).cast<DidlItem>();
+    final album = track('song', 'Repeated');
+    directory.tracks..clear()..addAll(list);
+    await browse(tester);
+    await tap(tester, 'The album');
+    final indicator = find.byType(PlayingBars);
+    player.loadTracks(didl([list.last.rawXml], serverUdn: serverId).cast<DidlItem>());
+    player.report(0);
+    await tester.pump(); // Deliver the combined queue and playback events.
+    await tester.pump(); // Paint the scheduled frame before checking the overlay.
+    expect(indicator, findsOneWidget);
+    expect(tester.widget<ItemTile>(find.ancestor(of: indicator, matching: find.byType(ItemTile))).item.id, 'second');
+    player.loadTracks(didl([album], serverUdn: serverId).cast<DidlItem>());
+    await tester.pump();
+    expect(indicator, findsOneWidget);
+    player.loadTracks(didl([list.last.rawXml], serverUdn: 'uuid:other').cast<DidlItem>());
+    await tester.pumpAndSettle();
+    expect(indicator, findsNothing);
   });
 
   testWidgets('track artwork is optional in mixed folders and albums, with a header only in albums', (tester) async {

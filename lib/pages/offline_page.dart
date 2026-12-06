@@ -5,6 +5,7 @@ import '../app_services.dart';
 import '../cache/cache_store.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/playing_track.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/track_info.dart';
 import 'browse_page.dart' show ItemTile, playTracks;
@@ -181,25 +182,28 @@ class _AlbumTile extends StatelessWidget {
           if (album.allPinned) 'pinned',
         ].join(' · ')),
         children: [
-          for (final (index, (entry, item)) in album.tracks.indexed)
-            ItemTile(
-              showArtwork: showArtwork,
-              item: item,
-              trackDetails: AppServices.instance.trackDetails,
-              onTap: () => playTracks(context,
-                  AppServices.instance.playFromHereOnTap.value ? album.items.sublist(index) : [item], 0),
-              onMore: () => showQueueActions(
-                context,
-                title: item.title,
-                playNowLabel: 'Play',
-                playNow: () => playTracks(context, [item], 0),
-                fromHere: () async => album.items.sublist(index),
-                playFromHere: () => playTracks(context, album.items.sublist(index), 0),
-                info: () => showTrackInfo(context, item),
-                tracks: () async => [item],
-                pinned: entry.pinned,
+          PlayingTrackList(tracks: album.items, builder: (playingIndex) => Column(children: [
+            for (final (index, (entry, item)) in album.tracks.indexed)
+              ItemTile(
+                playing: index == playingIndex,
+                showArtwork: showArtwork,
+                item: item,
+                trackDetails: AppServices.instance.trackDetails,
+                onTap: () => playTracks(context,
+                    AppServices.instance.playFromHereOnTap.value ? album.items.sublist(index) : [item], 0),
+                onMore: () => showQueueActions(
+                  context,
+                  title: item.title,
+                  playNowLabel: 'Play',
+                  playNow: () => playTracks(context, [item], 0),
+                  fromHere: () async => album.items.sublist(index),
+                  playFromHere: () => playTracks(context, album.items.sublist(index), 0),
+                  info: () => showTrackInfo(context, item),
+                  tracks: () async => [item],
+                  pinned: entry.pinned,
+                ),
               ),
-            ),
+          ])),
         ],
       );
 }

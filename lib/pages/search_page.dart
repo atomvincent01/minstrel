@@ -111,7 +111,7 @@ class _SearchPageState extends State<SearchPage> {
                       key: ObjectKey(r),
                       server: widget.server,
                       tracks: r.tracks,
-                      builder: (choice) => ListView(
+                      builder: (choice, playingIndex) => ListView(
                       children: [
                         if (r.artists.isNotEmpty) ...[
                           _Header('Artists', r.artists.length),
@@ -127,6 +127,7 @@ class _SearchPageState extends State<SearchPage> {
                             ItemTile(
                               item: t,
                               playlistChoice: choice(t, i),
+                              playing: i == playingIndex,
                               trackDetails: AppServices.instance.trackDetails,
                               // One result plays alone; the rest of the list
                               // follows only if asked for from here.

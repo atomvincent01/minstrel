@@ -10,6 +10,7 @@ import '../playback/output.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
+import '../widgets/playing_track.dart';
 import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/relay_prompt.dart';
@@ -299,7 +300,7 @@ class _BrowsePageState extends State<BrowsePage> {
               key: ValueKey((widget.server, widget.containerId, _filter)),
               server: widget.server,
               tracks: shown,
-              builder: (choice) => NotificationListener<ScrollNotification>(
+              builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
               onNotification: (n) {
                 if (n.metrics.extentAfter < 800) _loadMore();
                 return false;
@@ -392,6 +393,7 @@ class _BrowsePageState extends State<BrowsePage> {
                     DidlItem item => ItemTile(
                         item: item,
                         playlistChoice: choice(item, i),
+                        playing: i == playingIndex,
                         trackDetails: AppServices.instance.trackDetails,
                         // Video is listed so you can see it is there, and
                         // greyed because Minstrel plays music. Opening it
@@ -602,6 +604,7 @@ class ItemTile extends StatelessWidget {
   /// Whether the row can be played. Video is shown but not offered.
   final bool enabled;
   final bool showArtwork;
+  final bool playing;
 
   final DidlItem item;
   final PlaylistTrackChoice? playlistChoice;
@@ -617,6 +620,7 @@ class ItemTile extends StatelessWidget {
       required this.onMore,
       this.playlistChoice,
       this.showArtwork = false,
+      this.playing = false,
       this.enabled = true});
 
   @override
@@ -634,11 +638,17 @@ class ItemTile extends StatelessWidget {
       dense: true,
       visualDensity: VisualDensity.compact,
       // Tint only the background so track details retain their normal contrast.
-      tileColor: choice?.checked == true ? theme.colorScheme.primary.withValues(alpha: 0.14) : null,
+      tileColor: choice?.checked == true
+          ? theme.colorScheme.primary.withValues(alpha: 0.14)
+          : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
       leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (showArtwork && item.isAudio) CoverArt(item.albumArt, size: 32),
+        if (showArtwork && item.isAudio)
+          Stack(children: [
+            CoverArt(item.albumArt, size: 32),
+            if (playing) const Positioned.fill(child: PlayingBars()),
+          ]),
         SizedBox(
           width: 24,
           child: Text(
@@ -648,11 +658,14 @@ class ItemTile extends StatelessWidget {
           ),
         ),
       ]),
-      title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
+          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
       subtitle: details.isEmpty
           ? null
           : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (playing && !showArtwork)
+          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
         Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
         if (choice != null)
           Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
