@@ -130,13 +130,17 @@ void main() {
     expect(find.text('First'), findsOneWidget);
   });
 
-  testWidgets('opt-in artwork follows each track on a plain server folder with no subfolders', (tester) async {
+  testWidgets('track artwork is optional in mixed folders and albums, with a header only in albums', (tester) async {
     await browse(tester);
     Finder row(String title) => find.widgetWithText(ItemTile, title);
     Finder artwork(String title) => find.descendant(of: row(title), matching: find.byType(CoverArt));
 
+    final header = find.byWidgetPredicate((widget) => widget is CoverArt && widget.size == 160);
+    expect(artwork('Loose track'), findsNothing);
+    expect(header, findsNothing);
     await tester.tap(find.text('The album'));
     await tester.pumpAndSettle();
+    expect(header, findsOneWidget);
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
     final compactHeight = tester.getSize(row('Third')).height;
     await services.trackArtwork.setEnabled(true);
@@ -153,10 +157,13 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(row('Loose track'), findsOneWidget);
-    expect(artwork('Loose track'), findsNothing);
+    expect(header, findsNothing);
+    expect(tester.widget<CoverArt>(artwork('Loose track')).uri, Uri.parse('http://192.168.1.9:9790/art/loose.jpg'));
+    expect(tester.getSize(artwork('Loose track')), const Size.square(32));
     await tester.tap(find.text('The album'));
     await tester.pumpAndSettle();
     expect(artwork('First'), findsOneWidget);
+    expect(header, findsOneWidget);
     await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));

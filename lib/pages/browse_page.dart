@@ -208,8 +208,7 @@ class _BrowsePageState extends State<BrowsePage> {
     final shown = _shown;
     final filtering = _filter != null;
     // A page of tracks with no folders shows the album art once at the top.
-    // Listeners can opt in to thumbnails on these tracks as well. Using the
-    // page contents also covers servers that report albums as plain folders.
+    // Check the contents because some servers report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final headerArt = widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final showHeader = isLeaf && headerArt != null;
@@ -353,7 +352,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
                         enabled: item.isAudio,
-                        showArtwork: isLeaf && trackArtwork,
+                        showArtwork: trackArtwork,
                         onTap: () => _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
