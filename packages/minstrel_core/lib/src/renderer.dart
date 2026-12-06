@@ -10,6 +10,7 @@ import 'renderer_held_queue.dart';
 import 'renderer_queue.dart';
 import 'services.dart';
 import 'soap.dart';
+import 'wiim_queue.dart';
 
 /// How a renderer is driven, best first.
 enum QueueStrategy {
@@ -18,6 +19,9 @@ enum QueueStrategy {
 
   /// A vendor playlist service driven through AVTransport.
   playlistExtension,
+
+  /// The complete WiiM CurrentQueue shared with WiiM Home.
+  wiim,
 
   /// Plain AVTransport: the phone holds the queue and hands over one track
   /// at a time.
@@ -40,6 +44,8 @@ class MediaRenderer {
   final PlaylistExtension? playlistExtension;
   final StreamMagicControl? streamMagic;
   final http.Client _http;
+  final WiimQueueBackend Function()? _wiim;
+  bool? _supportsWiim;
 
   List<ProtocolInfo>? _sinks;
   bool? _supportsSetNext;
@@ -57,6 +63,7 @@ class MediaRenderer {
     this.ohVolume,
     this.playlistExtension,
     this.streamMagic,
+    this._wiim,
   });
 
   /// Builds a renderer from the devices of one description document, or
@@ -88,11 +95,14 @@ class MediaRenderer {
     final rc = find((t) => upnp(t, 'RenderingControl'));
     final cm = find((t) => upnp(t, 'ConnectionManager'));
     final ext = find((t) => t.startsWith(PlaylistExtension.serviceTypePrefix));
+    final wiim = find((t) => t.startsWith(WiimQueueBackend.serviceTypePrefix));
+    final transport = wrap(avt, AVTransport.new);
     return MediaRenderer._(
       main,
       devices,
       client,
-      transport: wrap(avt, AVTransport.new),
+      transport: transport,
+      wiim: transport == null || wiim == null ? null : () => WiimQueueBackend(soap, wiim, transport),
       renderingControl: wrap(rc, RenderingControl.new),
       connectionManager: wrap(cm, ConnectionManager.new),
       ohPlaylist: wrap(playlist, OhPlaylist.new),
@@ -115,7 +125,9 @@ class MediaRenderer {
       ? QueueStrategy.openHome
       : playlistExtension != null
           ? QueueStrategy.playlistExtension
-          : QueueStrategy.avTransport;
+          : _wiim != null && _supportsWiim != false
+              ? QueueStrategy.wiim
+              : QueueStrategy.avTransport;
 
   /// Whether playback continues without the phone.
   bool get holdsQueue => strategy != QueueStrategy.avTransport;
@@ -156,6 +168,13 @@ class MediaRenderer {
           PlaylistExtensionBackend(playlistExtension!, transport!, control: streamMagic),
           pollInterval: pollInterval,
         );
+      case QueueStrategy.wiim:
+        final backend = _wiim!();
+        if (_supportsWiim ??= await backend.supported()) {
+          return RendererHeldQueue(backend, pollInterval: pollInterval);
+        }
+        continue plain;
+      plain:
       case QueueStrategy.avTransport:
         return AvTransportQueue(
           transport: transport!,

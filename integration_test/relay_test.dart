@@ -97,16 +97,24 @@ void main() {
     final url = app.player.entries.first.resource.uri;
     expect(HomeProxy.isRelayUrl(url), isTrue);
     expect(url.host, isNot('127.0.0.1'), reason: 'the renderer has to be able to reach it');
-    debugPrint('renderer fetches $url');
-
-    // The metadata has to name the same URL, or players that trust it over
-    // the URI they were handed reject the track.
-    final sent = parseDidlLite(app.player.entries.first.didl).single as DidlItem;
-    expect(sent.resources.single.uri, url);
+    debugPrint('renderer uses the relay at ${url.host}:${url.port}');
 
     // Anyone on this network can fetch what is queued, and nothing else.
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
+    for (final entry in app.player.entries) {
+      final sent = parseDidlLite(entry.didl).single as DidlItem;
+      expect(sent.resources.single.uri, entry.resource.uri);
+      final sourceArt = entry.item.albumArt;
+      final art = sourceArt == null ? null : HomeProxy.lanParts(sourceArt);
+      final media = HomeProxy.lanParts(app.homes.proxy.rehome(entry.resource.uri));
+      if (art != null && media != null && art.home == media.home && art.url.origin == media.url.origin) {
+        expect(sent.albumArt, app.relay.urlFor(sourceArt!));
+        final cover = await (await client.getUrl(sent.albumArt!)).close();
+        expect(cover.statusCode, anyOf(200, 206));
+        await cover.drain<void>();
+      }
+    }
     final ok = await (await client.getUrl(url)).close();
     expect(ok.statusCode, anyOf(200, 206));
     await ok.detachSocket().then((s) => s.destroy());

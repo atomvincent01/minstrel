@@ -65,6 +65,11 @@ class FakeLaunchpad {
       }));
       return res.close();
     }
+    if (req.uri.path == '/u/192.168.1.9:9790/cover.jpg') {
+      res.headers.contentType = ContentType('image', 'jpeg');
+      res.add([0xff, 0xd8, 0xff, 0xd9]);
+      return res.close();
+    }
     if (req.uri.path == '/u/192.168.1.9:9790/a.flac') {
       var start = 0, end = audio.length - 1;
       final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(req.headers.value('range') ?? '');
@@ -543,10 +548,19 @@ void main() {
       });
 
       test('follows the queue as it changes', () async {
-        proxy.allowRelay([proxy.relayFor(track())!]);
-        expect(await status(proxy.relayFor(track())!), 200);
-        proxy.allowRelay([proxy.relayFor(track('c.flac'))!]);
-        expect(await status(proxy.relayFor(track())!), 404, reason: 'no longer queued');
+        final media = proxy.relayFor(track())!;
+        final cover = proxy.relayFor(track('cover.jpg?size=300'))!;
+        proxy.allowRelay([media, cover]);
+        expect(await status(media), 200);
+        final image = await get(cover);
+        expect(image.statusCode, 200);
+        expect(image.headers.contentType?.mimeType, 'image/jpeg');
+        expect(await image.expand((chunk) => chunk).toList(), [0xff, 0xd8, 0xff, 0xd9]);
+        expect(await status(cover.replace(query: 'size=800')), 404);
+        final staleCover = cover.replace(pathSegments: ['r', 'previous', ...cover.pathSegments.skip(2)]);
+        proxy.allowRelay([proxy.relayFor(track('c.flac'))!, staleCover]);
+        expect(await status(media), 404, reason: 'no longer queued');
+        expect(await status(cover), 404, reason: 'the removed track no longer grants artwork access');
       });
 
       test('reads only: no writes from the network', () async {

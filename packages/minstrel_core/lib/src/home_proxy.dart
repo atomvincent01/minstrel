@@ -231,8 +231,12 @@ class HomeProxy {
   Uri? relayFor(Uri homeUrl) {
     final relay = _relay;
     if (relay == null || !isHomeUrl(homeUrl)) return null;
+    return _throughRelay(relay.base, homeUrl);
+  }
+
+  static Uri _throughRelay(Uri relay, Uri homeUrl) {
     final query = homeUrl.hasQuery ? '?${homeUrl.query}' : '';
-    return Uri.parse('${relay.base}${homeUrl.path}$query');
+    return Uri.parse('${relay.origin}/r/${relay.pathSegments[1]}${homeUrl.path}$query');
   }
 
   /// The relay URL for a copy held on this device, named by its file name
@@ -243,14 +247,19 @@ class HomeProxy {
     return relay == null ? null : Uri.parse('${relay.base}/c/$name');
   }
 
-  /// Limits the relay to the tracks of the current queue, given as the
-  /// relay URLs handed to the renderer. A renderer never needs more than
+  /// Limits the relay to the tracks and artwork of the current queue, using
+  /// the relay URLs handed to the renderer. A renderer never needs more than
   /// what is queued, so a token that leaks exposes only that, not the
   /// library.
   void allowRelay(Iterable<Uri> relayUrls) {
     final relay = _relay;
     if (relay == null) return;
-    relay.allowed = {for (final u in relayUrls) if (isRelayUrl(u)) _relayedPath(u)};
+    final base = relay.base;
+    relay.allowed = {
+      for (final u in relayUrls)
+        if (isRelayUrl(u) && u.scheme == base.scheme && u.authority == base.authority &&
+            u.pathSegments[1] == relay.token) _relayedPath(u),
+    };
   }
 
   /// Whether [uri] is one of this proxy's relay URLs: a home path (`h`) or
@@ -357,6 +366,23 @@ class HomeProxy {
     final s = status(parts.home);
     if (s.state != HomeState.connected || !s.atHome) return null;
     return parts.url;
+  }
+
+  /// Routes a home track's cover by the same path as its playable resource.
+  /// Only a media URL from that track's home and server can accompany it.
+  static Uri? rendererArtwork(Uri original, Uri played, Uri artwork) {
+    final track = lanParts(original);
+    final cover = lanParts(artwork);
+    if (track == null || cover == null || track.home != cover.home ||
+        track.url.authority != cover.url.authority) {
+      return null;
+    }
+    if (played == track.url) return cover.url;
+    if (played.isScheme('http') && played.host.isNotEmpty && isRelayUrl(played) &&
+        (isRelayedCopy(played) || played == _throughRelay(played, original))) {
+      return _throughRelay(played, artwork);
+    }
+    return null;
   }
 
   /// Splits a loopback home URL into its home id and the home network URL

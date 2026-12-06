@@ -110,7 +110,8 @@ class Relay extends ChangeNotifier {
   Uri? urlFor(Uri homeUrl) => _base == null ? null : proxy.relayFor(homeUrl);
 
   /// Narrows the relay to what is queued right now.
-  void setQueue(Iterable<Uri> uris) => proxy.allowRelay(uris);
+  void setQueue(Iterable<QueueEntry> entries) =>
+      proxy.allowRelay(entries.expand((e) => [e.resource.uri, ...e.relayedArtwork]));
 
   /// How many times a player here has actually fetched something.
   int get served => proxy.relayServed;
