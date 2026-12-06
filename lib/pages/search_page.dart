@@ -73,7 +73,7 @@ class _SearchPageState extends State<SearchPage> {
   void _open(DidlContainer c) => Navigator.push(
         context,
         MaterialPageRoute<void>(
-            builder: (_) => BrowsePage(server: widget.server, containerId: c.id, title: c.title)),
+            builder: (_) => BrowsePage.forContainer(server: widget.server, container: c)),
       );
 
   @override

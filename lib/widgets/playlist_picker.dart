@@ -28,7 +28,8 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
 }
 
 /// Manage a writable playlist locally or through its paired Subsonic bridge.
-Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist) {
+Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist,
+    {VoidCallback? onRemoved, VoidCallback? onRenamed}) {
   if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value) return null;
   final directory = server.contentDirectory;
   final home = server.homeId;
@@ -58,6 +59,7 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
   Future<void> change({required bool rename}) async {
     try {
       if (!await confirmPlaylistChange(context, directory, playlist, rename: rename)) return;
+      (rename ? onRenamed : onRemoved)?.call();
     } on Object catch (e) {
       debugPrint('Could not confirm playlist change: $e');
       if (context.mounted) {
@@ -78,6 +80,7 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
         final result = await Navigator.push<PlaylistEditResult>(context, MaterialPageRoute(
           builder: (_) => PlaylistEditor(playlist: playlist, directory: directory, actions: names),
         ));
+        if (result == PlaylistEditResult.deleted) onRemoved?.call();
         if (result != null) server.playlistChanged(playlist.parentId, playlist.id);
       }),
     _playlistAction(context, actions,
@@ -87,7 +90,10 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
     _playlistAction(context, actions,
       supports: (names) => !paired && names.contains(ContentDirectory.movePlaylistAction),
       icon: Icons.drive_file_move, label: 'Move playlist…',
-      open: (_) => _showPicker(context, _PlaylistPicker.move(server: server, source: playlist))),
+      open: (_) async {
+        final moved = await _showPicker(context, _PlaylistPicker.move(server: server, source: playlist));
+        if (moved == 1) onRemoved?.call();
+      }),
     _playlistAction(context, actions,
       supports: (names) => names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.delete_outline, label: 'Delete playlist',
@@ -489,6 +495,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     DidlContainer? conflict;
     var sent = false;
     var id = source.id;
+    var moved = false;
     late String message;
     try {
       conflict = await _directory.playlistMoveConflict(source, folder);
@@ -512,6 +519,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       if (!mounted || !app.serverPlaylists.value) return;
       sent = true;
       id = await _directory.movePlaylist(source.id, folder.id, replaceId: conflict?.id);
+      moved = true;
       await app.rememberPlaylistDestination(server, destination, id, source.title);
       message = 'Moved “${source.title}” to “${folder.title}”';
     } on Object catch (error) {
@@ -530,7 +538,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     }
     server.playlistChanged(source.parentId, source.id);
     server.playlistChanged(folder.id, conflict?.id ?? id);
-    if (mounted) Navigator.pop(context, (message: message, handled: 0));
+    if (mounted) Navigator.pop(context, (message: message, handled: moved ? 1 : 0));
   }
 
   Future<void> _save() async {

@@ -86,7 +86,6 @@ Future<void> showQueueActions(
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
           ?serverPlaylistAction(pageContext, track),
-          ?playlistActions,
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),
@@ -95,9 +94,9 @@ Future<void> showQueueActions(
               onTap: () => Navigator.pop(context, QueueAction.enqueueFromHere),
             ),
           ],
-          // Not music: there is nothing to keep for listening, so it is
-          // fetched once and handed to the system's own save sheet.
-          if (!audio || playlist?.playlistResource != null) ...[
+          // Empty playlists can still be edited even without playable tracks.
+          ?playlistActions,
+          if ((!audio && playlist == null) || playlist?.playlistResource != null) ...[
             ListTile(
               leading: const Icon(Icons.save_alt),
               title: const Text('Save a copy…'),

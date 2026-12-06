@@ -26,6 +26,7 @@ class BrowsePage extends StatefulWidget {
   final MediaServer server;
   final String containerId;
   final String title;
+  final DidlContainer? playlist;
 
   /// Artwork for this container, handed down by whoever pushed the page so the
   /// album image can be shown before the tracks have loaded. Falls back to the
@@ -42,7 +43,13 @@ class BrowsePage extends StatefulWidget {
       required this.containerId,
       required this.title,
       this.albumArt,
-      this.path = const []});
+      this.path = const []}) : playlist = null;
+
+  BrowsePage.forContainer({super.key, required this.server, required DidlContainer container, this.path = const []})
+      : containerId = container.id,
+        title = container.title,
+        albumArt = container.albumArt,
+        playlist = container.isPlaylist ? container : null;
 
   @override
   State<BrowsePage> createState() => _BrowsePageState();
@@ -63,6 +70,8 @@ class _BrowsePageState extends State<BrowsePage> {
   /// What the list is filtered by; null while the filter field is closed.
   String? _filter;
   late StreamSubscription<void> _playlistChanges;
+  DidlContainer? _playlist;
+  String get _title => _playlist?.title ?? widget.title;
 
   @override
   void initState() {
@@ -72,6 +81,7 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   void _watchPlaylist() {
+    _playlist = widget.playlist;
     _playlistChanges = widget.server.changesToPlaylistFolder(widget.containerId).listen((_) => _reload());
   }
 
@@ -188,7 +198,30 @@ class _BrowsePageState extends State<BrowsePage> {
     if (!await playTracks(context, items, 0)) return;
     // Shown in the car's Recent tab.
     unawaited(AppServices.instance.car
-        .remember(widget.server.udn, widget.containerId, widget.title, items.first.albumArt));
+        .remember(widget.server.udn, widget.containerId, _title, items.first.albumArt));
+  }
+
+  // A move can assign a different object ID. Never keep editing the old location.
+  void _leavePlaylist() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    _playlistChanges.cancel();
+    Navigator.pop(context);
+  }
+
+  Future<void> _refreshPlaylist() async {
+    final previous = _playlist;
+    if (!mounted || previous == null) return;
+    try {
+      final updated = await widget.server.contentDirectory.metadata(previous.id);
+      if (!mounted || _playlist != previous) return;
+      if (updated is DidlContainer && updated.isPlaylist && updated.id == previous.id) {
+        setState(() => _playlist = updated);
+        return;
+      }
+    } on Object catch (error) {
+      debugPrint('Could not refresh renamed playlist: $error');
+    }
+    if (_playlist == previous) _leavePlaylist();
   }
 
   Future<void> _playAll() async => _start(await _allItems());
@@ -219,17 +252,19 @@ class _BrowsePageState extends State<BrowsePage> {
     // A page of tracks with no folders shows the album art once at the top.
     // Check the contents because some servers report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
-    final headerArt = widget.albumArt ?? (hasItems ? items.first.albumArt : null);
+    final playlist = _playlist;
+    final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
+    final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
     final showHeader = isLeaf && headerArt != null;
     return Scaffold(
       appBar: AppBar(
         title: filtering
             ? TextField(
                 autofocus: true,
-                decoration: InputDecoration(hintText: 'Filter ${widget.title}', border: InputBorder.none),
+                decoration: InputDecoration(hintText: 'Filter $_title', border: InputBorder.none),
                 onChanged: _setFilter,
               )
-            : _TitleBar(title: widget.title, path: widget.path),
+            : _TitleBar(title: _title, path: widget.path),
         actions: [
           if (filtering)
             IconButton(tooltip: 'Close filter', icon: const Icon(Icons.close), onPressed: () => _setFilter(null))
@@ -237,19 +272,22 @@ class _BrowsePageState extends State<BrowsePage> {
             IconButton(tooltip: 'Filter', icon: const Icon(Icons.filter_list), onPressed: () => _setFilter('')),
           if (!filtering) _SearchButton(server: widget.server),
           const OutputButton(),
-          if (hasItems && !filtering) ...[
+          if (hasItems && !filtering)
             IconButton(
               tooltip: 'Play all',
               icon: const Icon(Icons.play_arrow),
               onPressed: _playAll,
             ),
+          if (!filtering && (hasItems || playlist?.playlistResource != null || canManage))
             IconButton(
               tooltip: 'More',
               icon: const Icon(Icons.more_vert),
               onPressed: () => showQueueActions(context,
-                  title: widget.title, playNowLabel: 'Play all', tracks: _allItems),
+                  title: _title, playNowLabel: 'Play all', tracks: _allItems, audio: hasItems,
+                  playlist: playlist,
+                  playlistActions: playlist == null ? null : serverPlaylistMenu(context, widget.server, playlist,
+                      onRemoved: _leavePlaylist, onRenamed: _refreshPlaylist)),
             ),
-          ],
         ],
       ),
       body: _error != null && _objects.isEmpty
@@ -281,7 +319,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         CoverArt(headerArt, size: 160),
                         const SizedBox(height: 12),
                         Text(
-                          widget.title,
+                          _title,
                           textAlign: TextAlign.center,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -340,14 +378,12 @@ class _BrowsePageState extends State<BrowsePage> {
                         onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute<void>(
-                            builder: (_) => BrowsePage(
+                            builder: (_) => BrowsePage.forContainer(
                               server: widget.server,
-                              containerId: c.id,
-                              title: c.title,
-                              albumArt: c.albumArt,
+                              container: c,
                               path: [
                                 ...widget.path,
-                                (id: widget.containerId, title: widget.title)
+                                (id: widget.containerId, title: _title)
                               ],
                             ),
                           ),

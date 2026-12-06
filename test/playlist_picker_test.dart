@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
+import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
@@ -24,6 +26,7 @@ class _Directory extends ContentDirectory {
   final writes = <(String, String, String)>[];
   final browseRequests = <(String, int)>[];
   final folderContents = <String, String>{};
+  final renamed = <String, String>{};
   final folderCreation = <String>{};
   final actions = {'CreateObject', 'CreateReference'};
   int probes = 0;
@@ -73,7 +76,7 @@ class _Directory extends ContentDirectory {
       return folderContents.values.expand((xml) => parseDidlLite(wrapDidlLite(xml)))
           .where((entry) => entry.id == id).firstOrNull;
     }
-    final xml = playlist ? _playlistXml(id) : _entryXml('Private/mix', id);
+    final xml = playlist ? _playlistXml(id, title: renamed[id] ?? 'Mix') : _entryXml('Private/mix', id);
     return parseDidlLite(wrapDidlLite(xml)).single;
   }
 
@@ -164,6 +167,7 @@ class _Directory extends ContentDirectory {
   Future<void> renamePlaylist(String playlistId, String currentTitle, String newTitle) async {
     writes.add((playlistId, currentTitle, newTitle));
     if (writeError case final error?) throw error;
+    renamed[playlistId] = newTitle;
   }
 
   @override
@@ -187,6 +191,8 @@ class _Registry extends Fake implements DeviceRegistry {
 }
 
 class _Services extends Fake with AppPreferences implements AppServices {
+  @override
+  final cache = CacheStore(Directory.systemTemp)..enabled = false;
   @override
   final fixtures.LibraryTestPlayer player = fixtures.LibraryTestPlayer();
   @override
@@ -377,14 +383,37 @@ void main() {
     await tap(tester, 'Edit playlist');
   }
 
-  Future<void> openMove(WidgetTester tester, {String id = 'Private/mix'}) async {
+  Future<void> pageMenu(WidgetTester tester) async {
+    await tester.tap(find.descendant(of: find.byType(AppBar), matching: find.byTooltip('More')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openPlaylistMenu(WidgetTester tester, {bool restricted = false, bool allActions = false}) async {
+    if (allActions) {
+      directory.actions.addAll([ContentDirectory.updatePlaylistAction, ContentDirectory.renamePlaylistAction,
+        ContentDirectory.movePlaylistAction, ContentDirectory.deletePlaylistAction]);
+    }
+    directory.folderContents['Private'] = _playlistXml('Private/mix', restricted: restricted);
+    await tester.pumpWidget(MaterialApp(
+      home: BrowsePage(server: server, containerId: 'Private', title: 'Private'),
+    ));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Mix');
+    await pageMenu(tester);
+  }
+
+  Future<void> openMove(WidgetTester tester, {String id = 'Private/mix', bool inside = false}) async {
     directory.actions
       ..clear()
       ..add(ContentDirectory.movePlaylistAction);
     directory.folderContents['0'] = directory._folderXml('1', '0', 'PC Directory');
     directory.folderContents['1'] = directory._folderXml('Private', '1', 'Private') +
         directory._folderXml('Party', '1', 'Party');
-    await editMenu(tester, id: id);
+    if (inside) {
+      await openPlaylistMenu(tester);
+    } else {
+      await editMenu(tester, id: id);
+    }
     await tap(tester, 'Move playlist…');
   }
 
@@ -434,6 +463,64 @@ void main() {
       await tester.pumpAndSettle();
     }
   }
+
+  testWidgets('the open playlist menu edits the current list and refreshes its tracks and name', (tester) async {
+    await openPlaylistMenu(tester, allActions: true);
+    expect(find.text('Play all'), findsOneWidget);
+    expect(find.text('Rename playlist…'), findsOneWidget);
+    expect(find.text('Move playlist…'), findsOneWidget);
+    expect(find.text('Delete playlist'), findsOneWidget);
+    await tap(tester, 'Edit playlist');
+    await removeTracks(tester, ['102']);
+    await tap(tester, 'Save');
+    expect(find.text('Recording 17'), findsNothing);
+    expect(find.text('Recording 29'), findsOneWidget);
+    await pageMenu(tester);
+    await tap(tester, 'Rename playlist…');
+    await tester.enterText(playlistName(), 'New mix');
+    await tester.pump();
+    await tap(tester, 'Rename');
+    expect(find.text('New mix'), findsWidgets);
+    await pageMenu(tester);
+    await tap(tester, 'Rename playlist…');
+    expect(enteredName(tester), 'New mix');
+    expect(directory.writes, [('Private/mix', '101,102,103,104', '101,103,104'), ('Private/mix', 'Mix', 'New mix')]);
+  });
+
+  testWidgets('an empty open playlist permits deletion after confirmation without playback actions', (tester) async {
+    directory.entries.clear();
+    directory.actions.add(ContentDirectory.deletePlaylistAction);
+    await openPlaylistMenu(tester);
+    expect(find.text('Play all'), findsNothing);
+    expect(find.text('Save a copy…'), findsNothing);
+    expect(find.text('Move playlist…'), findsNothing);
+    expect(find.text('Rename playlist…'), findsNothing);
+    await tap(tester, 'Delete playlist');
+    await tap(tester, 'Cancel');
+    expect(directory.writes, isEmpty);
+    await pageMenu(tester);
+    await tap(tester, 'Delete playlist');
+    await tap(tester, 'Delete');
+    expect(directory.writes, [('delete', 'Private/mix', '')]);
+    expect(find.text('Private'), findsOneWidget);
+  });
+
+  testWidgets('moving an open playlist leaves the old location', (tester) async {
+    directory.emptyFolder = 'Party';
+    await openMove(tester, inside: true);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(directory.writes, [('Private/mix', 'Party', '')]);
+    expect(find.text('Private'), findsOneWidget);
+  });
+
+  testWidgets('a restricted open playlist still plays but offers no changes', (tester) async {
+    await openPlaylistMenu(tester, restricted: true, allActions: true);
+    expect(find.text('Play all'), findsOneWidget);
+    for (final label in ['Edit playlist', 'Rename playlist…', 'Move playlist…', 'Delete playlist']) {
+      expect(find.text(label), findsNothing);
+    }
+  });
 
   testWidgets('multiple moves preserve individual occurrences and prefer native reorder', (tester) async {
     directory.actions.addAll([ContentDirectory.reorderPlaylistAction, ContentDirectory.deletePlaylistAction]);
