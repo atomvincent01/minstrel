@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
+import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/playlist_picker.dart';
 import 'package:minstrel/widgets/track_info.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -80,7 +81,8 @@ class _Directory extends ContentDirectory {
     final title = source == '42' ? 'Same recording' : 'Recording ${source ?? entry}';
     return '<item id="$entry" parentID="$playlistId" restricted="${entry == restrictedEntry ? 1 : 0}"'
         '${source == null ? '' : ' refID="$source"'}><dc:title>$title</dc:title>'
-        '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>';
+        '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+        '<upnp:albumArtURI>http://192.168.1.9:9790/art/$source.jpg</upnp:albumArtURI></item>';
   }
 
   String _contents(String id) => folderContents[id] ?? switch (id) {
@@ -410,6 +412,15 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> selectTracks(WidgetTester tester, Iterable<String> ids) async {
+    for (final id in ids) {
+      final checkbox = find.byKey(ValueKey('select-$id'));
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
+    }
+  }
+
   Future<void> removeTracks(WidgetTester tester, Iterable<String> ids) async {
     for (final id in ids) {
       await tester.tap(find.byKey(ValueKey('remove-$id')));
@@ -441,12 +452,7 @@ void main() {
     directory.actions.add(ContentDirectory.reorderPlaylistAction);
     await edit(tester);
     // Select the two occurrences of the same recording in reverse click order.
-    for (final id in ['103', '101']) {
-      final checkbox = find.byKey(ValueKey('select-$id'));
-      await tester.tap(checkbox);
-      await tester.pump();
-      expect(tester.widget<Checkbox>(checkbox).value, isTrue);
-    }
+    await selectTracks(tester, ['103', '101']);
     await move(tester, '103', '104');
     expect(visibleOrder(tester), ['102', '104', '101', '103']);
     await move(tester, '101', '102');
@@ -480,6 +486,60 @@ void main() {
     expect(directory.entries, ['104', 'reference-1', 'reference-2', 'reference-3']);
     expect(directory.entries.map((id) => directory.sources[id]), ['29', '42', '17', '42']);
     expect(find.text('Save'), findsNothing);
+  });
+
+  testWidgets('editor puts optional artwork on the left and selection between minus and drag on a phone', (tester) async {
+    setScreenSize(tester, const Size(320, 640));
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    expect(find.byType(CoverArt), findsNothing);
+    await app.trackArtwork.setEnabled(true);
+    addTearDown(() => app.trackArtwork.setEnabled(false));
+    await tester.pumpAndSettle();
+    final art = find.descendant(of: rowWithTitle('Recording 17'), matching: find.byType(CoverArt));
+    expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://192.168.1.9:9790/art/17.jpg'));
+    final controls = [art, find.text('2'), find.text('Recording 17'),
+      for (final name in ['remove', 'select', 'drag']) find.byKey(ValueKey('$name-102'))];
+    for (var i = 1; i < controls.length; i++) {
+      expect(tester.getRect(controls[i - 1]).right, lessThanOrEqualTo(tester.getRect(controls[i]).left));
+    }
+    await selectTracks(tester, ['102']);
+    expect(tester.widget<ListTile>(rowWithTitle('Recording 17')).tileColor, isNotNull);
+    expect(tester.widget<ListTile>(rowWithTitle('Recording 29')).tileColor, isNull);
+    await app.trackArtwork.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.byType(CoverArt), findsNothing);
+    expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-102'))).value, isTrue);
+  });
+
+  testWidgets('minus on a selected row removes the group by occurrence and saves the reordered draft once', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    await selectTracks(tester, ['104', '101']);
+    expect(find.byTooltip('Remove 2 selected tracks from playlist'), findsNWidgets(2));
+    await removeTracks(tester, ['101']);
+    expect(find.text('Same recording'), findsOneWidget);
+    expect(find.text('Recording 29'), findsNothing);
+    expect(find.byKey(const ValueKey('103')), findsOneWidget);
+    await moveToIndex(tester, 1, 0);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.writes, [('Private/mix', '101,102,103,104', '103,102')]);
+  });
+
+  testWidgets('minus outside a selection keeps the selection on a removal-only server', (tester) async {
+    directory.actions
+      ..remove(ContentDirectory.createReferenceAction)
+      ..add(ContentDirectory.deletePlaylistAction);
+    await edit(tester);
+    await selectTracks(tester, ['101', '103']);
+    await removeTracks(tester, ['102']);
+    expect(find.text('Same recording'), findsNWidgets(2));
+    await removeTracks(tester, ['103']);
+    expect(find.text('Same recording'), findsNothing);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Save');
+    expect(directory.entries, ['104']);
   });
 
   testWidgets('a native save moves and removes occurrences together, including the final entry', (tester) async {

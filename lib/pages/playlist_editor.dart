@@ -2,6 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../app_services.dart';
+import '../widgets/cover_art.dart';
+
 enum PlaylistEditResult { saved, deleted }
 
 Future<bool> deleteServerPlaylist(BuildContext context, ContentDirectory directory, DidlContainer playlist) =>
@@ -94,9 +97,16 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   bool get _canRemove => !_unsupportedOrder && (_nativeUpdate || (!_nativeReorder && _canDelete));
   static List<String> _ids(List<DidlItem> tracks) => [for (final track in tracks) track.id];
 
-  void _removeTrack(DidlItem track) => setState(() {
-    _tracks.remove(track);
-    _selected.remove(track.id);
+  bool _isSelected(DidlItem track) => _selected.contains(track.id);
+  bool _inGroup(DidlItem track) => _selected.length > 1 && _isSelected(track);
+
+  void _removeTracks(DidlItem track) => setState(() {
+    if (_isSelected(track)) {
+      _tracks.removeWhere(_isSelected);
+      _selected.clear();
+    } else {
+      _tracks.remove(track);
+    }
   });
 
   @override
@@ -191,25 +201,28 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   void _moveTracks(int from, int to) {
     if (from == to) return;
     setState(() {
-      bool selected(DidlItem track) => _selected.contains(track.id);
-      if (_selected.length < 2 || !selected(_tracks[from])) {
+      if (!_inGroup(_tracks[from])) {
         _tracks.insert(to, _tracks.removeAt(from));
         return;
       }
       // Flutter's destination counts the dragged row as already removed.
       // Translate that gap to an index among the unselected rows.
       final gap = to > from ? to + 1 : to;
-      final insertAt = _tracks.take(gap).where((track) => !selected(track)).length;
-      final group = _tracks.where(selected).toList();
-      _tracks.removeWhere(selected);
+      final insertAt = _tracks.take(gap).where((track) => !_isSelected(track)).length;
+      final group = _tracks.where(_isSelected).toList();
+      _tracks.removeWhere(_isSelected);
       _tracks.insertAll(insertAt, group);
     });
   }
 
-  ListTile _trackRow(DidlItem track, int index, {Widget? checkbox, Widget? actions}) => ListTile(
+  ListTile _trackRow(DidlItem track, int index, {Widget? actions}) => ListTile(
     key: ValueKey(track.id),
-    leading: checkbox == null ? Text('${index + 1}') : Row(mainAxisSize: MainAxisSize.min, children: [
-      checkbox,
+    tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
+    minLeadingWidth: 0,
+    horizontalTitleGap: 8,
+    leading: Row(mainAxisSize: MainAxisSize.min, children: [
+      if (AppServices.instance.trackArtwork.value && track.isAudio)
+        Padding(padding: const EdgeInsets.only(right: 8), child: CoverArt(track.albumArt, size: 32)),
       Text('${index + 1}'),
     ]),
     title: Text(track.title),
@@ -233,7 +246,12 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: AppServices.instance.trackArtwork,
+    builder: _buildEditor,
+  );
+
+  Widget _buildEditor(BuildContext context, Widget? _) {
     final ready = !_loading && !_writing && _error == null;
     final reorder = ready && _canReorder;
     return PopScope(
@@ -282,28 +300,29 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
               },
               itemBuilder: (context, index) {
                 final track = _tracks[index];
-                final selected = _selected.contains(track.id);
-                final movingGroup = selected && _selected.length > 1;
+                final group = _inGroup(track);
                 return _trackRow(track, index,
-                  checkbox: !_canReorder ? null : Checkbox(
-                    key: ValueKey('select-${track.id}'),
-                    value: selected,
-                    semanticLabel: 'Select track ${index + 1}, ${track.title}, to move together',
-                    onChanged: !reorder ? null : (checked) => setState(() {
-                      if (checked == true) {
-                        _selected.add(track.id);
-                      } else {
-                        _selected.remove(track.id);
-                      }
-                    }),
-                  ),
                   actions: Row(mainAxisSize: MainAxisSize.min, children: [
                     if (_canRemove)
                       IconButton(
                         key: ValueKey('remove-${track.id}'),
-                        tooltip: 'Remove track ${index + 1}, ${track.title}, from playlist',
+                        tooltip: group ? 'Remove ${_selected.length} selected tracks from playlist'
+                            : 'Remove track ${index + 1}, ${track.title}, from playlist',
                         icon: const Icon(Icons.remove_circle_outline),
-                        onPressed: ready ? () => _removeTrack(track) : null,
+                        onPressed: ready ? () => _removeTracks(track) : null,
+                      ),
+                    if (_canReorder || (_canRemove && _original.length > 1))
+                      Checkbox(
+                        key: ValueKey('select-${track.id}'),
+                        value: _isSelected(track),
+                        semanticLabel: 'Select track ${index + 1}, ${track.title}',
+                        onChanged: !ready ? null : (checked) => setState(() {
+                          if (checked == true) {
+                            _selected.add(track.id);
+                          } else {
+                            _selected.remove(track.id);
+                          }
+                        }),
                       ),
                     if (_canReorder)
                       ReorderableDragStartListener(
@@ -311,9 +330,9 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
                         index: index,
                         enabled: reorder,
                         child: Tooltip(
-                          message: movingGroup ? 'Move ${_selected.length} selected tracks' : 'Move track',
+                          message: group ? 'Move ${_selected.length} selected tracks' : 'Move track',
                           child: Padding(padding: const EdgeInsets.all(12), child: Badge(
-                            isLabelVisible: movingGroup,
+                            isLabelVisible: group,
                             label: Text('${_selected.length}'),
                             child: const Icon(Icons.drag_handle),
                           )),
