@@ -40,6 +40,7 @@ mixin AppPreferences {
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+  late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
 
   String _playlistDestinationKey(MediaServer server) =>

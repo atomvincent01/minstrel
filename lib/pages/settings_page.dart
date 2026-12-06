@@ -107,6 +107,11 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
           PreferenceSwitch(
+            preference: _app.playFromHereOnTap,
+            title: 'Play from here on tap',
+            subtitle: 'Tap a track to replace the queue with it and the rest of the album, playlist or folder.',
+          ),
+          PreferenceSwitch(
             preference: _app.shuffleAndRepeat,
             title: 'Shuffle and repeat',
             subtitle: 'Buttons on the player, the lock screen and in the car',

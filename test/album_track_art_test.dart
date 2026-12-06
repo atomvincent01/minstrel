@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
+import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -13,6 +14,7 @@ import 'library_fixtures.dart';
 
 class _Directory extends Fake implements ContentDirectory {
   int? pageSize;
+  int? failAt;
   final starts = <int>[];
   final tracks = didl([
     track('one', 'First'),
@@ -31,6 +33,7 @@ class _Directory extends Fake implements ContentDirectory {
   Future<BrowseResult> browse(String objectId,
           {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
     starts.add(start);
+    if (start == failAt) throw StateError('Page unavailable');
     return browsePage(objectId == '0' ? root : tracks, start, pageSize ?? count);
   }
 
@@ -38,11 +41,31 @@ class _Directory extends Fake implements ContentDirectory {
   Future<String> searchCapabilities() async => '';
 }
 
+class _Player extends LibraryTestPlayer {
+  final requests = <(List<String>, int)>[];
+
+  @override
+  List<DidlItem> get needRelay => const [];
+  @override
+  List<DidlItem> get skipped => const [];
+  @override
+  Future<void> playItems(List<DidlItem> items, int start) async {
+    requests.add(([for (final item in items) item.title], start));
+  }
+}
+
+class _Car extends Fake implements CarLibrary {
+  @override
+  Future<void> remember(String udn, String containerId, String title, Uri? art) async {}
+}
+
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final cache = CacheStore(Directory.systemTemp)..enabled = false;
   @override
-  final LibraryTestPlayer player = LibraryTestPlayer();
+  final _Player player = _Player();
+  @override
+  final car = _Car();
   @override
   final SharedPreferences prefs;
 
@@ -60,6 +83,7 @@ void main() {
     addTearDown(services.player.dispose);
   });
   setUp(() {
+    services.player.requests.clear();
     final device = UpnpDevice.parseAll(
         '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
         '<UDN>uuid:server</UDN><friendlyName>Library</friendlyName></device></root>',
@@ -71,6 +95,66 @@ void main() {
   Future<void> browse(WidgetTester tester) async {
     await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: server.name)));
     await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, String label) async {
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enableFromHere() async {
+    await services.playFromHereOnTap.setEnabled(true);
+    addTearDown(() => services.playFromHereOnTap.setEnabled(false));
+  }
+
+  testWidgets('direct tap follows the saved preference and explicit Play still plays one', (tester) async {
+    await browse(tester);
+    await tap(tester, 'The album');
+    final requests = services.player.requests;
+    expect(services.playFromHereOnTap.value, isFalse);
+    await tap(tester, 'Second');
+    expect(requests.single.$1, ['Second']);
+    await enableFromHere();
+    await services.prefs.reload();
+    expect(services.prefs.getBool('playFromHereOnTap'), isTrue);
+    await tap(tester, 'Second');
+    expect(requests.last.$1, ['Second', 'Third']);
+    await tester.longPress(find.text('Second'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Play');
+    expect(requests.last.$1, ['Second']);
+    await tap(tester, 'Third');
+    expect(requests.last.$1, ['Third']);
+    expect(requests.map((r) => r.$2), [0, 0, 0, 0]);
+  });
+
+  for (final fail in [false, true]) {
+    testWidgets('playlist tap waits for the full tail from the right occurrence (page error: $fail)', (tester) async {
+      await enableFromHere();
+      directory.root.addAll(didl([container('mix', 'Mix', cls: DidlContainer.playlistClass)]));
+      directory.pageSize = 50;
+      if (fail) directory.failAt = 50;
+      directory.tracks
+        ..clear()
+        ..addAll(didl([
+          track('same', 'Repeated'), track('skip', 'Earlier'), track('same', 'Repeated'),
+          for (var i = 3; i < 108; i++) track('$i', 'Song $i'),
+        ]));
+      await browse(tester);
+      await tap(tester, 'Mix');
+      expect(directory.starts, [0, 0]);
+      await tester.tap(find.text('Repeated').last);
+      await tester.pumpAndSettle();
+      final requests = services.player.requests;
+      if (fail) {
+        expect(requests, isEmpty);
+        expect(find.text('Could not load all remaining tracks. Please try again.'), findsOneWidget);
+      } else {
+        expect(directory.starts, [0, 0, 50, 100]);
+        expect(requests.single.$1, ['Repeated', for (var i = 3; i < 108; i++) 'Song $i']);
+        expect(requests.single.$2, 0);
+      }
+    });
   }
 
   testWidgets('an open folder refreshes after a playlist write on the same server', (tester) async {
@@ -125,8 +209,7 @@ void main() {
     expect(find.text('Play now'), findsNothing);
     await tester.tapAt(const Offset(1, 1));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Kürzlich. gehört'));
-    await tester.pumpAndSettle();
+    await tap(tester, 'Kürzlich. gehört');
     expect(find.text('First'), findsOneWidget);
   });
 
@@ -138,8 +221,7 @@ void main() {
     final header = find.byWidgetPredicate((widget) => widget is CoverArt && widget.size == 160);
     expect(artwork('Loose track'), findsNothing);
     expect(header, findsNothing);
-    await tester.tap(find.text('The album'));
-    await tester.pumpAndSettle();
+    await tap(tester, 'The album');
     expect(header, findsOneWidget);
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
     final compactHeight = tester.getSize(row('Third')).height;
@@ -160,8 +242,7 @@ void main() {
     expect(header, findsNothing);
     expect(tester.widget<CoverArt>(artwork('Loose track')).uri, Uri.parse('http://192.168.1.9:9790/art/loose.jpg'));
     expect(tester.getSize(artwork('Loose track')), const Size.square(32));
-    await tester.tap(find.text('The album'));
-    await tester.pumpAndSettle();
+    await tap(tester, 'The album');
     expect(artwork('First'), findsOneWidget);
     expect(header, findsOneWidget);
     await services.trackArtwork.setEnabled(false);

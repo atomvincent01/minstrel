@@ -175,15 +175,14 @@ class _BrowsePageState extends State<BrowsePage> {
   /// This track and the ones after it in the listing.
   Future<List<DidlItem>> _from(DidlItem item) async {
     final items = await _allItems();
-    final at = items.indexWhere((i) => i.id == item.id);
-    return at <= 0 ? items : items.sublist(at);
+    // A playlist can list the same server ID more than once. Use the
+    // actual row from this listing, and never restart a refreshed list.
+    final at = items.indexOf(item);
+    if (at < 0) return const [];
+    return at == 0 ? items : items.sublist(at);
   }
 
   /// Replaces the queue with [items] and starts at the top of it.
-  ///
-  /// The queue is what it says it is: tapping one track queues that track,
-  /// not the album around it. Whoever wants the album has Play all above,
-  /// or Play from here beside the track.
   Future<void> _start(List<DidlItem> items) async {
     if (items.isEmpty || !mounted) return;
     if (!await playTracks(context, items, 0)) return;
@@ -194,7 +193,17 @@ class _BrowsePageState extends State<BrowsePage> {
 
   Future<void> _playAll() async => _start(await _allItems());
 
-  Future<void> _playFromHere(DidlItem item) async => _start(await _from(item));
+  Future<void> _playFromHere(DidlItem item) async {
+    final tracks = await _from(item);
+    if (!mounted) return;
+    if (_error != null || tracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not load all remaining tracks. Please try again.')),
+      );
+      return;
+    }
+    await _start(tracks);
+  }
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
@@ -353,7 +362,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // is a job for a player built for video.
                         enabled: item.isAudio,
                         showArtwork: trackArtwork,
-                        onTap: () => _start([item]),
+                        onTap: () => AppServices.instance.playFromHereOnTap.value ? _playFromHere(item) : _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
                             track: item,
