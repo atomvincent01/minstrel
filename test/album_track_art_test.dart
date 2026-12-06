@@ -256,27 +256,43 @@ void main() {
   testWidgets('playlist occurrences, album references and server boundaries identify one row', (tester) async {
     final player = services.player;
     addTearDown(() => player.report(0, playing: false));
+    tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    Future<void> showEntry(String xml, {String? serverUdn}) async {
+      player.loadTracks(didl([xml], serverUdn: serverUdn).cast<DidlItem>());
+      await tester.pumpAndSettle();
+    }
+
     const serverId = 'uuid:server';
     final list = didl([
       for (final id in ['first', 'second'])
-        track(id, 'Repeated').replaceFirst('parentID="p"', 'parentID="list" refID="song"'),
+        track(id, 'Repeated')
+            .replaceFirst('parentID="p"', 'parentID="list" refID="song"')
+            .replaceFirst('/$id.flac', '/shared.flac'),
     ], serverUdn: serverId).cast<DidlItem>();
     final album = track('song', 'Repeated');
     directory.tracks..clear()..addAll(list);
     await browse(tester);
     await tap(tester, 'The album');
     final indicator = find.byType(PlayingBars);
-    player.loadTracks(didl([list.last.rawXml], serverUdn: serverId).cast<DidlItem>());
     player.report(0);
-    await tester.pump(); // Deliver the combined queue and playback events.
-    await tester.pump(); // Paint the scheduled frame before checking the overlay.
+    await showEntry(list.last.rawXml, serverUdn: serverId);
     expect(indicator, findsOneWidget);
-    expect(tester.widget<ItemTile>(find.ancestor(of: indicator, matching: find.byType(ItemTile))).item.id, 'second');
-    player.loadTracks(didl([album], serverUdn: serverId).cast<DidlItem>());
-    await tester.pump();
+    expect(find.descendant(of: indicator, matching: find.byIcon(Icons.play_arrow_rounded)), findsOneWidget);
+    final active = find.ancestor(of: indicator, matching: find.byType(ItemTile));
+    expect(tester.widget<ItemTile>(active).item.id, 'second');
+
+    // A restored entry can lack a server UDN. Both rows share one audio URL.
+    await showEntry(list.last.rawXml);
+    expect(tester.widget<ItemTile>(active).item.id, 'second');
+    final other = list.last.rawXml.replaceFirst('192.168.1.9:9790/shared.flac', 'other:9790/shared.flac');
+    await showEntry(other);
+    expect(indicator, findsNothing);
+
+    await showEntry(album, serverUdn: serverId);
     expect(indicator, findsOneWidget);
-    player.loadTracks(didl([list.last.rawXml], serverUdn: 'uuid:other').cast<DidlItem>());
-    await tester.pumpAndSettle();
+    await showEntry(list.last.rawXml, serverUdn: 'uuid:other');
     expect(indicator, findsNothing);
   });
 

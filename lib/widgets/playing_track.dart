@@ -52,22 +52,28 @@ int _playingIndex(List<DidlObject> rows, DidlItem? current) {
   final exact = rows.indexOf(current);
   if (exact >= 0) return exact;
   final source = current.refId ?? current.id;
-  int reference = -1;
-  int resource = -1;
+  int? reference;
+  int? resource;
   late final keys = _audioKeys(current).toSet();
   for (final (index, row) in rows.indexed) {
     if (row is! DidlItem || !row.isAudio) continue;
+    final sameId = current.id.isNotEmpty && row.id == current.id;
+    final sameParent = row.parentId == current.parentId;
     if (row.serverUdn != null && current.serverUdn != null) {
       if (row.serverUdn != current.serverUdn) continue;
-      if (current.id.isNotEmpty && row.id == current.id) return index;
-      if (row.parentId == current.parentId) continue;
-      if (reference < 0 && source.isNotEmpty && (row.refId ?? row.id) == source) reference = index;
+      if (sameId) return index;
+      if (sameParent) continue;
+      if (source.isNotEmpty && (row.refId ?? row.id) == source) reference ??= index;
     }
-    if (resource < 0 && reference < 0 && keys.isNotEmpty && _audioKeys(row).any(keys.contains)) {
-      resource = index;
+    // Without server identity, require matching audio before trusting row IDs.
+    final sameRow = sameId && sameParent;
+    if (reference != null || (resource != null && !sameRow) || keys.isEmpty) continue;
+    if (_audioKeys(row).any(keys.contains)) {
+      if (sameRow) return index;
+      resource ??= index;
     }
   }
-  return reference >= 0 ? reference : resource;
+  return reference ?? resource ?? -1;
 }
 
 Iterable<String> _audioKeys(DidlItem item) => item.resources
