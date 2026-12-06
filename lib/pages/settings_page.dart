@@ -466,20 +466,51 @@ String formatBytes(int bytes) {
 }
 
 /// The version and build, for reports from testers.
-class AppVersion extends StatelessWidget {
+///
+/// Seven quick taps on it switch [AppPreferences.demoAlways]: the demo
+/// music offered even with servers around, for trying the app at home.
+class AppVersion extends StatefulWidget {
   const AppVersion({super.key});
 
+  @override
+  State<AppVersion> createState() => _AppVersionState();
+}
+
+class _AppVersionState extends State<AppVersion> {
   static final _info = PackageInfo.fromPlatform();
+  static const _tapsNeeded = 7;
+  static const _within = Duration(seconds: 3);
+  final _taps = <DateTime>[];
+
+  Future<void> _tapped() async {
+    final now = DateTime.now();
+    _taps
+      ..add(now)
+      ..removeWhere((t) => now.difference(t) > _within);
+    if (_taps.length < _tapsNeeded) return;
+    _taps.clear();
+    final demo = AppServices.instance.demoAlways;
+    await demo.setEnabled(!demo.value);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(demo.value
+            ? 'Demo music is offered on the servers page'
+            : 'Demo music is offered only when there is no server')));
+  }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-        future: _info,
-        builder: (context, snap) => Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            snap.hasData ? 'Minstrel ${snap.data!.version} (build ${snap.data!.buildNumber})' : '',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
+  Widget build(BuildContext context) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _tapped,
+        child: FutureBuilder(
+          future: _info,
+          builder: (context, snap) => Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              snap.hasData ? 'Minstrel ${snap.data!.version} (build ${snap.data!.buildNumber})' : '',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
         ),
       );
