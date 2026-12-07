@@ -102,14 +102,47 @@ class _BrowsePageState extends State<BrowsePage> {
     super.dispose();
   }
 
+  bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _openContainer(DidlContainer child, ScrollableState list) async {
+    final offset = list.position.pixels;
+    final loaded = _objects.length;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => BrowsePage.forContainer(
+          server: widget.server,
+          container: child,
+          path: [...widget.path, (id: widget.containerId, title: _title)],
+        ),
+      ),
+    );
+    // A breadcrumb can pop several pages. Only restore the list we return to.
+    if (!_isCurrent || !list.mounted) return;
+    void restore() {
+      final position = list.position;
+      final target = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+      if (position.pixels != target) position.jumpTo(target);
+    }
+
+    // A refresh can leave only the first page. Moving to its end lets the
+    // lazy list lay out the next rows and update its estimated scroll range.
+    restore();
+    if (offset > list.position.maxScrollExtent && _objects.length < loaded && !_done) {
+      await _loadPages(limit: loaded);
+      await WidgetsBinding.instance.endOfFrame;
+      if (_isCurrent && list.mounted) restore();
+    }
+  }
+
   void _setFilter(String? text) {
     setState(() => _filter = text);
     // The filter covers the whole list, not just the pages seen so far.
-    if (text != null && text.isNotEmpty) unawaited(_loadAll());
+    if (text != null && text.isNotEmpty) unawaited(_loadPages());
   }
 
-  Future<void> _loadAll() async {
-    while (!_done && _error == null && mounted) {
+  Future<void> _loadPages({int? limit}) async {
+    while (!_done && _error == null && mounted && (limit == null || _objects.length < limit)) {
       await _loadMore();
     }
   }
@@ -149,7 +182,7 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   /// Fetches the next page. While one is on its way this returns it, so
-  /// [_loadAll] waits for it instead of spinning.
+  /// [_loadPages] waits for it instead of spinning.
   Future<void> _loadMore() {
     if (_done) return Future.value();
     return _loading ??= _fetchPage().whenComplete(() {
@@ -179,7 +212,7 @@ class _BrowsePageState extends State<BrowsePage> {
 
   /// All items in this container, loading any pages not yet fetched.
   Future<List<DidlItem>> _allItems() async {
-    await _loadAll();
+    await _loadPages();
     return _objects.whereType<DidlItem>().where((i) => i.isAudio).toList();
   }
 
@@ -204,7 +237,7 @@ class _BrowsePageState extends State<BrowsePage> {
 
   // A move can assign a different object ID. Never keep editing the old location.
   void _leavePlaylist() {
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (!_isCurrent) return;
     _playlistChanges.cancel();
     Navigator.pop(context);
   }
@@ -297,7 +330,7 @@ class _BrowsePageState extends State<BrowsePage> {
               _loadMore();
             })
           : PlaylistTrackList(
-              key: ValueKey((widget.server, widget.containerId, _filter)),
+              key: PageStorageKey((widget.server, widget.containerId, _filter)),
               server: widget.server,
               tracks: shown,
               builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
@@ -376,19 +409,7 @@ class _BrowsePageState extends State<BrowsePage> {
                             playlist: c,
                             playlistActions: serverPlaylistMenu(context, widget.server, c),
                             tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => BrowsePage.forContainer(
-                              server: widget.server,
-                              container: c,
-                              path: [
-                                ...widget.path,
-                                (id: widget.containerId, title: _title)
-                              ],
-                            ),
-                          ),
-                        ),
+                        onTap: () => _openContainer(c, Scrollable.of(context)),
                       ),
                     DidlItem item => ItemTile(
                         item: item,

@@ -159,6 +159,43 @@ void main() {
     });
   }
 
+  for (final breadcrumb in [false, true]) {
+    testWidgets('return to the same album beyond page one (breadcrumb: $breadcrumb)', (tester) async {
+      directory.root
+        ..clear()
+        ..addAll(didl([for (var i = 0; i < 160; i++) container('album-$i', 'Album $i')]));
+      await browse(tester);
+      final album = find.text('Album 123');
+      await tester.scrollUntilVisible(album, 450);
+      await tester.pumpAndSettle();
+      final list = Scrollable.of(tester.element(album));
+      final offset = list.position.pixels;
+      final top = tester.getTopLeft(album).dy;
+      expect(offset, greaterThan(0));
+      expect(directory.starts, [0, 100]);
+      await tap(tester, 'Album 123');
+      expect(find.text('First'), findsOneWidget);
+      expect(Scrollable.of(tester.element(find.text('First'))).position.pixels, 0);
+      // Simulate the covered list losing its position while the album is open.
+      list.position.jumpTo(0);
+      if (breadcrumb) {
+        server.playlistChanged('0', 'new-playlist');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Go back to'));
+        await tester.pumpAndSettle();
+        await tap(tester, server.name);
+        expect(directory.starts, [0, 100, 0, 0, 100]);
+      } else {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(directory.starts, [0, 100, 0]);
+      }
+      expect(list.mounted, isTrue);
+      expect(list.position.pixels, closeTo(offset, 0.1), reason: 'After return: ${list.position}');
+      expect(tester.getTopLeft(album).dy, closeTo(top, 0.1));
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   testWidgets('an open folder refreshes after a playlist write on the same server', (tester) async {
     await browse(tester);
     directory.root.addAll(didl([container('mix', 'New mix', cls: DidlContainer.playlistClass)]));
