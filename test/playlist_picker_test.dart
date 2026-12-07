@@ -112,6 +112,9 @@ class _Directory extends ContentDirectory {
   }
 
   @override
+  Future<String?> containerShortcut(String name) async => null;
+
+  @override
   Future<String> searchCapabilities() async => 'dc:title';
 
   @override
@@ -298,6 +301,16 @@ void main() {
   }
 
   Finder rowWithTitle(String title) => find.widgetWithText(ListTile, title);
+
+  Future<Finder> enableArtwork(WidgetTester tester, String title, String id) async {
+    final art = find.descendant(of: rowWithTitle(title), matching: find.byType(CoverArt));
+    expect(art, findsNothing);
+    addTearDown(() => app.trackArtwork.setEnabled(false));
+    await app.trackArtwork.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://192.168.1.9:9790/art/$id.jpg'));
+    return art;
+  }
 
   Finder breadcrumb(String title) => find.widgetWithText(TextButton, title);
 
@@ -681,11 +694,7 @@ void main() {
     directory.actions.add(ContentDirectory.updatePlaylistAction);
     await edit(tester);
     expect(find.byType(CoverArt), findsNothing);
-    await app.trackArtwork.setEnabled(true);
-    addTearDown(() => app.trackArtwork.setEnabled(false));
-    await tester.pumpAndSettle();
-    final art = find.descendant(of: rowWithTitle('Recording 17'), matching: find.byType(CoverArt));
-    expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://192.168.1.9:9790/art/17.jpg'));
+    final art = await enableArtwork(tester, 'Recording 17', '17');
     final controls = [art, find.text('2'), find.text('Recording 17'),
       for (final name in ['remove', 'select', 'drag']) find.byKey(ValueKey('$name-102'))];
     for (var i = 1; i < controls.length; i++) {
@@ -1159,6 +1168,18 @@ void main() {
       expect(directory.probes, blocked == 'unsupported' ? 1 : 0);
     });
   }
+
+  testWidgets('search results follow the artwork switch without losing the selected tracks', (tester) async {
+    await trackList(tester, search: true);
+    final art = await enableArtwork(tester, 'Song A', '17');
+    await tap(tester, 'Select tracks');
+    await tap(tester, 'Song A');
+    await app.trackArtwork.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(art, findsNothing);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(tester.widget<ListTile>(rowWithTitle('Song A')).tileColor, isNotNull);
+  });
 
   for (final search in [false, true]) {
     testWidgets('sweeping tracks restores checks on reversal and cancellation (search: $search)', (tester) async {

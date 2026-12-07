@@ -12,8 +12,12 @@ class FakeLibrary {
   final String caps;
   final bool refuseDerivedFrom;
   final criteria = <String>[];
+  int pending = 0;
+  int peak = 0;
+  final List<String>? albums;
+  final List<String> objects;
 
-  FakeLibrary({this.caps = _minimCaps, this.refuseDerivedFrom = false});
+  FakeLibrary({this.caps = _minimCaps, this.refuseDerivedFrom = false, this.albums, this.objects = _objects});
 
   static const _minimCaps = 'upnp:class,dc:title,dc:creator,upnp:artist,upnp:album,upnp:genre,dc:date,res,'
       '@refID,upnp:artist[@role="AlbumArtist"],upnp:artist[@role="Composer"]';
@@ -36,11 +40,28 @@ class FakeLibrary {
 
   late final client = MockClient((req) async {
     final action = req.headers['SOAPACTION']!.split('#').last.replaceAll('"', '');
+    if (action == 'Search' || action == 'GetFeatureList') {
+      pending++;
+      if (pending > peak) peak = pending;
+      await Future<void>.delayed(Duration.zero);
+      pending--;
+    }
     final body = XmlDocument.parse(req.body);
     String arg(String n) => body.descendantElements.firstWhere((e) => e.name.local == n).innerText;
+    String result(Iterable<String> hits, int total) =>
+        '<Result>${const HtmlEscape().convert(wrapDidlLite(hits.join()))}</Result>'
+        '<NumberReturned>${hits.length}</NumberReturned><TotalMatches>$total</TotalMatches>';
     String out;
     if (action == 'GetSearchCapabilities') {
       out = '<SearchCaps>${const HtmlEscape().convert(caps)}</SearchCaps>';
+    } else if (action == 'GetFeatureList') {
+      const features = '<Features><Feature name="CONTAINER_SHORTCUTS"><shortcutlist>'
+          '<shortcut name="MUSIC_ALBUMS" objectID="42"/></shortcutlist></Feature></Features>';
+      out = '<FeatureList>${albums == null ? '' : const HtmlEscape().convert(features)}</FeatureList>';
+    } else if (action == 'Browse') {
+      expect(arg('ObjectID'), '42');
+      final start = int.parse(arg('StartingIndex'));
+      out = result(albums!.skip(start).take(1), albums!.length);
     } else {
       final c = arg('SearchCriteria');
       criteria.add(c);
@@ -54,14 +75,12 @@ class FakeLibrary {
       }
       final cls = RegExp(r'derivedfrom "([^"]+)"').firstMatch(c)?.group(1);
       final word = RegExp(r'contains "([^"]+)"').firstMatch(c)!.group(1)!.toLowerCase();
-      final hits = _objects.where((o) {
+      final hits = objects.where((o) {
         final e = XmlDocument.parse(o).rootElement;
         final klass = e.childElements.firstWhere((x) => x.name.local == 'class').innerText;
         return (cls == null || klass.startsWith(cls)) && e.innerText.toLowerCase().contains(word);
       });
-      final didl = wrapDidlLite(hits.join());
-      out = '<Result>${const HtmlEscape().convert(didl)}</Result>'
-          '<NumberReturned>${hits.length}</NumberReturned><TotalMatches>${hits.length}</TotalMatches>';
+      out = result(hits, hits.length);
     }
     return http.Response.bytes(
         utf8.encode('<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
@@ -71,7 +90,9 @@ class FakeLibrary {
         headers: {'content-type': 'text/xml; charset="utf-8"'});
   });
 
-  LibrarySearch get search => LibrarySearch(ContentDirectory(
+  LibrarySearch get search => LibrarySearch(directory);
+
+  ContentDirectory get directory => ContentDirectory(
       SoapClient(client),
       UpnpService(
         deviceUdn: 'uuid:library',
@@ -80,7 +101,7 @@ class FakeLibrary {
         controlUrl: Uri.parse('http://s/cd'),
         eventSubUrl: Uri.parse('http://s/ev'),
         scpdUrl: Uri.parse('http://s/scpd'),
-      )));
+      ));
 }
 
 void main() {
@@ -140,6 +161,44 @@ void main() {
     final r = await lib.search.search('cherkasky');
     expect(r.artists.map((a) => a.title), ['Shura Cherkassky']);
     expect(r.tracks.map((t) => t.id), ['t1', 't2']);
+  });
+
+  test('Gerbera finds complete albums across pages and avoids multi-field counts and searches', () async {
+    String album(String id, String artist) => '<container id="$id" parentID="42">'
+        '<dc:title>$artist - Season</dc:title><upnp:class>object.container.album.musicAlbum</upnp:class></container>';
+    final lib = FakeLibrary(
+      albums: [album('1', 'Other Väth'), album('2', 'Sven Väth'), album('3', 'Sven Väth')],
+      objects: [
+        album('fragment', 'Sven Väth'),
+        '<item id="track" parentID="2"><dc:title>Song</dc:title><upnp:artist>Sven Väth</upnp:artist>'
+            '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>',
+      ],
+    );
+    final device = UpnpDevice.parseAll(
+        '<root><device><UDN>uuid:library</UDN><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+        '<manufacturer>Gerbera Contributors</manufacturer><modelName>Gerbera</modelName></device></root>',
+        Uri.parse('http://s/description.xml')).single;
+    final search = MediaServer(device, lib.directory).search;
+    final [single, full] = await Future.wait([
+      search.search('väth'),
+      MediaServer(device, lib.directory).search.search('Sven Väth'),
+    ]);
+    expect(lib.peak, 1);
+    expect(single.albums.map((a) => a.id), ['1', '2', '3']);
+    expect(full.albums.map((a) => a.id), ['2', '3']);
+    expect(full.tracks.map((t) => t.id), ['track']);
+    expect(lib.criteria, everyElement(contains('derivedfrom')));
+    expect(lib.criteria, everyElement(isNot(contains(' or '))));
+    expect(lib.criteria, everyElement(isNot(contains(LibrarySearch.albumClass))));
+  });
+
+  test('Gerbera without an album shortcut keeps individual field searches even without classes', () async {
+    final lib = FakeLibrary(refuseDerivedFrom: true);
+    final r = await LibrarySearch(lib.directory, isGerbera: true).search('Berg Cherkassky');
+    expect(lib.peak, 1);
+    expect(r.albums.map((a) => a.id), ['al1']);
+    expect(r.tracks.map((t) => t.id), ['t1']);
+    expect(lib.criteria, everyElement(isNot(contains(' or '))));
   });
 
   test('a server refusing derivedfrom is searched without classes', () async {

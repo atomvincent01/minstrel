@@ -46,7 +46,7 @@ class MediaServer {
   MediaServer(this.device, this.contentDirectory, {this.via, this.homeId});
 
   /// Searches the whole library, where the server supports it.
-  late final search = LibrarySearch(contentDirectory);
+  late final search = LibrarySearch(contentDirectory, isGerbera: device.isGerbera);
 
   String get udn => device.udn;
   String get name => device.friendlyName;

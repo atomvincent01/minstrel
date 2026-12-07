@@ -1,5 +1,7 @@
 import 'dart:collection';
 
+import 'package:xml/xml.dart';
+
 import 'didl.dart';
 import 'device.dart';
 import 'protocol_info.dart';
@@ -293,6 +295,22 @@ class ContentDirectory {
 
     await visit(containerId);
     return tracks;
+  }
+
+  /// Container IDs are server-specific and independent of translated folder names.
+  Future<String?> containerShortcut(String name) async {
+    final xml = (await _invoke('GetFeatureList', const {}))['FeatureList'];
+    if (xml == null || xml.trim().isEmpty) return null;
+    try {
+      final root = XmlDocument.parse(xml).rootElement;
+      for (final shortcut in root.descendants$('shortcut')) {
+        final id = shortcut.attr('objectID')?.trim();
+        if (shortcut.attr('name') == name && id != null && id.isNotEmpty && id != '0') return id;
+      }
+    } on XmlException {
+      // Some devices return an incomplete optional feature list.
+    }
+    return null;
   }
 
   Future<String> searchCapabilities() async =>

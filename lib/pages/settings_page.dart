@@ -121,7 +121,7 @@ class _SettingsPageState extends State<SettingsPage> {
           PreferenceSwitch(
             preference: _app.trackArtwork,
             title: 'Show track artwork',
-            subtitle: 'Show a thumbnail next to each track in albums, folders and the playlist editor',
+            subtitle: 'Show thumbnails in albums, folders, search results and the playlist editor',
           ),
           PreferenceSwitch(
             preference: _app.serverPlaylists,
