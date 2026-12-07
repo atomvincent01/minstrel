@@ -55,10 +55,28 @@ class RendererOutput implements Output {
 
   QueueRepeat _repeat = QueueRepeat.off;
 
+  void Function(List<QueueEntry>, int)? onOrderChanged;
+
+  bool get nativeShuffle => _session is RendererHeldQueue && (_session as RendererHeldQueue).supportsShuffle;
+
+  /// Probe before deciding whether to randomise an album on the phone.
+  Future<bool> prepareNativeShuffle() async {
+    if (renderer.strategy != QueueStrategy.wiim) return false;
+    await _ensureSession();
+    return nativeShuffle;
+  }
+
+  Future<void> setNativeShuffle(bool on) => (_session as RendererHeldQueue).setShuffle(on);
+
   Future<RendererQueue> _ensureSession() async {
     if (_session != null) return _session!;
     final s = await renderer.createQueue();
     await _applyRepeat(s);
+    if (s is RendererHeldQueue && s.nativeShuffle) {
+      s.onOrderChanged = (entries, index) {
+        if (identical(_session, s)) onOrderChanged?.call(entries, index);
+      };
+    }
     _sub = s.status.listen(_onStatus);
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) => _extrapolate());
     return _session = s;
@@ -97,9 +115,13 @@ class RendererOutput implements Output {
 
   @override
   Future<void> load(List<QueueEntry> entries, int index,
-      {Duration position = Duration.zero, bool play = true}) async {
+      {Duration position = Duration.zero, bool play = true, bool shuffle = false}) async {
     final s = await _ensureSession();
-    await s.playQueue(entries, startIndex: index);
+    if (s is RendererHeldQueue && s.nativeShuffle) {
+      await s.playQueue(entries, startIndex: index, shuffle: shuffle);
+    } else {
+      await s.playQueue(entries, startIndex: index);
+    }
     if (position > Duration.zero) await _seekOncePlaying(s, position);
     if (!play) await s.pause();
   }
@@ -124,9 +146,10 @@ class RendererOutput implements Output {
   }
 
   @override
-  Future<List<QueueEntry>?> attach(List<QueueEntry> saved) async {
+  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false}) async {
     final s = await _ensureSession();
-    return await s.attach(saved) ? s.queue : null;
+    final attached = s is RendererHeldQueue ? await s.attach(saved, shuffle: shuffle) : await s.attach(saved);
+    return attached ? s.queue : null;
   }
 
   @override

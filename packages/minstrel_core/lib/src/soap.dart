@@ -30,9 +30,28 @@ class SoapClient {
 
   /// Action names from a service description. Argument and state-variable
   /// names can resemble actions and do not advertise support for them.
-  Future<Set<String>> actionNames(Uri scpdUrl) async {
-    final bytes = await _http.readBytes(scpdUrl).timeout(timeout);
-    final root = XmlDocument.parse(utf8.decode(bytes)).rootElement;
+  Future<Set<String>> actionNames(Uri scpdUrl, {bool retryOnDisconnect = false}) async {
+    final timer = Stopwatch()..start();
+    http.Response response;
+    try {
+      response = await _http.get(scpdUrl).timeout(timeout);
+    } on http.ClientException {
+      final remaining = timeout - timer.elapsed;
+      if (!retryOnDisconnect || remaining <= Duration.zero) rethrow;
+      // A pooled connection can be stale even with a Connection: close header.
+      final fresh = http.Client();
+      try {
+        response = await fresh.get(scpdUrl).timeout(remaining);
+      } finally {
+        fresh.close();
+      }
+    }
+    // readBytes also throws ClientException for HTTP errors. Keep those
+    // outside the transport retry, along with XML and capability checks.
+    if (response.statusCode >= 400) {
+      throw http.ClientException('Service description returned ${response.statusCode}', scpdUrl);
+    }
+    final root = XmlDocument.parse(utf8.decode(response.bodyBytes)).rootElement;
     final actions = root.child('actionList')?.children$('action') ?? const <XmlElement>[];
     return actions.map((e) => e.childText('name')).whereType<String>().toSet();
   }

@@ -145,12 +145,24 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
     final on = shuffleMode != AudioServiceShuffleMode.none;
     if (on == _shuffled || (on && !_modesOffered)) return;
+    final out = _output;
+    if (on) _unshuffled = List.of(_entries);
+    final native = _loaded && out is RendererOutput && out.nativeShuffle;
+    if (native) {
+      await out.setNativeShuffle(on);
+      if (!identical(out, _output)) return;
+    }
     _shuffled = on;
-    onModes?.call(_repeat, _shuffled);
+    onModes?.call(_repeat, on);
+    if (native) {
+      if (!on) _unshuffled = const [];
+      _publish(out.state);
+      _saveSoon();
+      return;
+    }
     final current = _currentEntry;
     final List<QueueEntry> order;
     if (on) {
-      _unshuffled = List.of(_entries);
       order = _shuffledAround(current, _entries);
     } else {
       order = matchOrder(_unshuffled, _entries);
@@ -224,6 +236,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _lastIndex = index;
     if (!_shuffled || _repeat != QueueRepeat.all || _reordering || _entries.length < 3) return;
     if (last != _entries.length - 1 || index != 0) return;
+    if (_output case RendererOutput(nativeShuffle: true)) return;
     final current = _entries[0];
     unawaited(_reorder(_shuffledAround(current, _entries), current));
   }
@@ -378,6 +391,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _publish(localOutput.state);
   }
 
+  Future<List<QueueEntry>?> _attach(Output out) => out is RendererOutput
+      ? out.attach(_entries, shuffle: _shuffled)
+      : out.attach(_entries);
+
   /// Makes [out] the output and follows whatever it's already playing; if
   /// it's playing nothing we know, the current queue stays pending on it.
   Future<void> adopt(Output out) async {
@@ -388,7 +405,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       outputListenable.value = out;
       _listen();
     }
-    final q = await out.attach(_entries);
+    final q = await _attach(out);
     if (q != null) {
       _pendingIndex = -1;
       _setEntries(q);
@@ -396,10 +413,23 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _publish(out.state);
   }
 
+  Future<void> _loadOutput(List<QueueEntry> entries, int index,
+      {Duration position = Duration.zero, bool fresh = false}) async {
+    final out = _output;
+    if (_shuffled && out is RendererOutput && (fresh ? out.nativeShuffle : await out.prepareNativeShuffle())) {
+      // A restored or transferred queue may already be shuffled. Upload its
+      // original order so the device can undo shuffle without a second load.
+      final original = fresh ? entries : matchOrder(_unshuffled, entries);
+      await out.load(original, fresh ? index : original.indexOf(entries[index]), position: position, shuffle: true);
+    } else {
+      await out.load(entries, index, position: position);
+    }
+  }
+
   Future<void> _loadPending([int? index]) async {
     _restoredFrom = null;
     try {
-      await _output.load(
+      await _loadOutput(
         _entries,
         (index ?? _pendingIndex).clamp(0, _entries.length - 1),
         position: index == null ? _pendingPosition : Duration.zero,
@@ -416,8 +446,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_shuffled) {
       // Shuffled: the track asked for first, then the rest at random.
       _unshuffled = r.entries;
-      final first = r.entries.isEmpty ? null : r.entries[r.index];
-      r = _Resolved(_shuffledAround(first, r.entries), 0, r.unplayable, r.needRelay);
+      final out = _output;
+      if (r.entries.isNotEmpty && !(out is RendererOutput && await out.prepareNativeShuffle())) {
+        r = _Resolved(_shuffledAround(r.entries[r.index], r.entries), 0, r.unplayable, r.needRelay);
+      }
     }
     skipped = r.unplayable;
     needRelay = r.needRelay;
@@ -437,7 +469,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       await _output.stop();
       return;
     }
-    await _output.load(r.entries, r.index);
+    await _loadOutput(r.entries, r.index, fresh: true);
   }
 
   /// Inserts [items] right after the current track. Returns how many were
@@ -626,7 +658,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // Follow what the new output plays only if that can't replace a queue
     // the user is in the middle of.
     if (items.isEmpty || (!wasLoaded && _restoredFrom == next.id)) {
-      final q = await next.attach(_entries);
+      final q = await _attach(next);
       if (q != null) {
         _pendingIndex = -1;
         _setEntries(q);
@@ -671,7 +703,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     if (r.entries.isEmpty) return;
     if (play) {
       _pendingIndex = -1;
-      await _output.load(r.entries, r.index, position: position);
+      await _loadOutput(r.entries, r.index, position: position);
     } else {
       // Paused or not yet started: move it over, start when asked.
       _pendingIndex = r.index;
@@ -681,6 +713,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _listen() {
+    final out = _output;
+    if (out is RendererOutput) {
+      out.onOrderChanged = (entries, index) {
+        if (!identical(out, _output)) return;
+        _setEntries(entries);
+        _publish(out.state, at: index);
+      };
+    }
     _sub = _output.states.listen(_publish);
     unawaited(_output.setRepeat(_repeat).catchError((Object _) {}));
     _followVolume();

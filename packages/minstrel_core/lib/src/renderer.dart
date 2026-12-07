@@ -45,7 +45,7 @@ class MediaRenderer {
   final StreamMagicControl? streamMagic;
   final http.Client _http;
   final WiimQueueBackend Function()? _wiim;
-  bool? _supportsWiim;
+  ({bool supported, bool shuffle})? _wiimSupport;
 
   List<ProtocolInfo>? _sinks;
   bool? _supportsSetNext;
@@ -125,7 +125,7 @@ class MediaRenderer {
       ? QueueStrategy.openHome
       : playlistExtension != null
           ? QueueStrategy.playlistExtension
-          : _wiim != null && _supportsWiim != false
+          : _wiim != null && _wiimSupport?.supported != false
               ? QueueStrategy.wiim
               : QueueStrategy.avTransport;
 
@@ -170,8 +170,9 @@ class MediaRenderer {
         );
       case QueueStrategy.wiim:
         final backend = _wiim!();
-        if (_supportsWiim ??= await backend.supported()) {
-          return RendererHeldQueue(backend, pollInterval: pollInterval);
+        final support = _wiimSupport ??= await backend.supported();
+        if (support.supported) {
+          return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle);
         }
         continue plain;
       plain:
