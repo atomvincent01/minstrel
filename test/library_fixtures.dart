@@ -44,8 +44,8 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   }
 }
 
-String container(String id, String title, {String cls = 'object.container.album.musicAlbum'}) =>
-    '<container id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class></container>';
+String container(String id, String title, {String cls = 'object.container.album.musicAlbum', String tags = ''}) =>
+    '<container id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class>$tags</container>';
 
 String track(String id, String title, {String cls = 'object.item.audioItem.musicTrack', String album = 'Album'}) =>
     '<item id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class>'

@@ -602,15 +602,28 @@ class ContainerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final album = container.upnpClass.startsWith(LibrarySearch.albumClass);
+    if (!album) return _tile(album: false, showDetails: true);
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppServices.instance.albumDetails,
+      builder: (_, showDetails, _) => _tile(album: true, showDetails: showDetails),
+    );
+  }
+
+  Widget _tile({required bool album, required bool showDetails}) {
     final subtitle = [
       if (container.composer != null && container.composer != container.title) container.composer!,
       if (container.performer != null && container.performer != container.title) container.performer!,
       if (container.date != null) container.date!.split('-').first,
     ].join(' · ');
+    final hasDetails = showDetails && subtitle.isNotEmpty;
     return ListTile(
+      minTileHeight: album ? (hasDetails ? 64 : 60) : null,
+      minVerticalPadding: album && hasDetails ? 10 : null,
+      horizontalTitleGap: album ? 12 : null,
       leading: CoverArt(container.albumArt, placeholder: placeholder),
       title: Text(container.title),
-      subtitle: subtitle.isEmpty ? null : Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: hasDetails ? Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         if (container.childCount != null) Text('${container.childCount}'),
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: onMore),

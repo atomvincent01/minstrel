@@ -116,6 +116,11 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'Shuffle and repeat',
             subtitle: 'Buttons on the player, the lock screen and in the car',
           ),
+          PreferenceSwitch(
+            preference: _app.albumDetails,
+            title: 'Show album details',
+            subtitle: 'Show artist and year below the album title',
+          ),
           TrackDetailsSettings(preference: _app.trackDetails),
           PreferenceSwitch(
             preference: _app.trackArtwork,

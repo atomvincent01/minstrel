@@ -159,6 +159,49 @@ void main() {
     });
   }
 
+  testWidgets('album details are optional without changing server titles, covers or folders', (tester) async {
+    const title = 'Artist - Record';
+    const tags = '<upnp:artist>Artist</upnp:artist><dc:date>1997-01-01</dc:date>';
+    directory.root
+      ..clear()
+      ..addAll(didl([
+        container('album', title, tags: tags),
+        container('other', 'Other album', tags: tags),
+        container('folder', 'Folder', cls: DidlContainer.folderClass, tags: tags),
+      ]));
+    await browse(tester);
+    final album = find.widgetWithText(ContainerTile, title);
+    final folder = find.widgetWithText(ContainerTile, 'Folder');
+    final art = find.descendant(of: album, matching: find.byType(CoverArt));
+    final more = find.descendant(of: album, matching: find.byType(IconButton));
+    final nextArt = find.descendant(of: find.widgetWithText(ContainerTile, 'Other album'), matching: find.byType(CoverArt));
+    final details = find.text('Artist · 1997');
+    expect(details, findsNWidgets(3));
+    final height = tester.getSize(album).height;
+    expect(height, lessThan(tester.getSize(folder).height));
+    void checkLayout({required double gap}) {
+      expect(tester.getSize(art), const Size.square(48));
+      expect(tester.getTopLeft(nextArt).dy - tester.getBottomLeft(art).dy, gap);
+      expect(tester.getTopLeft(find.text(title)).dx - tester.getTopRight(art).dx, 12);
+      expect(tester.getSize(more).height, greaterThanOrEqualTo(48));
+    }
+
+    checkLayout(gap: 16);
+
+    addTearDown(() => services.albumDetails.setEnabled(true));
+    await services.albumDetails.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: folder, matching: details), findsOneWidget);
+    expect(details, findsOneWidget);
+    expect(tester.getSize(album).height, lessThan(height));
+    checkLayout(gap: 12);
+    await services.prefs.reload();
+    expect(services.prefs.getBool('showAlbumDetails'), isFalse);
+    await services.albumDetails.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(details, findsNWidgets(3));
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   for (final breadcrumb in [false, true]) {
     testWidgets('return to the same album beyond page one (breadcrumb: $breadcrumb)', (tester) async {
       directory.root

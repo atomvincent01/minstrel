@@ -39,6 +39,7 @@ mixin AppPreferences {
   SharedPreferences get prefs;
 
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
+  late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
