@@ -105,6 +105,8 @@ class _SettingsPageState extends State<SettingsPage> {
           const Divider(),
           const _OfflineCache(),
           const Divider(),
+          SecondLineSettings(albums: _app.albumDetails, tracks: _app.trackDetails),
+          const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
           PreferenceSwitch(
             preference: _app.playFromHereOnTap,
@@ -116,12 +118,6 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'Shuffle and repeat',
             subtitle: 'Buttons on the player, the lock screen and in the car',
           ),
-          PreferenceSwitch(
-            preference: _app.albumDetails,
-            title: 'Show album details',
-            subtitle: 'Show artist and year below the album title',
-          ),
-          TrackDetailsSettings(preference: _app.trackDetails),
           PreferenceSwitch(
             preference: _app.trackArtwork,
             title: 'Show track artwork',
@@ -148,6 +144,20 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
+class SecondLineSettings extends StatelessWidget {
+  final BoolPreference albums;
+  final TrackDetailsPreference tracks;
+
+  const SecondLineSettings({super.key, required this.albums, required this.tracks});
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        const ListTile(title: Text('Second line in lists'), dense: true),
+        PreferenceSwitch(preference: albums, title: 'Albums', subtitle: 'Artist and year'),
+        TrackDetailsSettings(preference: tracks),
+      ]);
+}
+
 class TrackDetailsSettings extends StatelessWidget {
   final TrackDetailsPreference preference;
 
@@ -159,8 +169,8 @@ class TrackDetailsSettings extends StatelessWidget {
         builder: (context, _) => Column(children: [
           PreferenceSwitch(
             preference: preference.enabled,
-            title: 'Show track details',
-            subtitle: 'Add a second line to tracks in lists',
+            title: 'Tracks',
+            subtitle: 'Choose which fields to show below the track title',
           ),
           if (preference.enabled.value)
             for (final entry in preference.fields.entries)
