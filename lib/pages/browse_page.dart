@@ -482,7 +482,12 @@ Future<bool> playTracks(BuildContext context, List<DidlItem> items, int start) a
 Future<void> switchOutputAsking(BuildContext context, Output out) async {
   final player = AppServices.instance.player;
   final messenger = ScaffoldMessenger.of(context);
-  await player.switchOutput(out);
+  try {
+    await player.switchOutput(out);
+  } on Object catch (error) {
+    if (context.mounted) messenger.showSnackBar(SnackBar(content: Text('Could not switch to ${out.name}: $error')));
+    return;
+  }
   var offer = RelayOffer.declined;
   if (player.needRelay.isNotEmpty && context.mounted) {
     offer = await offerRelay(context);

@@ -120,6 +120,7 @@ QueueEntry queueEntryFromMetadata(Uri uri, String metadata, {String? serverUdn})
   return QueueEntry(
     DidlItem(
       serverUdn: serverUdn,
+      refId: i?.refId,
       id: i?.id ?? '',
       parentId: i?.parentId ?? '',
       title: (i?.title.isNotEmpty ?? false) ? i!.title : _titleFromUri(uri),

@@ -33,16 +33,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   WiimQueueBackend(this._soap, this.service, this.transport);
 
   Future<({bool supported, bool shuffle})> supported() async {
-    try {
-      final actions = await _soap.actionNames(service.scpdUrl, retryOnDisconnect: true);
-      return (supported: actions.containsAll(_actions), shuffle: actions.contains('GetQueueLoopMode'));
-    } on Exception {
-      return (supported: false, shuffle: false);
-    }
+    final actions = await _soap.actionNames(service.scpdUrl, retryOnDisconnect: true, missingIsEmpty: true);
+    return (supported: actions.containsAll(_actions), shuffle: actions.contains('GetQueueLoopMode'));
   }
 
   Future<Map<String, String>> _call(String action, [Map<String, Object> args = _named]) =>
-      _soap.invoke(service.controlUrl, service.serviceType, action, args);
+      _soap.invoke(service.controlUrl, service.serviceType, action, args,
+          retryOnDisconnect: const {'BrowseQueue', 'GetQueueIndex', 'GetQueueLoopMode'}.contains(action));
 
   // Metadata is text within the PlayList XML. SoapClient escapes the outer
   // QueueContext separately. Preserve the artwork routing in QueueEntry.didl.
@@ -99,10 +96,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
 
   Future<List<PlaylistEntry>> _browse() async {
     final xml = (await _call('BrowseQueue'))['QueueContext'];
-    if (xml == null || xml.trim().isEmpty) return [];
+    if (xml == null) throw const FormatException('Missing WiiM queue context');
+    if (xml.trim().isEmpty) return [];
     final root = XmlDocument.parse(xml).rootElement;
     final tracks = root.child('Tracks');
-    if (root.name.local != 'PlayList' || root.childText('ListName') != _name || tracks == null) return [];
+    if (root.name.local != 'PlayList' || root.childText('ListName') != _name || tracks == null) {
+      throw const FormatException('Invalid WiiM queue');
+    }
     final result = <PlaylistEntry>[];
     for (final child in tracks.childElements) {
       final uri = Uri.tryParse(child.childText('URL') ?? '');
@@ -275,13 +275,29 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   @override
   Future<PlaylistPoll> poll() async {
     final state = await transport.transportState();
+    if (_tracks.isEmpty) return PlaylistPoll(state, Duration.zero, null);
     final pos = await transport.positionInfo();
     final index = await _queueIndex();
     final uri = pos.trackUri;
     // WiiM may retain the old queue while another input is playing.
-    final matches = index >= 0 &&
-        (uri == null || uri.isEmpty ? _started : normaliseUri(uri) == normaliseUri(_tracks[index].uri.toString()));
+    final track = index < 0 ? null : _tracks[index];
+    final matches = track != null && (uri == null || uri.isEmpty
+        ? _started || state == TransportState.stopped || _hasAudioResource(pos.trackMetadata, track.uri.toString())
+        : normaliseUri(uri) == normaliseUri(track.uri.toString()) || _hasAudioResource(track.metadata, uri));
     return PlaylistPoll(state, pos.position ?? Duration.zero, pos.duration,
         currentId: matches ? _tracks[index].id : -1, currentUri: uri);
+  }
+
+  // An external queue can retain all formats offered by the server.
+  static bool _hasAudioResource(String? metadata, String uri) {
+    if (metadata == null || metadata.isEmpty) return false;
+    try {
+      final item = parseDidlLite(metadata).whereType<DidlItem>().firstOrNull;
+      final target = normaliseUri(uri);
+      return item != null && item.resources.any((r) =>
+          (r.mimeType?.startsWith('audio/') ?? true) && normaliseUri(r.uri.toString()) == target);
+    } on XmlException {
+      return false;
+    }
   }
 }

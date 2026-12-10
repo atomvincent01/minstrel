@@ -25,6 +25,7 @@ import 'playback/audio_handler.dart';
 import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
+import 'playback/renderer_recovery.dart';
 
 typedef LastPlaylistDestination = ({List<String> path, String playlist, String playlistTitle});
 
@@ -82,6 +83,7 @@ class AppServices with AppPreferences {
   final http.Client http_;
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
+  late final rendererRecovery = RendererRecovery(registry, player);
   @override
   final SharedPreferences prefs;
   final Homes homes;
@@ -155,6 +157,7 @@ class AppServices with AppPreferences {
     AppLifecycleListener(onResume: () async {
       // iOS may have taken back the sockets while the app was suspended.
       unawaited(Platform.isIOS ? instance.registry.reopen() : instance.registry.refresh());
+      instance.rendererRecovery.resumed();
       // The network may have changed meanwhile: on arriving home, use the
       // home address rather than going out and back in.
       instance.homes.proxy.recheck();
@@ -169,7 +172,8 @@ class AppServices with AppPreferences {
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
     await instance._restoreQueue();
-    instance._watchOutput();
+    instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
+    instance.rendererRecovery.start();
     await instance._startDiscovery();
   }
 
@@ -424,27 +428,6 @@ class AppServices with AppPreferences {
         ],
       );
 
-  /// Leaves a renderer that discovery has dropped (the phone left home, or
-  /// the player was switched off), after a few seconds' grace in case it is
-  /// only being found again on a new network.
-  void _watchOutput() {
-    Timer? grace;
-    registry.changes.listen((_) {
-      // Discovery notices the interfaces moving before anything else does.
-      unawaited(relay.recheck());
-      final out = player.output;
-      if (out.isLocal || registry.renderer(out.id) != null) {
-        grace?.cancel();
-        grace = null;
-        return;
-      }
-      grace ??= Timer(const Duration(seconds: 4), () {
-        grace = null;
-        if (player.output.id == out.id && registry.renderer(out.id) == null) unawaited(player.dropOutput());
-      });
-    });
-  }
-
   Future<void> _reconnect(String udn, {Duration within = const Duration(minutes: 1)}) async {
     var renderer = registry.renderer(udn);
     if (renderer == null) {
@@ -517,8 +500,8 @@ class AppServices with AppPreferences {
   /// Output for a given id: `local` or a renderer UDN.
   Output? outputFor(String id) {
     if (id == 'local') return player.localOutput;
-    if (id == player.output.id) return player.output;
     final r = registry.renderer(id);
+    if (id == player.output.id && r?.strategy != QueueStrategy.wiim) return player.output;
     return r == null ? null : RendererOutput(r);
   }
 }

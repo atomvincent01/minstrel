@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
 
 import 'openhome.dart';
 import 'queue_snapshot.dart';
@@ -148,27 +151,42 @@ class RendererHeldQueue implements RendererQueue {
   }
 
   @override
-  Future<bool> attach(List<QueueEntry> saved, {bool? shuffle}) => _serial(() async {
+  Future<bool> attach(List<QueueEntry> saved, {bool? shuffle, bool? includeStopped}) => _serial(() async {
         final list = await backend.readList();
-        if (list.isEmpty) return false;
-        final p = await backend.poll();
-        final uris = [for (final e in list) normaliseUri(e.uri.toString())];
-        final base = _findSlice(saved, uris);
-        // A WiiM can retain an old CurrentQueue while another source plays.
-        // Never fill it on reconnect or adopt it from a partial match.
         final batch = backend is BatchPlaylistBackend;
-        if (batch && (base != 0 || saved.length != list.length || !list.any((e) => e.id == p.currentId))) {
-          return false;
+        if (list.isEmpty && (!batch || includeStopped == null)) return false;
+        final p = await backend.poll();
+        if (batch) {
+          final idle = p.state == TransportState.stopped || p.state == TransportState.noMediaPresent;
+          if (includeStopped == false && idle) return false;
+          // CurrentQueue can survive a source switch. GetQueueIndex alone
+          // can't prove that its track is the one AVTransport is playing.
+          if (p.state == TransportState.unknown || !list.any((e) => e.id == p.currentId)) {
+            if (includeStopped != null && !idle) {
+              throw StateError('The WiiM is playing from an unconfirmed source.');
+            }
+            return false;
+          }
         }
-        if (supportsShuffle) {
+        if (nativeShuffle && batch) {
           final device = backend as BatchPlaylistBackend;
           await device.readMode();
           _shuffle = device.shuffled || (_repeat == QueueRepeat.one && (shuffle ?? _shuffle));
         }
+        if (_status.isClosed) return false;
+        final base = batch && list.length != saved.length
+            ? -1
+            : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
+        if (batch) _stopped = true; // Let the observed device handle its own repeat mode.
         _needsOrder = false;
         final generation = ++_generation;
         if (base >= 0) {
           _queue = List.of(saved);
+          if (batch) {
+            for (final (i, track) in list.indexed) {
+              _queue[i] = saved[i].withRendererMetadata(track.metadata);
+            }
+          }
           _base = base;
         } else {
           // Changed elsewhere since we saved it: the renderer's list wins.
@@ -183,7 +201,7 @@ class RendererHeldQueue implements RendererQueue {
         _index = _base + (at >= 0 ? at : 0);
         _unknownPolls = 0;
         _emit(RendererStatus(
-            state: p.state, index: _index, position: p.position, duration: p.duration));
+            state: p.state, index: _index, position: p.position, duration: p.duration ?? _queue[_index].item.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
         if (!batch && base >= 0) unawaited(_fill(generation));
@@ -515,8 +533,13 @@ class RendererHeldQueue implements RendererQueue {
           p.state == TransportState.stopped && wasPlaying && !_stopped) {
         unawaited(_ended());
       }
-    } on Object {
-      // Transient; try again next poll.
+    } on Object catch (error) {
+      // The playlist can change while the renderer is still reachable.
+      // Signal loss of the device only for an unanswered network request.
+      if (backend is BatchPlaylistBackend && !_last.connectionLost &&
+          (error is TimeoutException || error is http.ClientException || error is SocketException)) {
+        _emit(_last.copyWith(connectionLost: true));
+      }
     } finally {
       _polling = false;
     }

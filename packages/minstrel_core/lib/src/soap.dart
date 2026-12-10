@@ -28,26 +28,35 @@ class SoapClient {
 
   SoapClient(this._http, {this.timeout = const Duration(seconds: 15)});
 
-  /// Action names from a service description. Argument and state-variable
-  /// names can resemble actions and do not advertise support for them.
-  Future<Set<String>> actionNames(Uri scpdUrl, {bool retryOnDisconnect = false}) async {
+  Future<http.Response> _request(Future<http.Response> Function(Duration) send,
+      [Future<http.Response> Function(Duration)? retry]) async {
+    if (retry == null) return send(timeout);
     final timer = Stopwatch()..start();
-    http.Response response;
     try {
-      response = await _http.get(scpdUrl).timeout(timeout);
+      return await send(timeout);
     } on http.ClientException {
       final remaining = timeout - timer.elapsed;
-      if (!retryOnDisconnect || remaining <= Duration.zero) rethrow;
+      if (remaining <= Duration.zero) rethrow;
+      return retry(remaining);
+    }
+  }
+
+  /// Action names from a service description. Argument and state-variable
+  /// names can resemble actions and do not advertise support for them.
+  Future<Set<String>> actionNames(Uri scpdUrl, {bool retryOnDisconnect = false, bool missingIsEmpty = false}) async {
+    Future<http.Response> retry(Duration remaining) async {
       // A pooled connection can be stale even with a Connection: close header.
       final fresh = http.Client();
       try {
-        response = await fresh.get(scpdUrl).timeout(remaining);
+        return await fresh.get(scpdUrl).timeout(remaining);
       } finally {
         fresh.close();
       }
     }
+    final response = await _request((within) => _http.get(scpdUrl).timeout(within), retryOnDisconnect ? retry : null);
     // readBytes also throws ClientException for HTTP errors. Keep those
     // outside the transport retry, along with XML and capability checks.
+    if (missingIsEmpty && (response.statusCode == 404 || response.statusCode == 410)) return {};
     if (response.statusCode >= 400) {
       throw http.ClientException('Service description returned ${response.statusCode}', scpdUrl);
     }
@@ -62,8 +71,9 @@ class SoapClient {
     Uri controlUrl,
     String serviceType,
     String action,
-    Map<String, Object> args,
-  ) async {
+    Map<String, Object> args, {
+    bool retryOnDisconnect = false,
+  }) async {
     final body = StringBuffer()
       ..write('<?xml version="1.0" encoding="utf-8"?>')
       ..write('<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
@@ -72,7 +82,7 @@ class SoapClient {
     args.forEach((k, v) => body.write('<$k>${xmlEscape('$v')}</$k>'));
     body.write('</u:$action></s:Body></s:Envelope>');
 
-    final response = await _http
+    Future<http.Response> send(Duration within) => _http
         .post(
           controlUrl,
           headers: {
@@ -84,7 +94,8 @@ class SoapClient {
           },
           body: utf8.encode(body.toString()),
         )
-        .timeout(timeout);
+        .timeout(within);
+    final response = await _request(send, retryOnDisconnect ? send : null);
 
     // Decode as UTF-8 regardless of headers; many devices omit the charset.
     final text = utf8.decode(response.bodyBytes, allowMalformed: true);

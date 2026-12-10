@@ -14,6 +14,7 @@ class RendererOutput implements Output {
   RendererQueue? _session;
   StreamSubscription<RendererStatus>? _sub;
   final _states = BehaviorSubject<OutputState>.seeded(OutputState.idle);
+  final connectionLost = ValueNotifier<bool>(false);
   Timer? _tick;
   DateTime _statusAt = DateTime.now();
 
@@ -83,6 +84,8 @@ class RendererOutput implements Output {
   }
 
   void _onStatus(RendererStatus s) {
+    connectionLost.value = s.connectionLost;
+    if (s.connectionLost) return;
     _statusAt = DateTime.now();
     final queueLength = _session?.queue.length ?? 0;
     _states.add(OutputState(
@@ -146,10 +149,19 @@ class RendererOutput implements Output {
   }
 
   @override
-  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false}) async {
+  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) async {
     final s = await _ensureSession();
-    final attached = s is RendererHeldQueue ? await s.attach(saved, shuffle: shuffle) : await s.attach(saved);
-    return attached ? s.queue : null;
+    // A selection probe must not adopt a plain AVTransport fallback:
+    // attaching to that strategy can write its next track.
+    if (includeStopped != null && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
+      return null;
+    }
+    final attached = s is RendererHeldQueue
+        ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped)
+        : await s.attach(saved);
+    if (!attached) return null;
+    _onStatus(s.current);
+    return s.queue;
   }
 
   @override
@@ -279,6 +291,7 @@ class RendererOutput implements Output {
     _tick?.cancel();
     await _sub?.cancel();
     await _session?.dispose();
+    connectionLost.dispose();
     await _states.close();
   }
 }
