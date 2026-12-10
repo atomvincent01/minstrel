@@ -37,19 +37,16 @@ class _ConnectionLossDialogState extends State<ConnectionLossDialog> {
       return;
     }
     if (name == null) return;
-    final german = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'de';
     final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: Text(german ? 'Verbindung verloren' : 'Connection lost'),
-          content: Text(german
-              ? 'Minstrel versucht weiter, die Verbindung zu $name wiederherzustellen.'
-              : 'Minstrel will keep trying to reconnect to $name.'),
+          title: const Text('Connection lost'),
+          content: Text('Minstrel will keep trying to reconnect to $name.'),
           actions: [
-            TextButton(onPressed: widget.disconnect, child: Text(german ? 'Verbindung beenden' : 'Disconnect')),
+            TextButton(onPressed: widget.disconnect, child: const Text('Disconnect')),
           ],
         ),
       ),

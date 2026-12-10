@@ -22,10 +22,11 @@ void main() {
     ));
     notice.value = 'WiiM Ultra';
     await tester.pumpAndSettle();
-    expect(find.textContaining('WiiM Ultra'), findsOneWidget);
+    expect(find.text('Connection lost'), findsOneWidget);
+    expect(find.text('Minstrel will keep trying to reconnect to WiiM Ultra.'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Verbindung beenden'), findsOneWidget);
+    expect(find.text('Disconnect'), findsOneWidget);
 
     navigator.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Other page'))));
     await tester.pumpAndSettle();
@@ -39,7 +40,7 @@ void main() {
 
     notice.value = 'WiiM Ultra';
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Verbindung beenden'));
+    await tester.tap(find.text('Disconnect'));
     await tester.pumpAndSettle();
     expect(disconnects, 1);
     expect(find.byType(AlertDialog), findsNothing);

@@ -100,6 +100,8 @@ void main() {
       await tester.pump();
     }
     expect(done, isTrue);
+    // The lookup can finish after the last pump. Rebuild with its result.
+    await tester.pump();
     expect(starts, [0]);
   }
 
