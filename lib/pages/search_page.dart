@@ -4,7 +4,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import '../app_services.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
-import '../widgets/playing_track.dart';
+import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/track_info.dart';
 import 'browse_page.dart';
@@ -73,11 +73,16 @@ class _SearchPageState extends State<SearchPage> {
   void _open(DidlContainer c) => Navigator.push(
         context,
         MaterialPageRoute<void>(
-            builder: (_) => BrowsePage(server: widget.server, containerId: c.id, title: c.title)),
+            builder: (_) => BrowsePage.forContainer(server: widget.server, container: c)),
       );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: AppServices.instance.trackArtwork,
+        builder: _buildPage,
+      );
+
+  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
     final r = _result;
     return Scaffold(
       appBar: AppBar(
@@ -107,7 +112,11 @@ class _SearchPageState extends State<SearchPage> {
                   'Several words narrow it down: "haydn symphony 94".')
               : r.isEmpty && !_searching
                   ? _Message('Nothing found for "$_query".')
-                  : PlayingTrackList(tracks: r.tracks, builder: (playingIndex) => ListView(
+                  : PlaylistTrackList(
+                      key: ObjectKey(r),
+                      server: widget.server,
+                      tracks: r.tracks,
+                      builder: (choice, playingIndex) => ListView(
                       children: [
                         if (r.artists.isNotEmpty) ...[
                           _Header('Artists', r.artists.length),
@@ -122,6 +131,8 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
+                              showArtwork: trackArtwork,
+                              playlistChoice: choice(t, i),
                               playing: i == playingIndex,
                               trackDetails: AppServices.instance.trackDetails,
                               // One result plays alone; the rest of the list
@@ -129,6 +140,7 @@ class _SearchPageState extends State<SearchPage> {
                               onTap: () => playTracks(context, [t], 0),
                               onMore: () => showQueueActions(context,
                                   title: t.title,
+                                  track: t,
                                   playNowLabel: 'Play',
                                   playNow: () => playTracks(context, [t], 0),
                                   fromHere: () async => r.tracks.sublist(i),

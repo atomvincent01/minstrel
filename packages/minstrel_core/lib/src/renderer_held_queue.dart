@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
 
 import 'openhome.dart';
 import 'queue_snapshot.dart';
@@ -60,7 +63,11 @@ abstract interface class PlaylistBackend {
 /// A device that accepts a whole list and starts it at a specified position.
 abstract interface class BatchPlaylistBackend implements PlaylistBackend {
   Future<List<int>> load(List<QueueEntry> entries, int startIndex);
-  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply});
+  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false});
+  bool get hasStableIds;
+  bool get shuffled;
+  Future<void> readMode();
+  Future<({List<int> ids, int index})> readOrder();
 }
 
 /// A queue held by the renderer itself. The renderer advances through the
@@ -74,6 +81,15 @@ abstract interface class BatchPlaylistBackend implements PlaylistBackend {
 class RendererHeldQueue implements RendererQueue {
   final PlaylistBackend backend;
   final Duration pollInterval;
+  final bool nativeShuffle;
+  bool _shuffle = false;
+  bool _changingOrder = false;
+  bool _needsOrder = false;
+
+  /// A native mode change can move the playing occurrence without a skip.
+  void Function(List<QueueEntry>, int)? onOrderChanged;
+  bool get supportsShuffle => nativeShuffle && backend is BatchPlaylistBackend &&
+      (backend as BatchPlaylistBackend).hasStableIds;
 
   /// Upper bound on tracks sent to the renderer at once; many renderers cap
   /// their playlists at around 1000.
@@ -101,7 +117,7 @@ class RendererHeldQueue implements RendererQueue {
   Future<void> _tail = Future.value();
 
   RendererHeldQueue(this.backend,
-      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000});
+      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false});
 
   @override
   Stream<RendererStatus> get status => _status.stream;
@@ -124,31 +140,53 @@ class RendererHeldQueue implements RendererQueue {
   bool get _hasRoom => backend is BatchPlaylistBackend || _ids.length < maxLoaded;
 
   @override
-  Future<void> playQueue(List<QueueEntry> entries, {int startIndex = 0}) {
+  Future<void> playQueue(List<QueueEntry> entries, {int startIndex = 0, bool? shuffle}) {
     _generation++; // stop any fill in progress before queueing behind it
     return _serial(() async {
       _queue = List.of(entries);
+      _shuffle = shuffle ?? _shuffle;
       if (_queue.isEmpty) return backend.stop();
       await _load(startIndex.clamp(0, _queue.length - 1));
     });
   }
 
   @override
-  Future<bool> attach(List<QueueEntry> saved) => _serial(() async {
+  Future<bool> attach(List<QueueEntry> saved, {bool? shuffle, bool? includeStopped}) => _serial(() async {
         final list = await backend.readList();
-        if (list.isEmpty) return false;
-        final p = await backend.poll();
-        final uris = [for (final e in list) normaliseUri(e.uri.toString())];
-        final base = _findSlice(saved, uris);
-        // A WiiM can retain an old CurrentQueue while another source plays.
-        // Never fill it on reconnect or adopt it from a partial match.
         final batch = backend is BatchPlaylistBackend;
-        if (batch && (base != 0 || saved.length != list.length || !list.any((e) => e.id == p.currentId))) {
-          return false;
+        if (list.isEmpty && (!batch || includeStopped == null)) return false;
+        final p = await backend.poll();
+        if (batch) {
+          final idle = p.state == TransportState.stopped || p.state == TransportState.noMediaPresent;
+          if (includeStopped == false && idle) return false;
+          // CurrentQueue can survive a source switch. GetQueueIndex alone
+          // can't prove that its track is the one AVTransport is playing.
+          if (p.state == TransportState.unknown || !list.any((e) => e.id == p.currentId)) {
+            if (includeStopped != null && !idle) {
+              throw StateError('The WiiM is playing from an unconfirmed source.');
+            }
+            return false;
+          }
         }
+        if (nativeShuffle && batch) {
+          final device = backend as BatchPlaylistBackend;
+          await device.readMode();
+          _shuffle = device.shuffled || (_repeat == QueueRepeat.one && (shuffle ?? _shuffle));
+        }
+        if (_status.isClosed) return false;
+        final base = batch && list.length != saved.length
+            ? -1
+            : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
+        if (batch) _stopped = true; // Let the observed device handle its own repeat mode.
+        _needsOrder = false;
         final generation = ++_generation;
         if (base >= 0) {
           _queue = List.of(saved);
+          if (batch) {
+            for (final (i, track) in list.indexed) {
+              _queue[i] = saved[i].withRendererMetadata(track.metadata);
+            }
+          }
           _base = base;
         } else {
           // Changed elsewhere since we saved it: the renderer's list wins.
@@ -163,7 +201,7 @@ class RendererHeldQueue implements RendererQueue {
         _index = _base + (at >= 0 ? at : 0);
         _unknownPolls = 0;
         _emit(RendererStatus(
-            state: p.state, index: _index, position: p.position, duration: p.duration));
+            state: p.state, index: _index, position: p.position, duration: p.duration ?? _queue[_index].item.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
         if (!batch && base >= 0) unawaited(_fill(generation));
@@ -187,6 +225,7 @@ class RendererHeldQueue implements RendererQueue {
     _stopped = false;
     _moves++;
     _ids.clear();
+    _needsOrder = false;
     if (backend case final BatchPlaylistBackend batch) {
       _base = 0;
       _ids.addAll(await batch.load(_queue, start));
@@ -205,6 +244,14 @@ class RendererHeldQueue implements RendererQueue {
         position: Duration.zero,
         duration: _queue[start].item.duration));
     _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+    if (_shuffle && supportsShuffle) {
+      if (_repeat == QueueRepeat.one) {
+        // A transferred queue may have been shuffled on the previous output.
+        onOrderChanged?.call(queue, _index);
+      } else {
+        await _applyModes(backend as BatchPlaylistBackend);
+      }
+    }
     if (backend is! BatchPlaylistBackend) unawaited(_fill(generation));
   }
 
@@ -327,6 +374,51 @@ class RendererHeldQueue implements RendererQueue {
     });
   }
 
+  Future<void> setShuffle(bool on) => _serial(() async {
+        if (!supportsShuffle) throw UnsupportedError('Renderer does not support native shuffle');
+        final previous = _shuffle;
+        _shuffle = on;
+        try {
+          await _applyModes(backend as BatchPlaylistBackend);
+        } on Object {
+          if (!_needsOrder) _shuffle = previous;
+          rethrow;
+        }
+      });
+
+  Future<void> _applyModes(BatchPlaylistBackend batch) async {
+    // Repeat one temporarily takes precedence. The device returns to its
+    // original order and shuffles again when leaving that mode.
+    final shuffle = supportsShuffle && _shuffle && _repeat != QueueRepeat.one;
+    final apply = _ids.isNotEmpty;
+    _changingOrder = true;
+    _moves++;
+    try {
+      final changed = apply && batch.shuffled != shuffle;
+      await batch.setQueueRepeat(_repeat, apply: apply, shuffle: apply && shuffle);
+      _renderRepeats = true;
+      if (changed || _needsOrder) await _syncOrder(batch);
+    } finally {
+      _moves++;
+      _changingOrder = false;
+    }
+  }
+
+  Future<void> _syncOrder(BatchPlaylistBackend batch) async {
+    _needsOrder = true;
+    final (:ids, :index) = await batch.readOrder();
+    final entries = {for (final (i, id) in _ids.indexed) id: _queue[i]};
+    _queue = [for (final id in ids) entries[id]!];
+    _ids
+      ..clear()
+      ..addAll(ids);
+    _index = index;
+    _unknownPolls = 0;
+    _needsOrder = false;
+    _emit(_last.copyWith(index: index));
+    onOrderChanged?.call(queue, index);
+  }
+
   @override
   Future<void> setRepeat(QueueRepeat mode) => _serial(() async {
         _repeat = mode;
@@ -334,8 +426,7 @@ class RendererHeldQueue implements RendererQueue {
           if (backend case final BatchPlaylistBackend batch) {
             // Session setup can precede a read-only attach. Only change the
             // device after we have loaded or confirmed the current list.
-            await batch.setQueueRepeat(mode, apply: _ids.isNotEmpty);
-            _renderRepeats = true;
+            await _applyModes(batch);
           } else {
             _renderRepeats = await backend.setRepeat(mode == QueueRepeat.all);
           }
@@ -393,9 +484,24 @@ class RendererHeldQueue implements RendererQueue {
   Future<void> seek(Duration position) => backend.seek(position);
 
   Future<void> _poll() async {
-    if (_polling) return;
+    if (_polling || _changingOrder) return;
     _polling = true;
     try {
+      if (_needsOrder) {
+        try {
+          await _serial(() async {
+            if (_needsOrder) await _syncOrder(backend as BatchPlaylistBackend);
+          });
+        } on FormatException {
+          if (++_unknownPolls >= 3) {
+            _needsOrder = false;
+            _emit(_last.copyWith(detached: true));
+            _timer?.cancel();
+            _timer = null;
+          }
+          return;
+        }
+      }
       final moves = _moves;
       final p = await backend.poll();
       // We moved playback while asking: what came back may be from before.
@@ -427,8 +533,13 @@ class RendererHeldQueue implements RendererQueue {
           p.state == TransportState.stopped && wasPlaying && !_stopped) {
         unawaited(_ended());
       }
-    } on Object {
-      // Transient; try again next poll.
+    } on Object catch (error) {
+      // The playlist can change while the renderer is still reachable.
+      // Signal loss of the device only for an unanswered network request.
+      if (backend is BatchPlaylistBackend && !_last.connectionLost &&
+          (error is TimeoutException || error is http.ClientException || error is SocketException)) {
+        _emit(_last.copyWith(connectionLost: true));
+      }
     } finally {
       _polling = false;
     }

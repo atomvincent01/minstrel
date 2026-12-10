@@ -25,18 +25,55 @@ import 'playback/audio_handler.dart';
 import 'playback/output.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
+import 'playback/renderer_recovery.dart';
+
+typedef LastPlaylistDestination = ({List<String> path, String playlist, String playlistTitle});
+
+extension PlaylistDestinationPath on PlaylistDestination {
+  // Keep each folder ID next to its title, including read-only ancestors.
+  List<String> get folderPath => [
+    for (final part in [...ancestors, folder]) ...[part.id, part.title],
+  ];
+}
 
 mixin AppPreferences {
   SharedPreferences get prefs;
 
+  late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
+  late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+  late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
 
   /// Offer the demo music even with servers of one's own, and keep it: for
   /// trying the app, or testing it, at home. Hidden behind taps on the
   /// version in Settings.
   late final demoAlways = BoolPreference(prefs, 'demoAlways');
+
+  String _playlistDestinationKey(MediaServer server) =>
+      'playlistDestinationPath.${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+
+  LastPlaylistDestination? lastPlaylistDestination(MediaServer server) {
+    final value = prefs.get(_playlistDestinationKey(server));
+    if (value is! List || value.length < 4 || value.length.isOdd ||
+        value.any((part) => part is! String || part.isEmpty)) {
+      return null;
+    }
+    final [playlist, playlistTitle, ...path] = value.cast<String>();
+    return (path: path, playlist: playlist, playlistTitle: playlistTitle);
+  }
+
+  Future<void> rememberPlaylistDestination(MediaServer server, PlaylistDestination destination,
+      String playlist, String playlistTitle) async {
+    try {
+      final saved = await prefs.setStringList(_playlistDestinationKey(server),
+          [playlist, playlistTitle, ...destination.folderPath]);
+      if (!saved) debugPrint('Could not remember the playlist destination.');
+    } on Object catch (error) {
+      debugPrint('Could not remember the playlist destination: $error');
+    }
+  }
 }
 
 /// App-wide singletons, created once in main().
@@ -46,6 +83,7 @@ class AppServices with AppPreferences {
   final http.Client http_;
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
+  late final rendererRecovery = RendererRecovery(registry, player);
   @override
   final SharedPreferences prefs;
   final Homes homes;
@@ -119,6 +157,7 @@ class AppServices with AppPreferences {
     AppLifecycleListener(onResume: () async {
       // iOS may have taken back the sockets while the app was suspended.
       unawaited(Platform.isIOS ? instance.registry.reopen() : instance.registry.refresh());
+      instance.rendererRecovery.resumed();
       // The network may have changed meanwhile: on arriving home, use the
       // home address rather than going out and back in.
       instance.homes.proxy.recheck();
@@ -133,7 +172,8 @@ class AppServices with AppPreferences {
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
     await instance._restoreQueue();
-    instance._watchOutput();
+    instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
+    instance.rendererRecovery.start();
     await instance._startDiscovery();
   }
 
@@ -362,7 +402,7 @@ class AppServices with AppPreferences {
   Future<void> _restoreQueue() async {
     final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
     player.onSnapshot = (snap) {
-      file.writeAsString(snap.encode()).catchError((Object _) => file);
+      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value)).catchError((Object _) => file);
     };
     final QueueSnapshot? snap;
     try {
@@ -387,27 +427,6 @@ class AppServices with AppPreferences {
           for (final e in snap.entries) QueueEntry(e.item, e.resource.withUri(homes.proxy.rehome(e.resource.uri))),
         ],
       );
-
-  /// Leaves a renderer that discovery has dropped (the phone left home, or
-  /// the player was switched off), after a few seconds' grace in case it is
-  /// only being found again on a new network.
-  void _watchOutput() {
-    Timer? grace;
-    registry.changes.listen((_) {
-      // Discovery notices the interfaces moving before anything else does.
-      unawaited(relay.recheck());
-      final out = player.output;
-      if (out.isLocal || registry.renderer(out.id) != null) {
-        grace?.cancel();
-        grace = null;
-        return;
-      }
-      grace ??= Timer(const Duration(seconds: 4), () {
-        grace = null;
-        if (player.output.id == out.id && registry.renderer(out.id) == null) unawaited(player.dropOutput());
-      });
-    });
-  }
 
   Future<void> _reconnect(String udn, {Duration within = const Duration(minutes: 1)}) async {
     var renderer = registry.renderer(udn);
@@ -481,8 +500,8 @@ class AppServices with AppPreferences {
   /// Output for a given id: `local` or a renderer UDN.
   Output? outputFor(String id) {
     if (id == 'local') return player.localOutput;
-    if (id == player.output.id) return player.output;
     final r = registry.renderer(id);
+    if (id == player.output.id && r?.strategy != QueueStrategy.wiim) return player.output;
     return r == null ? null : RendererOutput(r);
   }
 }

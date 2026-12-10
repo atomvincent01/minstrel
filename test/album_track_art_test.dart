@@ -1,19 +1,23 @@
+import 'dart:io';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
+import 'package:minstrel/cache/cache_store.dart';
+import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/pages/browse_page.dart';
-import 'package:minstrel/playback/audio_handler.dart';
-import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel_core/minstrel_core.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library_fixtures.dart';
 
 class _Directory extends Fake implements ContentDirectory {
+  int? pageSize;
+  int? failAt;
+  final starts = <int>[];
   final tracks = didl([
     track('one', 'First'),
     track('two', 'Second'),
@@ -29,48 +33,41 @@ class _Directory extends Fake implements ContentDirectory {
 
   @override
   Future<BrowseResult> browse(String objectId,
-          {int start = 0, int count = 200, String filter = '*', String sort = ''}) async =>
-      browsePage(objectId == '0' ? root : tracks, start, count);
+          {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
+    starts.add(start);
+    if (start == failAt) throw StateError('Page unavailable');
+    return browsePage(objectId == '0' ? root : tracks, start, pageSize ?? count);
+  }
 
   @override
   Future<String> searchCapabilities() async => '';
 }
 
-class _Output extends Fake implements Output {
+class _Player extends LibraryTestPlayer {
+  final requests = <(List<String>, int)>[];
+
   @override
-  String get name => 'This device';
+  List<DidlItem> get needRelay => const [];
   @override
-  bool get isLocal => true;
+  List<DidlItem> get skipped => const [];
+  @override
+  Future<void> playItems(List<DidlItem> items, int start) async {
+    requests.add(([for (final item in items) item.title], start));
+  }
 }
 
-class _Player extends Fake implements MinstrelAudioHandler {
+class _Car extends Fake implements CarLibrary {
   @override
-  final mediaItem = BehaviorSubject<MediaItem?>.seeded(null);
-  @override
-  final playbackState = BehaviorSubject<PlaybackState>.seeded(PlaybackState());
-  @override
-  final queue = BehaviorSubject<List<MediaItem>>.seeded([]);
-  @override
-  List<QueueEntry> entries = const [];
-
-  void loadTracks(Iterable<DidlItem> items) {
-    entries = [for (final item in items) QueueEntry(item, item.resources.first)];
-    queue.add([for (final e in entries) MediaItem(id: e.resource.uri.toString(), title: e.item.title)]);
-  }
-
-  void report(int index, {bool playing = true, AudioProcessingState state = AudioProcessingState.ready}) {
-    playbackState.add(PlaybackState(queueIndex: index, playing: playing, processingState: state));
-  }
-
-  @override
-  final outputListenable = ValueNotifier<Output>(_Output());
-  @override
-  Output get output => outputListenable.value;
+  Future<void> remember(String udn, String containerId, String title, Uri? art) async {}
 }
 
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
+  final cache = CacheStore(Directory.systemTemp)..enabled = false;
+  @override
   final _Player player = _Player();
+  @override
+  final car = _Car();
   @override
   final SharedPreferences prefs;
 
@@ -80,45 +77,234 @@ class _Services extends Fake with AppPreferences implements AppServices {
 void main() {
   late _Services services;
   late _Directory directory;
-
-  final indicator = find.byType(PlayingBars);
-  Finder activeRow() => find.ancestor(of: indicator, matching: find.byType(ItemTile));
-
+  late MediaServer server;
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     services = _Services(await SharedPreferences.getInstance());
     AppServices.instance = services;
-    addTearDown(services.player.mediaItem.close);
-    addTearDown(services.player.playbackState.close);
-    addTearDown(services.player.queue.close);
-    addTearDown(services.player.outputListenable.dispose);
+    addTearDown(services.player.dispose);
   });
-
-  tearDown(() async {
-    services.player.report(0, playing: false);
-    services.player.loadTracks(const []);
-    await services.trackArtwork.setEnabled(false);
-  });
-
-  Future<void> openAlbum(WidgetTester tester, {String? secondTrack}) async {
+  setUp(() {
+    services.player.requests.clear();
     final device = UpnpDevice.parseAll(
         '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
         '<UDN>uuid:server</UDN><friendlyName>Library</friendlyName></device></root>',
         Uri.parse('http://server/description.xml')).single;
     directory = _Directory();
-    if (secondTrack != null) directory.tracks[1] = didl([secondTrack]).single;
-    final server = MediaServer(device, directory);
+    server = MediaServer(device, directory);
+  });
+
+  Future<void> browse(WidgetTester tester) async {
     await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: server.name)));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('The album'));
     await tester.pumpAndSettle();
   }
 
+  Future<void> tap(WidgetTester tester, String label) async {
+    await tester.tap(find.text(label));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enableFromHere() async {
+    await services.playFromHereOnTap.setEnabled(true);
+    addTearDown(() => services.playFromHereOnTap.setEnabled(false));
+  }
+
+  testWidgets('direct tap follows the saved preference and explicit Play still plays one', (tester) async {
+    await browse(tester);
+    await tap(tester, 'The album');
+    final requests = services.player.requests;
+    expect(services.playFromHereOnTap.value, isFalse);
+    await tap(tester, 'Second');
+    expect(requests.single.$1, ['Second']);
+    await enableFromHere();
+    await services.prefs.reload();
+    expect(services.prefs.getBool('playFromHereOnTap'), isTrue);
+    await tap(tester, 'Second');
+    expect(requests.last.$1, ['Second', 'Third']);
+    await tester.longPress(find.text('Second'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Play');
+    expect(requests.last.$1, ['Second']);
+    await tap(tester, 'Third');
+    expect(requests.last.$1, ['Third']);
+    expect(requests.map((r) => r.$2), [0, 0, 0, 0]);
+  });
+
+  for (final fail in [false, true]) {
+    testWidgets('playlist tap waits for the full tail from the right occurrence (page error: $fail)', (tester) async {
+      await enableFromHere();
+      directory.root.addAll(didl([container('mix', 'Mix', cls: DidlContainer.playlistClass)]));
+      directory.pageSize = 50;
+      if (fail) directory.failAt = 50;
+      directory.tracks
+        ..clear()
+        ..addAll(didl([
+          track('same', 'Repeated'), track('skip', 'Earlier'), track('same', 'Repeated'),
+          for (var i = 3; i < 108; i++) track('$i', 'Song $i'),
+        ]));
+      await browse(tester);
+      await tap(tester, 'Mix');
+      expect(directory.starts, [0, 0]);
+      await tester.tap(find.text('Repeated').last);
+      await tester.pumpAndSettle();
+      final requests = services.player.requests;
+      if (fail) {
+        expect(requests, isEmpty);
+        expect(find.text('Could not load all remaining tracks. Please try again.'), findsOneWidget);
+      } else {
+        expect(directory.starts, [0, 0, 50, 100]);
+        expect(requests.single.$1, ['Repeated', for (var i = 3; i < 108; i++) 'Song $i']);
+        expect(requests.single.$2, 0);
+      }
+    });
+  }
+
+  testWidgets('album details are optional without changing server titles, covers or folders', (tester) async {
+    const title = 'Artist - Record';
+    const tags = '<upnp:artist>Artist</upnp:artist><dc:date>1997-01-01</dc:date>';
+    directory.root
+      ..clear()
+      ..addAll(didl([
+        container('album', title, tags: tags),
+        container('other', 'Other album', tags: tags),
+        container('folder', 'Folder', cls: DidlContainer.folderClass, tags: tags),
+      ]));
+    await browse(tester);
+    final album = find.widgetWithText(ContainerTile, title);
+    final folder = find.widgetWithText(ContainerTile, 'Folder');
+    final art = find.descendant(of: album, matching: find.byType(CoverArt));
+    final more = find.descendant(of: album, matching: find.byType(IconButton));
+    final nextArt = find.descendant(of: find.widgetWithText(ContainerTile, 'Other album'), matching: find.byType(CoverArt));
+    final details = find.text('Artist · 1997');
+    expect(details, findsNWidgets(3));
+    final height = tester.getSize(album).height;
+    expect(height, lessThan(tester.getSize(folder).height));
+    void checkLayout({required double gap}) {
+      expect(tester.getSize(art), const Size.square(48));
+      expect(tester.getTopLeft(nextArt).dy - tester.getBottomLeft(art).dy, gap);
+      expect(tester.getTopLeft(find.text(title)).dx - tester.getTopRight(art).dx, 12);
+      expect(tester.getSize(more).height, greaterThanOrEqualTo(48));
+    }
+
+    checkLayout(gap: 16);
+
+    addTearDown(() => services.albumDetails.setEnabled(true));
+    await services.albumDetails.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: folder, matching: details), findsOneWidget);
+    expect(details, findsOneWidget);
+    expect(tester.getSize(album).height, lessThan(height));
+    checkLayout(gap: 12);
+    await services.prefs.reload();
+    expect(services.prefs.getBool('showAlbumDetails'), isFalse);
+    await services.albumDetails.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(details, findsNWidgets(3));
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  for (final breadcrumb in [false, true]) {
+    testWidgets('return to the same album beyond page one (breadcrumb: $breadcrumb)', (tester) async {
+      directory.root
+        ..clear()
+        ..addAll(didl([for (var i = 0; i < 160; i++) container('album-$i', 'Album $i')]));
+      await browse(tester);
+      final album = find.text('Album 123');
+      await tester.scrollUntilVisible(album, 450);
+      await tester.pumpAndSettle();
+      final list = Scrollable.of(tester.element(album));
+      final offset = list.position.pixels;
+      final top = tester.getTopLeft(album).dy;
+      expect(offset, greaterThan(0));
+      expect(directory.starts, [0, 100]);
+      await tap(tester, 'Album 123');
+      expect(find.text('First'), findsOneWidget);
+      expect(Scrollable.of(tester.element(find.text('First'))).position.pixels, 0);
+      // Simulate the covered list losing its position while the album is open.
+      list.position.jumpTo(0);
+      if (breadcrumb) {
+        server.playlistChanged('0', 'new-playlist');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Go back to'));
+        await tester.pumpAndSettle();
+        await tap(tester, server.name);
+        expect(directory.starts, [0, 100, 0, 0, 100]);
+      } else {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(directory.starts, [0, 100, 0]);
+      }
+      expect(list.mounted, isTrue);
+      expect(list.position.pixels, closeTo(offset, 0.1), reason: 'After return: ${list.position}');
+      expect(tester.getTopLeft(album).dy, closeTo(top, 0.1));
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
+  testWidgets('an open folder refreshes after a playlist write on the same server', (tester) async {
+    await browse(tester);
+    directory.root.addAll(didl([container('mix', 'New mix', cls: DidlContainer.playlistClass)]));
+    MediaServer(server.device, directory, homeId: 'other-home').playlistChanged('0', 'mix');
+    server.playlistChanged('unrelated-folder', 'mix');
+    await tester.pumpAndSettle();
+    expect(find.text('New mix'), findsNothing);
+    MediaServer(server.device, directory).playlistChanged('0', 'mix');
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('New mix'), findsOneWidget);
+  });
+
+  testWidgets('playlist rows match a unique sibling URL across short pages', (tester) async {
+    String entry(String id, String title, String source, {bool folder = false, String parent = '0'}) {
+      final tag = folder ? 'container' : 'item';
+      final type = folder ? DidlContainer.playlistClass : 'object.item.playlistItem';
+      return '<$tag id="$id" parentID="$parent"><dc:title>$title</dc:title><upnp:class>$type</upnp:class>'
+          '<res protocolInfo="http-get:*:audio/x-mpegurl:*" size="53">http://music/$source/file.m3u8</res></$tag>';
+    }
+    directory.pageSize = 2;
+    directory.root
+      ..clear()
+      ..addAll(didl([
+        entry('1', 'Kür…', 'a'),
+        entry('2', 'Other parent', 'a', parent: '9'),
+        entry('3', 'Kürzlich. gehört', 'a', folder: true),
+        entry('4', 'Separate file', 'b'),
+        entry('5', 'Two sources', 'c', folder: true),
+        entry('6', 'Copy 1', 'c'),
+        entry('7', 'Copy 2', 'c'),
+      ]));
+    await browse(tester);
+    expect(directory.starts, [0, 2, 4, 6]);
+    expect(find.text('Kür…'), findsNothing);
+    for (final title in ['Kürzlich. gehört', 'Other parent', 'Separate file', 'Two sources', 'Copy 1', 'Copy 2']) {
+      expect(find.text(title), findsOneWidget);
+    }
+    await tester.longPress(find.text('Kürzlich. gehört'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save a copy…'), findsOneWidget);
+    expect(find.text('Play now'), findsOneWidget);
+    expect(find.text('Edit playlist'), findsNothing);
+    expect(find.text('Delete playlist'), findsNothing);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.widgetWithText(ItemTile, 'Separate file'), matching: find.byTooltip('More')));
+    await tester.pumpAndSettle();
+    expect(find.text('Save a copy…'), findsOneWidget);
+    expect(find.text('Play now'), findsNothing);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Kürzlich. gehört');
+    expect(find.text('First'), findsOneWidget);
+  });
+
   testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {
-    await openAlbum(tester);
     final player = services.player;
+    addTearDown(() => player.loadTracks(const []));
     await services.trackArtwork.setEnabled(true);
+    addTearDown(() => services.trackArtwork.setEnabled(false));
+    await browse(tester);
+    await tap(tester, 'The album');
     final tracks = directory.tracks.whereType<DidlItem>().take(2);
+    final indicator = find.byType(PlayingBars);
+    Finder activeRow() => find.ancestor(of: indicator, matching: find.byType(ItemTile));
     player.loadTracks(tracks);
     player.report(0);
     await tester.pump();
@@ -139,39 +325,79 @@ void main() {
     expect(find.descendant(of: activeRow(), matching: find.byType(CoverArt)), findsNothing);
     player.report(1, playing: false);
     await tester.pumpAndSettle();
-    expect(indicator, findsNothing);
-    for (final state in [AudioProcessingState.buffering, AudioProcessingState.completed, AudioProcessingState.error]) {
-      player.report(1, state: state);
-      await tester.pump();
+    expect(find.descendant(of: indicator, matching: find.byIcon(Icons.pause_rounded)), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Paused')), findsWidgets);
+    expect(tester.widget<ItemTile>(activeRow()).item.title, 'First');
+    for (final state in [AudioProcessingState.loading, AudioProcessingState.buffering]) {
+      player.report(0, state: state, playing: state == AudioProcessingState.buffering);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: indicator, matching: find.byIcon(Icons.hourglass_empty_rounded)), findsOneWidget);
+      expect(tester.widget<ItemTile>(activeRow()).item.title, 'Second');
+    }
+    player.report(0);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.descendant(of: indicator, matching: find.byType(CustomPaint)), findsOneWidget);
+    for (final state in [AudioProcessingState.idle, AudioProcessingState.completed, AudioProcessingState.error]) {
+      player.report(0, state: state);
+      await tester.pumpAndSettle();
       expect(indicator, findsNothing);
     }
   });
 
-  testWidgets('a fresh listing distinguishes repeated tracks and ignores other servers', (tester) async {
+  testWidgets('playlist occurrences, album references and server boundaries identify one row', (tester) async {
+    final player = services.player;
+    addTearDown(() => player.loadTracks(const []));
     tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    final repeated = track('two', 'First').replaceFirst('/two.flac', '/one.flac');
-    await openAlbum(tester, secondTrack: repeated);
-    final player = services.player;
-    player.loadTracks(didl([repeated]).cast<DidlItem>());
+    Future<void> showEntry(String xml, {String? serverUdn}) async {
+      player.loadTracks(didl([xml], serverUdn: serverUdn).cast<DidlItem>());
+      await tester.pumpAndSettle();
+    }
+
+    const serverId = 'uuid:server';
+    final list = didl([
+      for (final id in ['first', 'second'])
+        track(id, 'Repeated')
+            .replaceFirst('parentID="p"', 'parentID="list" refID="song"')
+            .replaceFirst('/$id.flac', '/shared.flac'),
+    ], serverUdn: serverId).cast<DidlItem>();
+    final album = track('song', 'Repeated');
+    directory.tracks..clear()..addAll(list);
+    await browse(tester);
+    await tap(tester, 'The album');
+    final indicator = find.byType(PlayingBars);
     player.report(0);
-    await tester.pumpAndSettle();
+    await showEntry(list.last.rawXml, serverUdn: serverId);
     expect(indicator, findsOneWidget);
     expect(find.descendant(of: indicator, matching: find.byIcon(Icons.play_arrow_rounded)), findsOneWidget);
-    expect(tester.widget<ItemTile>(activeRow()).item.id, 'two');
-    final other = repeated.replaceFirst('192.168.1.9:9790/one.flac', 'other:9790/one.flac');
-    player.loadTracks(didl([other]).cast<DidlItem>());
-    await tester.pumpAndSettle();
+    final active = find.ancestor(of: indicator, matching: find.byType(ItemTile));
+    expect(tester.widget<ItemTile>(active).item.id, 'second');
+
+    // A restored entry can lack a server UDN. Both rows share one audio URL.
+    await showEntry(list.last.rawXml);
+    expect(tester.widget<ItemTile>(active).item.id, 'second');
+    final other = list.last.rawXml.replaceFirst('192.168.1.9:9790/shared.flac', 'other:9790/shared.flac');
+    await showEntry(other);
+    expect(indicator, findsNothing);
+
+    await showEntry(album, serverUdn: serverId);
+    expect(indicator, findsOneWidget);
+    await showEntry(list.last.rawXml, serverUdn: 'uuid:other');
     expect(indicator, findsNothing);
   });
 
-  testWidgets('opt-in artwork follows each track on a plain server folder with no subfolders', (tester) async {
-    await openAlbum(tester);
-
+  testWidgets('track artwork is optional in mixed folders and albums, with a header only in albums', (tester) async {
+    await browse(tester);
     Finder row(String title) => find.widgetWithText(ItemTile, title);
     Finder artwork(String title) => find.descendant(of: row(title), matching: find.byType(CoverArt));
 
+    final header = find.byWidgetPredicate((widget) => widget is CoverArt && widget.size == 160);
+    expect(artwork('Loose track'), findsNothing);
+    expect(header, findsNothing);
+    await tap(tester, 'The album');
+    expect(header, findsOneWidget);
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
     final compactHeight = tester.getSize(row('Third')).height;
     await services.trackArtwork.setEnabled(true);
@@ -188,10 +414,12 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(row('Loose track'), findsOneWidget);
-    expect(artwork('Loose track'), findsNothing);
-    await tester.tap(find.text('The album'));
-    await tester.pumpAndSettle();
+    expect(header, findsNothing);
+    expect(tester.widget<CoverArt>(artwork('Loose track')).uri, Uri.parse('http://192.168.1.9:9790/art/loose.jpg'));
+    expect(tester.getSize(artwork('Loose track')), const Size.square(32));
+    await tap(tester, 'The album');
     expect(artwork('First'), findsOneWidget);
+    expect(header, findsOneWidget);
     await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));

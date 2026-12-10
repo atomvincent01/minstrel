@@ -32,26 +32,24 @@ class WiimQueueBackend implements BatchPlaylistBackend {
 
   WiimQueueBackend(this._soap, this.service, this.transport);
 
-  Future<bool> supported() async {
-    try {
-      return (await _soap.actionNames(service.scpdUrl)).containsAll(_actions);
-    } on Exception {
-      return false;
-    }
+  Future<({bool supported, bool shuffle})> supported() async {
+    final actions = await _soap.actionNames(service.scpdUrl, retryOnDisconnect: true, missingIsEmpty: true);
+    return (supported: actions.containsAll(_actions), shuffle: actions.contains('GetQueueLoopMode'));
   }
 
   Future<Map<String, String>> _call(String action, [Map<String, Object> args = _named]) =>
-      _soap.invoke(service.controlUrl, service.serviceType, action, args);
+      _soap.invoke(service.controlUrl, service.serviceType, action, args,
+          retryOnDisconnect: const {'BrowseQueue', 'GetQueueIndex', 'GetQueueLoopMode'}.contains(action));
 
   // Metadata is text within the PlayList XML. SoapClient escapes the outer
   // QueueContext separately. Preserve the artwork routing in QueueEntry.didl.
-  String _context(List<QueueEntry> entries, {int startIndex = 0}) {
+  String _context(List<QueueEntry> entries, {int startIndex = 0, int idBase = 0}) {
     final tracks = StringBuffer();
     for (final (index, entry) in entries.indexed) {
       final n = index + 1;
       final didl = entry.item.resources.length > 1 ? itemXmlWithResource(entry.didl, entry.resource) : entry.didl;
       tracks.write('<Track$n><URL>${xmlEscape(entry.resource.uri.toString())}</URL>'
-          '<Metadata>${xmlEscape(didl)}</Metadata><Source>OnlineMusic</Source><Id>$n</Id></Track$n>');
+          '<Metadata>${xmlEscape(didl)}</Metadata><Source>OnlineMusic</Source><Id>${idBase + n}</Id></Track$n>');
     }
     return '<?xml version="1.0"?><PlayList><ListName>$_name</ListName><ListInfo>'
         '<QueueVersion>2.0</QueueVersion><Radio>0</Radio><SourceName>Local</SourceName><PicUrl></PicUrl>'
@@ -71,12 +69,16 @@ class WiimQueueBackend implements BatchPlaylistBackend {
       String context;
       while (true) {
         final start = offset == 0 && startIndex < end ? startIndex : 0;
-        context = _context(entries.sublist(offset, end), startIndex: start);
+        context = _context(entries.sublist(offset, end), startIndex: start, idBase: offset);
         if (end == offset + 1 || utf8.encode(xmlEscape(context)).length <= 14000) break;
         end = offset + (end - offset) ~/ 2;
       }
       if (offset == 0) {
         await _call('CreateQueue', {'QueueContext': context});
+        // CurrentQueue inherits the previous list's shuffle, even across
+        // sessions. Restore upload order before appending or addressing it.
+        if (shuffled) _loopMode = _loopMode == 2 ? 0 : 4;
+        await _applyLoopMode(_loopMode);
       } else {
         await _append(context, offset);
       }
@@ -87,26 +89,45 @@ class WiimQueueBackend implements BatchPlaylistBackend {
         normaliseUri(pair.$2.uri.toString()) != normaliseUri(entries[pair.$1].resource.uri.toString()))) {
       throw const FormatException('WiiM did not return the complete queue in order');
     }
-    _tracks.addAll(list);
+    _remember(list);
     await start(_tracks[startIndex].id);
     return [for (final track in _tracks) track.id];
   }
 
   Future<List<PlaylistEntry>> _browse() async {
     final xml = (await _call('BrowseQueue'))['QueueContext'];
-    if (xml == null || xml.trim().isEmpty) return [];
+    if (xml == null) throw const FormatException('Missing WiiM queue context');
+    if (xml.trim().isEmpty) return [];
     final root = XmlDocument.parse(xml).rootElement;
     final tracks = root.child('Tracks');
-    if (root.name.local != 'PlayList' || root.childText('ListName') != _name || tracks == null) return [];
+    if (root.name.local != 'PlayList' || root.childText('ListName') != _name || tracks == null) {
+      throw const FormatException('Invalid WiiM queue');
+    }
     final result = <PlaylistEntry>[];
     for (final child in tracks.childElements) {
       final uri = Uri.tryParse(child.childText('URL') ?? '');
       if (child.name.local != 'Track${result.length + 1}' || uri == null || !uri.hasScheme) {
         throw const FormatException('Invalid WiiM queue entry');
       }
-      result.add(PlaylistEntry(++_nextId, uri, child.childText('Metadata') ?? ''));
+      final id = int.tryParse(child.childText('Id') ?? '') ?? 0;
+      result.add(PlaylistEntry(id, uri, child.childText('Metadata') ?? ''));
     }
     return result;
+  }
+
+  // Older queues can have missing or repeated Ids. Keep them addressable
+  // by position, but never guess which duplicate moved during a shuffle.
+  @override
+  bool hasStableIds = true;
+
+  void _remember(List<PlaylistEntry> list) {
+    final ids = <int>{};
+    hasStableIds = list.every((e) => e.id > 0 && ids.add(e.id));
+    _nextId = 0;
+    for (final e in list) {
+      if (hasStableIds && e.id > _nextId) _nextId = e.id;
+      _tracks.add(hasStableIds ? e : PlaylistEntry(++_nextId, e.uri, e.metadata));
+    }
   }
 
   @override
@@ -114,7 +135,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     _started = false;
     _tracks.clear();
     try {
-      _tracks.addAll(await _browse());
+      _remember(await _browse());
     } on UpnpActionException catch (e) {
       if (e.code != 501) rethrow; // No CurrentQueue on an idle WiiM.
     }
@@ -153,7 +174,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     // Direction 1 inserts after the playing track on LinkPlay 5.2, ignoring
     // StartIndex. Append to the end, then move that occurrence by position.
     final end = _tracks.length;
-    await _append(_context([entry]), end);
+    await _append(_context([entry], idBase: _nextId), end);
     if (at != end) {
       await _call('MoveTracksInQueue', {..._named, 'IndexList': end + 1, 'ToIndex': at + 1});
     }
@@ -173,7 +194,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   Future<void> start(int id) async {
     await _call('PlayQueueWithIndex', {..._named, 'Index': _position(id)});
     _started = true;
-    await _applyLoopMode();
+    await _applyLoopMode(_loopMode);
   }
 
   @override
@@ -186,14 +207,47 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   @override
   Future<bool> jump(int from, int to, int toId) => startAt(to, toId);
 
-  Future<void> _applyLoopMode() async {
-    await _call('SetQueueLoopMode', {'LoopMode': _loopMode});
+  Future<void> _applyLoopMode(int mode) async {
+    await _call('SetQueueLoopMode', {'LoopMode': mode});
   }
 
   @override
-  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply}) async {
-    _loopMode = switch (mode) { QueueRepeat.off => 4, QueueRepeat.all => 0, QueueRepeat.one => 1 };
-    if (apply) await _applyLoopMode();
+  bool get shuffled => _loopMode == 2 || _loopMode == 3;
+
+  @override
+  Future<void> readMode() async {
+    final value = int.tryParse((await _call('GetQueueLoopMode', const {}))['LoopMode'] ?? '');
+    if (value == null || value < 0 || value > 4) throw const FormatException('Invalid WiiM loop mode');
+    _loopMode = value;
+  }
+
+  @override
+  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false}) async {
+    final next = switch (mode) {
+      QueueRepeat.off => shuffle ? 3 : 4,
+      QueueRepeat.all => shuffle ? 2 : 0,
+      QueueRepeat.one => 1,
+    };
+    if (apply) await _applyLoopMode(next);
+    _loopMode = next;
+  }
+
+  @override
+  Future<({List<int> ids, int index})> readOrder() async {
+    final requested = _loopMode;
+    await readMode();
+    if (requested != _loopMode) throw const FormatException('WiiM loop mode changed');
+    final expected = {for (final t in _tracks) t.id: normaliseUri(t.uri.toString())};
+    final list = await _browse();
+    if (list.length != _tracks.length || list.any((t) => expected.remove(t.id) != normaliseUri(t.uri.toString()))) {
+      throw const FormatException('WiiM returned a different queue');
+    }
+    final index = await _queueIndex();
+    if (index < 0) throw const FormatException('Invalid WiiM queue index');
+    _tracks
+      ..clear()
+      ..addAll(list);
+    return (ids: [for (final t in list) t.id], index: index);
   }
 
   @override
@@ -211,18 +265,39 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   @override
   Future<void> seek(Duration position) => transport.seek(position);
 
-  @override
-  Future<PlaylistPoll> poll() async {
-    final state = await transport.transportState();
-    final pos = await transport.positionInfo();
+  Future<int> _queueIndex() async {
     final queue = await _call('GetQueueIndex');
     final index = int.tryParse(queue['CurrentIndex'] ?? '') ?? 0;
     final count = int.tryParse(queue['TrackNums'] ?? '');
+    return count == _tracks.length && index > 0 && index <= _tracks.length ? index - 1 : -1;
+  }
+
+  @override
+  Future<PlaylistPoll> poll() async {
+    final state = await transport.transportState();
+    if (_tracks.isEmpty) return PlaylistPoll(state, Duration.zero, null);
+    final pos = await transport.positionInfo();
+    final index = await _queueIndex();
     final uri = pos.trackUri;
     // WiiM may retain the old queue while another input is playing.
-    final matches = count == _tracks.length && index > 0 && index <= _tracks.length &&
-        (uri == null || uri.isEmpty ? _started : normaliseUri(uri) == normaliseUri(_tracks[index - 1].uri.toString()));
+    final track = index < 0 ? null : _tracks[index];
+    final matches = track != null && (uri == null || uri.isEmpty
+        ? _started || state == TransportState.stopped || _hasAudioResource(pos.trackMetadata, track.uri.toString())
+        : normaliseUri(uri) == normaliseUri(track.uri.toString()) || _hasAudioResource(track.metadata, uri));
     return PlaylistPoll(state, pos.position ?? Duration.zero, pos.duration,
-        currentId: matches ? _tracks[index - 1].id : -1, currentUri: uri);
+        currentId: matches ? _tracks[index].id : -1, currentUri: uri);
+  }
+
+  // An external queue can retain all formats offered by the server.
+  static bool _hasAudioResource(String? metadata, String uri) {
+    if (metadata == null || metadata.isEmpty) return false;
+    try {
+      final item = parseDidlLite(metadata).whereType<DidlItem>().firstOrNull;
+      final target = normaliseUri(uri);
+      return item != null && item.resources.any((r) =>
+          (r.mimeType?.startsWith('audio/') ?? true) && normaliseUri(r.uri.toString()) == target);
+    } on XmlException {
+      return false;
+    }
   }
 }

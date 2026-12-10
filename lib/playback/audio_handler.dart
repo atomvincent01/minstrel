@@ -20,7 +20,7 @@ import 'system_volume.dart';
 /// screen and notification, headset buttons and (later) Android Auto and
 /// CarPlay. It owns the queue and drives whichever [Output] is active.
 class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
-  final LocalOutput localOutput = LocalOutput();
+  final LocalOutput localOutput;
   late Output _output = localOutput;
 
   /// Notifies when playback moves to a different output.
@@ -58,6 +58,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// replace it with what it's playing.
   String? _restoredFrom;
 
+  // An explicit choice supersedes an in-flight read of the previous renderer.
+  Object? _outputRequest;
+
   /// Receives the queue to save, a couple of seconds after it changes and
   /// periodically during playback.
   void Function(QueueSnapshot)? onSnapshot;
@@ -75,7 +78,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   DateTime _savedAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _savedIndex = -1;
 
-  MinstrelAudioHandler() {
+  MinstrelAudioHandler({LocalOutput? localOutput}) : localOutput = localOutput ?? LocalOutput() {
     _listen();
   }
 
@@ -145,12 +148,24 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
     final on = shuffleMode != AudioServiceShuffleMode.none;
     if (on == _shuffled || (on && !_modesOffered)) return;
+    final out = _output;
+    if (on) _unshuffled = List.of(_entries);
+    final native = _loaded && out is RendererOutput && out.nativeShuffle;
+    if (native) {
+      await out.setNativeShuffle(on);
+      if (!identical(out, _output)) return;
+    }
     _shuffled = on;
-    onModes?.call(_repeat, _shuffled);
+    onModes?.call(_repeat, on);
+    if (native) {
+      if (!on) _unshuffled = const [];
+      _publish(out.state);
+      _saveSoon();
+      return;
+    }
     final current = _currentEntry;
     final List<QueueEntry> order;
     if (on) {
-      _unshuffled = List.of(_entries);
       order = _shuffledAround(current, _entries);
     } else {
       order = matchOrder(_unshuffled, _entries);
@@ -224,6 +239,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _lastIndex = index;
     if (!_shuffled || _repeat != QueueRepeat.all || _reordering || _entries.length < 3) return;
     if (last != _entries.length - 1 || index != 0) return;
+    if (_output case RendererOutput(nativeShuffle: true)) return;
     final current = _entries[0];
     unawaited(_reorder(_shuffledAround(current, _entries), current));
   }
@@ -304,9 +320,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   bool get _loaded => _output.state.index >= 0;
   int get _currentIndex => _loaded ? _output.state.index : _pendingIndex;
+  String? get restoredOutputId => _output.isLocal && hasPendingQueue && _restoredFrom != localOutput.id
+      ? _restoredFrom
+      : null;
 
   QueueSnapshot snapshot() => QueueSnapshot(
-        outputId: _output.id,
+        outputId: restoredOutputId ?? _output.id,
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
@@ -358,48 +377,86 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// phone left the home network. The queue stays where the renderer last
   /// was, paused: nothing starts playing on the phone by itself.
   Future<void> dropOutput() async {
-    if (_output.isLocal) return;
-    final prev = _output;
-    final index = _currentIndex;
-    final position = _loaded ? prev.state.position : _pendingPosition;
-    final items = [for (final e in _entries) e.item];
-    await _sub?.cancel();
-    // It can't be reached; don't wait on it to say goodbye.
-    unawaited(prev.dispose().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((_) {}));
-    _output = localOutput;
-    outputListenable.value = localOutput;
-    _listen();
-    final r = _resolve(items, index < 0 ? 0 : index, await localOutput.sinks(), local: true);
-    skipped = r.unplayable;
-    needRelay = r.needRelay;
-    _setEntries(r.entries);
-    _pendingIndex = r.entries.isEmpty ? -1 : r.index;
-    _pendingPosition = position;
-    _publish(localOutput.state);
+    final request = _outputRequest = Object();
+    _restoredFrom = null;
+    try {
+      if (_output.isLocal) {
+        _saveSoon();
+        return;
+      }
+      final sinks = await localOutput.sinks();
+      if (_outputRequest != request) return;
+      final position = _loaded ? _output.state.position : _pendingPosition;
+      final r = _resolve([for (final e in _entries) e.item], _currentIndex, sinks, local: true);
+      _leftOutSwitch = null;
+      await _carryOver(localOutput, r, position, false);
+    } finally {
+      if (_outputRequest == request) _outputRequest = null;
+    }
   }
 
-  /// Makes [out] the output and follows whatever it's already playing; if
-  /// it's playing nothing we know, the current queue stays pending on it.
-  Future<void> adopt(Output out) async {
-    if (out.id != _output.id) {
-      await _sub?.cancel();
-      if (!_output.isLocal) await _output.dispose();
-      _output = out;
-      outputListenable.value = out;
-      _listen();
+  /// Reconnects to the saved or selected renderer at its rediscovered
+  /// address. Keep the current output until the new session answers.
+  Future<bool> adopt(Output out, {bool userSelected = false}) async {
+    final previous = _output;
+    if ((!userSelected && _outputRequest != null) || (restoredOutputId ?? previous.id) != out.id || identical(out, previous)) {
+      if (!identical(out, previous)) _release(out);
+      return false;
     }
-    final q = await out.attach(_entries);
-    if (q != null) {
-      _pendingIndex = -1;
-      _setEntries(q);
+    final request = _outputRequest = Object();
+    try {
+      final native = previous is RendererOutput && previous.renderer.strategy == QueueStrategy.wiim;
+      final before = _entries;
+      final attached = await _prepareOutput(out, follow: !native, includeStopped: true);
+      if (_outputRequest != request || (previous.isLocal && restoredOutputId != out.id)) return false;
+      if (!identical(before, _entries)) return false;
+      if (native && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) {
+        throw StateError('The native queue on ${previous.name} is unavailable.');
+      }
+      final position = _loaded ? previous.state.position : _pendingPosition;
+      _restoredFrom = null;
+      _leftOutSwitch = null;
+      skipped = needRelay = const [];
+      _showQueue(out, attached ?? _entries, attached == null ? _currentIndex : -1, position);
+      return true;
+    } catch (error) {
+      if (userSelected || (error is! Exception && error is! StateError)) rethrow;
+      debugPrint('Reconnecting to ${out.id} failed: $error');
+      return false;
+    } finally {
+      if (_outputRequest == request) _outputRequest = null;
+      if (!identical(out, _output)) _release(out);
     }
-    _publish(out.state);
+  }
+
+  Future<List<QueueEntry>?> _prepareOutput(Output out, {required bool follow, required bool includeStopped}) async {
+    if (out is! RendererOutput) return follow ? await out.attach(_entries) : null;
+    // On a fresh session this only remembers the mode. Setting it after
+    // attachment would send a command to a queue we are just observing.
+    await out.setRepeat(_repeat);
+    final wiim = out.renderer.strategy == QueueStrategy.wiim;
+    if (!wiim && !follow) return null;
+    return out.attach(_entries, shuffle: _shuffled, includeStopped: wiim ? includeStopped : null);
+  }
+
+  Future<void> _loadOutput(List<QueueEntry> entries, int index,
+      {Duration position = Duration.zero, bool fresh = false}) async {
+    final out = _output;
+    if (_shuffled && out is RendererOutput && (fresh ? out.nativeShuffle : await out.prepareNativeShuffle())) {
+      // A restored or transferred queue may already be shuffled. Upload its
+      // original order so the device can undo shuffle without a second load.
+      final original = fresh ? entries : matchOrder(_unshuffled, entries);
+      await out.load(original, fresh ? index : original.indexOf(entries[index]), position: position, shuffle: true);
+    } else {
+      await out.load(entries, index, position: position);
+    }
   }
 
   Future<void> _loadPending([int? index]) async {
+    _outputRequest = null;
     _restoredFrom = null;
     try {
-      await _output.load(
+      await _loadOutput(
         _entries,
         (index ?? _pendingIndex).clamp(0, _entries.length - 1),
         position: index == null ? _pendingPosition : Duration.zero,
@@ -412,12 +469,16 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Plays [items] starting at [start], choosing for each the resource the
   /// current output can play. Items with none are left out of the queue.
   Future<void> playItems(List<DidlItem> items, int start) async {
+    _outputRequest = null;
+    _restoredFrom = null;
     var r = _resolve(items, start, await _output.sinks(), local: _output.isLocal);
     if (_shuffled) {
       // Shuffled: the track asked for first, then the rest at random.
       _unshuffled = r.entries;
-      final first = r.entries.isEmpty ? null : r.entries[r.index];
-      r = _Resolved(_shuffledAround(first, r.entries), 0, r.unplayable, r.needRelay);
+      final out = _output;
+      if (r.entries.isNotEmpty && !(out is RendererOutput && await out.prepareNativeShuffle())) {
+        r = _Resolved(_shuffledAround(r.entries[r.index], r.entries), 0, r.unplayable, r.needRelay);
+      }
     }
     skipped = r.unplayable;
     needRelay = r.needRelay;
@@ -428,7 +489,6 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // position when the queue changes never catches up, however correct the
     // index we send afterwards.
     _pendingIndex = r.entries.isEmpty ? -1 : r.index;
-    _restoredFrom = null;
     _setEntries(r.entries);
     // Queue and position belong together: published apart, the car shows the
     // new queue against the old index.
@@ -437,7 +497,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       await _output.stop();
       return;
     }
-    await _output.load(r.entries, r.index);
+    await _loadOutput(r.entries, r.index, fresh: true);
   }
 
   /// Inserts [items] right after the current track. Returns how many were
@@ -600,54 +660,63 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Resources are chosen again, since the new output may accept
   /// different formats.
   ///
-  /// When nothing is playing here, [next] is first asked what it's already
-  /// playing: the queue we left on it before a restart, or something
-  /// another app or phone started. Then that is followed instead.
+  /// Follow an active native WiiM queue even when this phone has its own
+  /// queue. Other outputs keep the usual handoff.
   Future<void> switchOutput(Output next) async {
-    if (next.id == _output.id) return;
     final prev = _output;
-    final wasLoaded = _loaded;
-    final wasPlaying = prev.state.playing;
-    final index = _currentIndex;
-    final position = wasLoaded ? prev.state.position : _pendingPosition;
-    final items = [for (final e in _entries) e.item];
-
-    await _sub?.cancel();
-    try {
-      await prev.stop();
-    } on Object {
-      // The old renderer may already be gone.
+    if (!identical(prev, next) && prev.id == next.id &&
+        prev is RendererOutput && prev.renderer.strategy == QueueStrategy.wiim) {
+      await adopt(next, userSelected: true);
+      return;
     }
-    if (!prev.isLocal) await prev.dispose();
-    _output = next;
-    outputListenable.value = next;
-    _listen();
-
-    // Follow what the new output plays only if that can't replace a queue
-    // the user is in the middle of.
-    if (items.isEmpty || (!wasLoaded && _restoredFrom == next.id)) {
-      final q = await next.attach(_entries);
-      if (q != null) {
-        _pendingIndex = -1;
-        _setEntries(q);
-        _publish(next.state);
+    final restoring = _restoredFrom == next.id;
+    final request = _outputRequest = Object();
+    _restoredFrom = null;
+    var selected = false;
+    try {
+      if (prev.id == next.id) {
+        _saveSoon();
         return;
       }
-    }
-    if (items.isEmpty) return;
+      final attached = await _prepareOutput(next,
+          follow: _entries.isEmpty || (!_loaded && restoring), includeStopped: !prev.state.playing);
+      if (_outputRequest != request) return;
 
-    final r = _resolve(items, index, await next.sinks(), local: next.isLocal);
-    skipped = r.unplayable;
-    needRelay = r.needRelay;
-    // Kept so that agreeing to the relay afterwards can bring back what was
-    // left out (see [carryOverLeftOut]).
-    _leftOutSwitch =
-        r.needRelay.isEmpty ? null : (items: items, index: index, position: position, playing: wasPlaying);
-    // The track that was playing is among them: start nothing yet, rather
-    // than the next track at this one's position, until the question about
-    // the relay is answered.
-    final currentLeftOut = index >= 0 && index < items.length && r.needRelay.contains(items[index]);
-    await _carryOver(r, position, wasPlaying && !currentLeftOut);
+      final index = _currentIndex;
+      final position = _loaded ? prev.state.position : _pendingPosition;
+      final playing = prev.state.playing;
+      final items = [for (final e in _entries) e.item];
+      final transfer = attached == null && items.isNotEmpty
+          ? _resolve(items, index, await next.sinks(), local: next.isLocal)
+          : null;
+      if (_outputRequest != request) return;
+      try {
+        // On return the phone must show the transferred queue as pending.
+        if (prev.isLocal) {
+          await prev.clear();
+        } else {
+          await prev.stop();
+        }
+      } on Object {
+        // The old renderer may already be gone.
+      }
+      if (_outputRequest != request) return;
+      selected = true;
+      _leftOutSwitch = null;
+      if (transfer == null) {
+        skipped = needRelay = const [];
+        _showQueue(next, attached ?? _entries, attached == null ? index : -1, position);
+      } else {
+        if (transfer.needRelay.isNotEmpty) {
+          _leftOutSwitch = (items: items, index: index, position: position, playing: playing);
+        }
+        final currentLeftOut = index >= 0 && index < items.length && transfer.needRelay.contains(items[index]);
+        await _carryOver(next, transfer, position, playing && !currentLeftOut);
+      }
+    } finally {
+      if (_outputRequest == request) _outputRequest = null;
+      if (!selected && !identical(next, _output)) _release(next);
+    }
   }
 
   /// What the last output switch carried over, while part of it was left
@@ -660,29 +729,52 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final s = _leftOutSwitch;
     _leftOutSwitch = null;
     if (s == null) return;
-    final r = _resolve(s.items, s.index, await _output.sinks(), local: _output.isLocal);
-    skipped = r.unplayable;
-    needRelay = r.needRelay;
-    await _carryOver(r, s.position, s.playing);
+    final out = _output;
+    final r = _resolve(s.items, s.index, await out.sinks(), local: out.isLocal);
+    if (!identical(out, _output)) return;
+    await _carryOver(out, r, s.position, s.playing);
   }
 
-  Future<void> _carryOver(_Resolved r, Duration position, bool play) async {
-    _setEntries(r.entries);
-    if (r.entries.isEmpty) return;
-    if (play) {
-      _pendingIndex = -1;
-      await _output.load(r.entries, r.index, position: position);
-    } else {
-      // Paused or not yet started: move it over, start when asked.
-      _pendingIndex = r.index;
-      _pendingPosition = position;
-      _publish(_output.state);
+  Future<void> _carryOver(Output out, _Resolved r, Duration position, bool play) async {
+    skipped = r.unplayable;
+    needRelay = r.needRelay;
+    _showQueue(out, r.entries, r.entries.isEmpty ? -1 : r.index, position);
+    if (play && r.entries.isNotEmpty) await _loadOutput(r.entries, r.index, position: position);
+  }
+
+  void _showQueue(Output out, List<QueueEntry> entries, int pending, Duration position) {
+    final previous = _output;
+    final changed = !identical(out, previous);
+    if (changed) {
+      unawaited(_sub?.cancel());
+      _output = out;
+      _lastIndex = -1;
     }
+    _pendingIndex = pending;
+    _pendingPosition = position;
+    _setEntries(entries);
+    _publish(out.state, refreshItem: true);
+    if (!changed) return;
+    _listen();
+    outputListenable.value = out;
+    _release(previous);
+  }
+
+  void _release(Output out) {
+    if (!out.isLocal) unawaited(out.dispose().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((_) {}));
   }
 
   void _listen() {
+    final out = _output;
+    if (out is RendererOutput) {
+      out.onOrderChanged = (entries, index) {
+        if (!identical(out, _output)) return;
+        _setEntries(entries);
+        _publish(out.state, at: index);
+      };
+    }
     _sub = _output.states.listen(_publish);
-    unawaited(_output.setRepeat(_repeat).catchError((Object _) {}));
+    if (out is! RendererOutput) unawaited(out.setRepeat(_repeat).catchError((Object _) {}));
     _followVolume();
   }
 
@@ -771,7 +863,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// [at] publishes a queue position the output hasn't reached yet, for a
   /// queue just replaced: until it loads, the output's own index still
   /// counts tracks in the queue before it.
-  void _publish(OutputState s, {int? at}) {
+  void _publish(OutputState s, {int? at, bool refreshItem = false}) {
     final out = _output;
     _keepAlive?.update(
       active: out is RendererOutput && s.error == null && s.index >= 0,
@@ -786,10 +878,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final reported = at == null && _shownIndex == null && s.index >= 0 && s.duration != null && s.duration! > Duration.zero
         ? s.duration
         : null;
-    if (hasItem && mediaItem.value?.id != _entries[index].resource.uri.toString()) {
+    final sent = playbackState.valueOrNull;
+    if (hasItem &&
+        (refreshItem || sent?.queueIndex != index || mediaItem.value?.id != _entries[index].resource.uri.toString())) {
       mediaItem.add(_mediaItem(_entries[index], reported));
     } else if (hasItem && reported != null && mediaItem.value?.duration != reported) {
       mediaItem.add(mediaItem.value!.copyWith(duration: reported));
+    } else if (!hasItem && refreshItem) {
+      mediaItem.add(null);
     }
     // Only once it is really playing: a track skipped past is not one
     // anybody wants kept on the phone.
@@ -858,7 +954,6 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // the last state while playing. And a head unit redraws its queue on
     // every state it is sent, throwing the driver's scroll back each time,
     // several times a second, so the queue could not be scrolled at all.
-    final sent = playbackState.valueOrNull;
     if (sent == null || !onlyTimePassed(sent, next)) playbackState.add(next);
   }
 
@@ -927,8 +1022,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   bool get hasPendingQueue => !_loaded && _entries.isNotEmpty;
 
   @override
-  Future<void> skipToQueueItem(int index) =>
-      _loaded ? _output.skipTo(index) : _loadPending(index);
+  Future<void> skipToQueueItem(int index) {
+    _outputRequest = null;
+    return _loaded ? _output.skipTo(index) : _loadPending(index);
+  }
 
   @override
   Future<void> skipToNext() async {

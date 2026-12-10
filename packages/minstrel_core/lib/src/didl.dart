@@ -41,6 +41,26 @@ class DidlResource {
 
   String? get mimeType => protocolInfo?.mimeType;
 
+  bool get isHttp => uri.isScheme('http') || uri.isScheme('https');
+
+  /// The URL can distinguish UTF-8 M3U8 from M3U even when the MIME type cannot.
+  String? get playlistExtension {
+    final name = uri.pathSegments.lastOrNull?.toLowerCase() ?? '';
+    final ext = name.split('.').last;
+    if (name.contains('.') && const {'m3u8', 'm3u', 'pls', 'asx', 'xspf', 'wpl'}.contains(ext)) {
+      return ext;
+    }
+    return switch (mimeType) {
+      'application/vnd.apple.mpegurl' || 'application/x-mpegurl' => 'm3u8',
+      'audio/mpegurl' || 'audio/x-mpegurl' => 'm3u',
+      'audio/x-scpls' || 'application/pls+xml' => 'pls',
+      'video/x-ms-asf' || 'video/x-ms-asx' || 'audio/x-ms-asx' => 'asx',
+      'application/xspf+xml' => 'xspf',
+      'application/vnd.ms-wpl' => 'wpl',
+      _ => null,
+    };
+  }
+
   DidlResource withUri(Uri uri) => DidlResource(
         uri: uri,
         protocolInfo: protocolInfo,
@@ -140,6 +160,7 @@ class DidlResource {
 sealed class DidlObject {
   final String id;
   final String parentId;
+  final bool restricted;
   final String title;
   final String upnpClass;
   final List<Contributor> artists;
@@ -148,6 +169,7 @@ sealed class DidlObject {
   final String? genre;
   final String? date;
   final Uri? albumArt;
+  final List<DidlResource> resources;
 
   /// The original `<item>` or `<container>` XML, kept so it can be handed to
   /// a renderer as metadata unchanged (renderers display what servers send).
@@ -156,6 +178,7 @@ sealed class DidlObject {
   const DidlObject({
     required this.id,
     required this.parentId,
+    this.restricted = true,
     required this.title,
     required this.upnpClass,
     required this.artists,
@@ -164,8 +187,24 @@ sealed class DidlObject {
     required this.genre,
     required this.date,
     required this.albumArt,
+    this.resources = const [],
     required this.rawXml,
   });
+
+  bool get isPlaylist;
+
+  /// The downloadable playlist itself, excluding album art and other resources.
+  DidlResource? get playlistResource {
+    if (!isPlaylist) return null;
+    DidlResource? fallback;
+    for (final resource in resources) {
+      final ext = resource.playlistExtension;
+      if (!resource.isHttp || ext == null) continue;
+      if (resource.uri.path.toLowerCase().endsWith('.$ext')) return resource;
+      fallback ??= resource;
+    }
+    return fallback;
+  }
 
   /// Contributors with the given role, case-insensitive.
   Iterable<String> withRole(String role) => artists
@@ -212,12 +251,16 @@ sealed class DidlObject {
 /// interest to a listener.
 const _ownFields = {
   'title', 'artist', 'creator', 'album', 'originalTrackNumber', 'genre', 'date', //
-  'res', 'class', 'albumArtURI', 'writeStatus',
+  'res', 'class', 'albumArtURI', 'writeStatus', 'createClass',
 };
 
 class DidlContainer extends DidlObject {
+  static const playlistClass = 'object.container.playlistContainer';
+  static const folderClass = 'object.container.storageFolder';
   final int? childCount;
   final bool searchable;
+  final bool canCreatePlaylist;
+  final bool canCreateFolder;
 
   const DidlContainer({
     required super.id,
@@ -231,10 +274,23 @@ class DidlContainer extends DidlObject {
     required super.date,
     required super.albumArt,
     required super.rawXml,
+    super.resources,
     required this.childCount,
     required this.searchable,
+    super.restricted,
+    this.canCreatePlaylist = false,
+    this.canCreateFolder = false,
   });
+
+  @override
+  bool get isPlaylist => _isClassOrDerived(upnpClass, playlistClass);
+
+  /// A reference can be added to this specific server object.
+  bool get isWritablePlaylist => !restricted && isPlaylist;
 }
+
+bool _isClassOrDerived(String actual, String base) =>
+    actual == base || actual.startsWith('$base.');
 
 /// Credits available for an optional second line in track lists.
 enum TrackDetailField {
@@ -249,15 +305,21 @@ enum TrackDetailField {
 }
 
 class DidlItem extends DidlObject {
-  final List<DidlResource> resources;
   final int? trackNumber;
 
   /// Other sizes or formats offered after the server's preferred artwork.
   final List<Uri> additionalAlbumArt;
 
+  /// The original ContentDirectory item ID for a reference occurrence.
+  final String? refId;
+
+  /// The server that supplied this item ID. Renderer metadata alone doesn't identify it.
+  final String? serverUdn;
+
   const DidlItem({
     required super.id,
     required super.parentId,
+    super.restricted,
     required super.title,
     required super.upnpClass,
     required super.artists,
@@ -267,12 +329,17 @@ class DidlItem extends DidlObject {
     required super.date,
     required super.albumArt,
     required super.rawXml,
-    required this.resources,
+    required super.resources,
     required this.trackNumber,
     this.additionalAlbumArt = const [],
+    this.refId,
+    this.serverUdn,
   });
 
   bool get isAudio => upnpClass.startsWith('object.item.audioItem');
+
+  @override
+  bool get isPlaylist => _isClassOrDerived(upnpClass, 'object.item.playlistItem');
 
   String get artistAndAlbum => trackSubtitle(TrackDetailField.defaults);
 
@@ -368,7 +435,7 @@ String wrapDidlLite(String inner) => '$_didlOpen$inner</DIDL-Lite>';
 
 /// Parses a DIDL-Lite document. Relative URLs are resolved against [base].
 /// Malformed objects are skipped rather than failing the whole page.
-List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
+List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
   final doc = XmlDocument.parse(xml);
   final root = doc.rootElement;
   final result = <DidlObject>[];
@@ -401,6 +468,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
     }
 
     final raw = _serialiseDetached(e, root);
+    final resources = e.children$('res').map((r) => DidlResource.fromXml(r, base: base)).nonNulls.toList();
 
     final common = (
       id: id,
@@ -413,7 +481,14 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
       albumArt: artwork.firstOrNull,
     );
 
+    // Only the standard DIDL attributes authorize reference edits. Vendors
+    // can use the same local names in their own namespaces.
+    final restricted = !const {'0', 'false'}.contains(e.getAttribute('restricted'));
     if (kind == 'container') {
+      bool canCreate(String type) => !restricted && e.children$('createClass').any((c) {
+        final base = c.innerText.trim();
+        return type == base || (const {'1', 'true'}.contains(c.attr('includeDerived')) && _isClassOrDerived(type, base));
+      });
       result.add(DidlContainer(
         id: common.id,
         parentId: common.parentId,
@@ -426,12 +501,19 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
         date: common.date,
         albumArt: common.albumArt,
         rawXml: raw,
+        resources: resources,
         childCount: int.tryParse(e.attr('childCount') ?? ''),
         searchable: e.attr('searchable') == '1' || e.attr('searchable') == 'true',
+        restricted: restricted,
+        canCreatePlaylist: canCreate(DidlContainer.playlistClass),
+        canCreateFolder: canCreate(DidlContainer.folderClass),
       ));
     } else {
       result.add(DidlItem(
         additionalAlbumArt: artwork.length > 1 ? artwork.sublist(1) : const [],
+        serverUdn: serverUdn,
+        restricted: restricted,
+        refId: e.getAttribute('refID'),
         id: common.id,
         parentId: common.parentId,
         title: common.title,
@@ -443,11 +525,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base}) {
         date: common.date,
         albumArt: common.albumArt,
         rawXml: raw,
-        resources: e
-            .children$('res')
-            .map((r) => DidlResource.fromXml(r, base: base))
-            .whereType<DidlResource>()
-            .toList(),
+        resources: resources,
         trackNumber: int.tryParse(e.childText('originalTrackNumber') ?? ''),
       ));
     }

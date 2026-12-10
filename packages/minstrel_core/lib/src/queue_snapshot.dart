@@ -30,14 +30,19 @@ class QueueSnapshot {
     this.unshuffled,
   });
 
-  String encode() => jsonEncode({
+  String encode({bool includeServerUdn = false}) => jsonEncode({
         'v': _version,
         'output': outputId,
         'index': index,
         'positionMs': position.inMilliseconds,
         'unshuffled': ?unshuffled,
         'entries': [
-          for (final e in entries) {'didl': e.item.rawXml, 'res': e.resource.uri.toString()},
+          for (final e in entries)
+            {
+              'didl': e.item.rawXml,
+              'res': e.resource.uri.toString(),
+              if (includeServerUdn && e.item.serverUdn != null) 'serverUdn': e.item.serverUdn,
+            },
         ],
       });
 
@@ -50,7 +55,7 @@ class QueueSnapshot {
       final entries = <QueueEntry>[];
       for (final e in (m['entries'] as List).cast<Map<String, dynamic>>()) {
         final entry = queueEntryFromMetadata(
-            Uri.parse(e['res'] as String), wrapDidlLite(e['didl'] as String));
+            Uri.parse(e['res'] as String), wrapDidlLite(e['didl'] as String), serverUdn: e['serverUdn'] as String?);
         entries.add(entry);
       }
       final order = (m['unshuffled'] as List?)?.cast<int>();
@@ -79,7 +84,7 @@ class QueueSnapshot {
 /// Pause. So the entry gets a complete `<res>`, with the format guessed from
 /// the file name when the renderer dropped it. Metadata it already mangled
 /// is recovered from the title.
-QueueEntry queueEntryFromMetadata(Uri uri, String metadata) {
+QueueEntry queueEntryFromMetadata(Uri uri, String metadata, {String? serverUdn}) {
   DidlItem? item;
   XmlElement? res;
   try {
@@ -95,7 +100,7 @@ QueueEntry queueEntryFromMetadata(Uri uri, String metadata) {
   // Metadata the CXNv2 already mangled: the original is in the title.
   final title = item?.title.trim() ?? '';
   if (title.startsWith('<DIDL-Lite') && title != metadata.trim()) {
-    return queueEntryFromMetadata(uri, title);
+    return queueEntryFromMetadata(uri, title, serverUdn: serverUdn);
   }
 
   final protocolInfo = ProtocolInfo.parse(res?.attr('protocolInfo'));
@@ -114,6 +119,8 @@ QueueEntry queueEntryFromMetadata(Uri uri, String metadata) {
   final complete = protocolInfo != null && res != null && res.innerText.trim().isNotEmpty;
   return QueueEntry(
     DidlItem(
+      serverUdn: serverUdn,
+      refId: i?.refId,
       id: i?.id ?? '',
       parentId: i?.parentId ?? '',
       title: (i?.title.isNotEmpty ?? false) ? i!.title : _titleFromUri(uri),

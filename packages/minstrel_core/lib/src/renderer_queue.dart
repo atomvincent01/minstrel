@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:xml/xml.dart';
+
 import 'didl.dart';
 import 'home_proxy.dart';
 import 'services.dart';
+import 'xml_util.dart';
 
 /// A queued track with the resource chosen for the current output.
 class QueueEntry {
@@ -13,6 +16,35 @@ class QueueEntry {
   /// A cached file has no server URL of its own. [copiedFrom] identifies
   /// the source selected for it when routing its cover.
   const QueueEntry(this.item, this.resource, {this._copiedFrom});
+
+  /// Metadata reported for this occurrence of the same URL. Keep server
+  /// fields the renderer omitted, including credits and reference IDs.
+  QueueEntry withRendererMetadata(String metadata) {
+    if (metadata.trim().isEmpty || metadata == didl) return this;
+    try {
+      final doc = XmlDocument.parse(metadata);
+      final live = doc.rootElement.child('item');
+      if (live == null) return this;
+      final original = XmlDocument.parse(item.rawXml).rootElement;
+      for (final attr in original.attributes) {
+        if ((live.getAttribute(attr.name.qualified) ?? '').isEmpty) {
+          live.setAttribute(attr.name.qualified, attr.value);
+        }
+      }
+      live.children.removeWhere((e) => e is XmlElement && e.innerText.trim().isEmpty);
+      (String, String?) key(XmlElement e) =>
+          (e.name.local, e.name.local == 'res' ? e.innerText.trim() : e.attr('role'));
+      final fields = live.childElements.map(key).toSet();
+      for (final field in original.childElements) {
+        if (!fields.contains(key(field))) live.children.add(field.copy());
+      }
+      final server = live.getAttribute('id') == item.id ? item.serverUdn : null;
+      final updated = parseDidlLite(doc.toXmlString(), serverUdn: server).whereType<DidlItem>().firstOrNull;
+      return updated == null ? this : QueueEntry(updated, resource, copiedFrom: _copiedFrom);
+    } on XmlException {
+      return this;
+    }
+  }
 
   /// The metadata to send the renderer along with [resource]'s URL.
   ///
@@ -53,12 +85,16 @@ class RendererStatus {
   /// another control point took over.
   final bool detached;
 
+  /// The current WiiM playback session stopped answering its status polls.
+  final bool connectionLost;
+
   const RendererStatus({
     required this.state,
     required this.index,
     required this.position,
     required this.duration,
     this.detached = false,
+    this.connectionLost = false,
   });
 
   static const idle = RendererStatus(
@@ -127,12 +163,13 @@ abstract interface class RendererQueue {
 }
 
 extension RendererStatusCopy on RendererStatus {
-  RendererStatus copyWith({int? index, Duration? position, bool? detached}) =>
+  RendererStatus copyWith({int? index, Duration? position, bool? detached, bool? connectionLost}) =>
       RendererStatus(
         state: state,
         index: index ?? this.index,
         position: position ?? this.position,
         duration: duration,
         detached: detached ?? this.detached,
+        connectionLost: connectionLost ?? this.connectionLost,
       );
 }

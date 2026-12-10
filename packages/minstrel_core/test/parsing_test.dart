@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
@@ -21,6 +23,7 @@ void main() {
       final d = devices.single;
       expect(d.isMediaServer, isTrue);
       expect(d.friendlyName, 'MinimServer[minim]');
+      expect(d.service('ContentDirectory')!.deviceUdn, d.udn);
       expect(d.service('ContentDirectory')!.controlUrl.toString(),
           'http://192.168.1.9:9791/f6417dbf-cc85-4560-aa2e-72bbc55f770e/upnp.org-ContentDirectory-1/control');
       expect(d.bestIcon!.width, 120);
@@ -39,7 +42,206 @@ void main() {
 
   _videoSinkTests();
 
+  test('destination browsing limits Gerbera to its visible physical tree and follows short pages safely', () async {
+    final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
+        .single.service('ContentDirectory')!;
+    final device = UpnpDevice.parseAll('<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+        '<UDN>uuid:gerbera</UDN><modelName>Gerbera</modelName><manufacturer>Gerbera Contributors</manufacturer>'
+        '</device></root>', Uri.parse('http://server/')).single;
+    String folder(String id, String parent, {bool writable = false}) =>
+        '<container id="$id" parentID="$parent" restricted="${writable ? 0 : 1}"><dc:title>Folder $id</dc:title>'
+        '<upnp:class>object.container</upnp:class>${writable ? "<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass>" : ""}</container>';
+    final roots = [folder('virtual', '0'), folder('1', '0')];
+    final contents = {
+      '0': roots,
+      'virtual': [folder('other', 'virtual', writable: true)],
+      '1': [folder('parent', '1')],
+      'parent': [folder('1', 'parent'), folder('4', 'parent', writable: true), folder('5', 'parent', writable: true)],
+    };
+    final browsed = <String>[];
+    var refuseRootMetadata = false;
+    var actions = ['CreateObject', 'CreateReference'];
+    final soap = SoapClient(MockClient((request) async {
+      if (request.method == 'GET') {
+        final list = actions.map((name) => '<action><name>$name</name></action>').join();
+        return http.Response('<scpd><actionList>$list</actionList></scpd>', 200);
+      }
+      final call = XmlDocument.parse(request.body).rootElement.descendantElements.singleWhere((e) => e.name.local == 'Browse');
+      final args = {for (final e in call.childElements) e.name.local: e.innerText};
+      final id = args['ObjectID']!;
+      browsed.add(id);
+      if (id == 'vanished' || (refuseRootMetadata && id == '0' && args['BrowseFlag'] == 'BrowseMetadata')) {
+        return http.Response('<Envelope><Body/></Envelope>', 503);
+      }
+      final entries = args['BrowseFlag'] == 'BrowseMetadata' ? [folder(id, '-1')] : contents[id]!;
+      final page = entries.skip(int.parse(args['StartingIndex']!)).take(1);
+      final response = '<BrowseResponse><Result>${XmlText(wrapDidlLite(page.join())).toXmlString()}</Result>'
+          '<NumberReturned>${page.length}</NumberReturned><TotalMatches>${entries.length}</TotalMatches></BrowseResponse>';
+      return http.Response('<Envelope><Body>$response</Body></Envelope>', 200);
+    }));
+    final directory = ContentDirectory(soap, service);
+
+    final destinations = await directory.playlistDestinations(device: device).toList();
+    expect(destinations.map((d) => d.folder.id), ['4', '5']);
+    expect(destinations.first.ancestors.map((d) => d.id), ['1', 'parent']);
+    expect(browsed, ['0', '0', '0', '1', 'parent', 'parent', 'parent']);
+
+    browsed.clear();
+    expect(await directory.playlistDestinations(device: device, forMove: true).toList(), isEmpty);
+    actions = ['X_gerbera.io_MovePlaylist'];
+    final moves = ContentDirectory(soap, service);
+    expect(await moves.playlistDestinations(forMove: true).toList(), isEmpty);
+    expect(browsed, isEmpty);
+    final targets = await moves.playlistDestinations(device: device, forMove: true).toList();
+    expect(targets.map((d) => d.folder.id), ['4', '5']);
+    expect(browsed, ['0', '0', '1', 'parent', 'parent', 'parent']);
+
+    String playlist(String id, String parent, {bool restricted = false}) =>
+        '<container id="$id" parentID="$parent" restricted="${restricted ? 1 : 0}"><dc:title>Mix</dc:title>'
+        '<upnp:class>${DidlContainer.playlistClass}</upnp:class></container>';
+    final source = parseDidlLite(wrapDidlLite(playlist('source', '5'))).single as DidlContainer;
+    Future<DidlContainer?> conflict(List<String> playlists) {
+      contents['4'] = [
+        '<item id="file" parentID="4" restricted="1"><dc:title>Mix</dc:title>'
+            '<upnp:class>object.item.playlistItem</upnp:class></item>',
+        ...playlists,
+      ];
+      return moves.playlistMoveConflict(source, targets.first.folder);
+    }
+    final existing = playlist('old', '4');
+    expect(await conflict([]), isNull);
+    expect((await conflict([existing]))?.id, 'old');
+    await expectLater(conflict([existing, playlist('second', '4')]), throwsStateError);
+    await expectLater(conflict([playlist('old', '4', restricted: true)]), throwsStateError);
+    await expectLater(conflict([playlist('source', '4')]), throwsStateError);
+    await expectLater(conflict([playlist('old', 'other')]), throwsFormatException);
+    await expectLater(moves.playlistMoveConflict(source, targets.last.folder), throwsStateError);
+    await expectLater(moves.playlistMoveConflict(source, targets.first.ancestors.last), throwsStateError);
+
+    roots.removeLast(); // This client cannot see Gerbera's standard filesystem root.
+    browsed.clear();
+    expect(await moves.playlistDestinations(device: device, forMove: true).toList(), isEmpty);
+    expect(browsed, ['0']);
+    browsed.clear();
+    expect(await directory.playlistDestinations(device: device).map((d) => d.folder.id).toList(), ['other']);
+    expect(browsed, ['0', '0', 'virtual']);
+
+    final firstPage = BrowseResult(parseDidlLite(wrapDidlLite(folder('vanished', 'selection') + folder('virtual', 'selection'))), 2, 0);
+    final failures = <Object>[];
+    browsed.clear();
+    final partial = await directory.playlistDestinations(below: 'selection', firstPage: firstPage)
+        .handleError((Object error) => failures.add(error)).toList();
+    expect(partial.map((d) => d.folder.id), ['other']);
+    expect(failures.single, isA<UpnpActionException>());
+    expect(browsed, ['vanished', 'virtual']);
+
+    refuseRootMetadata = true;
+    failures.clear();
+    browsed.clear();
+    final children = await directory.playlistDestinations(device: device)
+        .handleError((Object error) => failures.add(error)).toList();
+    expect(children.map((d) => d.folder.id), ['other']);
+    expect(failures.single, isA<UpnpActionException>());
+    expect(browsed, ['0', '0', 'virtual']);
+  });
+
+  test('server playlists use advertised actions and returned object IDs', () async {
+    final service = UpnpDevice.parseAll(fixture('minimserver-device.xml'), Uri.parse('http://server/'))
+        .single.service('ContentDirectory')!;
+    final requests = <String>[];
+    var descriptions = 0;
+    var replacement = '';
+    final cd = ContentDirectory(SoapClient(MockClient((req) async {
+      if (req.method == 'GET') {
+        expect(req.url, service.scpdUrl);
+        if (++descriptions == 1) return http.Response('temporarily unavailable', 503);
+        return http.Response('<scpd><actionList><action><name>CreateObject</name></action>'
+            '<action><name>CreateReference</name></action><action><name>UpdateObject</name></action>'
+            '<action><name>X_gerbera.io_MovePlaylist</name></action></actionList>'
+            '<serviceStateTable><stateVariable><name>DestroyObject</name></stateVariable></serviceStateTable>'
+            '</scpd>', 200);
+      }
+      expect(req.url, service.controlUrl);
+      final call = XmlDocument.parse(req.body).rootElement.childElements.single.childElements.single;
+      final action = call.name.local;
+      requests.add(action);
+      final args = {for (final e in call.childElements) e.name.local: e.innerText};
+      String output;
+      if (action == 'CreateObject') {
+        final container = parseDidlLite(args['Elements']!).single as DidlContainer;
+        expect(container.id, isEmpty);
+        expect(container.parentId, args['ContainerID']);
+        if (container.parentId == 'root&1') {
+          expect(container.title, 'Rock & <Soul>');
+          expect(container.upnpClass, 'object.container.storageFolder');
+          output = '<ObjectID>folder&amp;1</ObjectID>';
+        } else {
+          expect(container.parentId, 'folder&1');
+          expect(container.title, 'März <Live> & Mix');
+          expect(container.isWritablePlaylist, isTrue);
+          output = '<ObjectID>play-1</ObjectID>';
+        }
+      } else if (action == 'CreateReference') {
+        expect(args, {'ContainerID': 'play-1', 'ObjectID': 'track&42'});
+        output = '<NewID>ref-1</NewID>';
+      } else if (action == 'X_gerbera.io_MovePlaylist') {
+        expect(args, {'ObjectID': 'play-1', 'DestinationID': 'folder&2', 'ReplaceID': replacement});
+        output = '<NewID>physical-1</NewID>';
+      } else if (action == ContentDirectory.renamePlaylistAction) {
+        expect(args, {
+          'ObjectID': 'play-1',
+          'CurrentTagValue': '<dc:title>März &lt;Live&gt; &amp; Mix</dc:title>',
+          'NewTagValue': r'<dc:title>Déjà\, vu \\ &amp; &lt;Jazz&gt;</dc:title>',
+        });
+        output = '';
+      } else {
+        expect(args, switch (action) {
+          ContentDirectory.reorderPlaylistAction => {'ContainerID': 'play-1', 'ExpectedOrder': '3,5,4', 'NewOrder': '5,4,3'},
+          ContentDirectory.updatePlaylistAction => {'ContainerID': 'play-1', 'ExpectedOrder': '5,4,3', 'NewOrder': ''},
+          _ => {'ObjectID': 'play-1'},
+        });
+        output = '';
+      }
+      return http.Response('<Envelope><Body><${action}Response>$output</${action}Response></Body></Envelope>', 200);
+    })), service);
+    await expectLater(cd.playlistActions(), throwsA(isA<http.ClientException>()));
+    final pending = cd.playlistActions();
+    expect(cd.playlistActions(), same(pending));
+    expect(await pending, {'CreateObject', 'CreateReference', 'UpdateObject', 'X_gerbera.io_MovePlaylist'});
+    expect(cd.playlistActions(), same(pending));
+    expect(descriptions, 2);
+    final folder = await cd.createFolder('root&1', 'Rock & <Soul>');
+    expect(folder, 'folder&1');
+    final playlist = await cd.createPlaylist(folder, 'März <Live> & Mix');
+    expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
+    await cd.reorderPlaylist(playlist, ['3', '5', '4'], ['5', '4', '3']);
+    await cd.updatePlaylist(playlist, ['5', '4', '3'], []);
+    await cd.renamePlaylist(playlist, 'März <Live> & Mix', r'Déjà, vu \ & <Jazz>');
+    expect(await cd.movePlaylist(playlist, 'folder&2'), 'physical-1');
+    replacement = 'old&1';
+    expect(await cd.movePlaylist(playlist, 'folder&2', replaceId: replacement), 'physical-1');
+    await cd.deletePlaylist(playlist);
+    expect(requests, ['CreateObject', 'CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'X_gerbera.io_UpdatePlaylist',
+      'UpdateObject', 'X_gerbera.io_MovePlaylist', 'X_gerbera.io_MovePlaylist', 'DestroyObject']);
+  });
+
   group('DIDL-Lite', () {
+    test('only advertised writable containers are playlist destinations', () {
+      final containers = parseDidlLite(wrapDidlLite(
+        '<container id="1" restricted="0"><upnp:createClass>object.container.playlistContainer</upnp:createClass></container>'
+        '<container id="2" restricted="1"><upnp:createClass>object.container.playlistContainer</upnp:createClass></container>'
+        '<container id="3" restricted="false"><upnp:createClass includeDerived="1">object.container</upnp:createClass></container>'
+        '<container id="4" restricted="0"><upnp:class>object.container.playlistContainer.mix</upnp:class></container>'
+        '<container id="5"><upnp:class>object.container.playlistContainer</upnp:class></container>'
+        '<container id="6" restricted="0"><upnp:createClass includeDerived="0">object.container</upnp:createClass></container>'
+        '<container id="7" restricted="0"><upnp:createClass>object.container.storageFolder</upnp:createClass></container>'
+        '<container id="8" restricted="1"><upnp:createClass>object.container.storageFolder</upnp:createClass></container>',
+      )).whereType<DidlContainer>();
+      expect(containers.where((c) => c.canCreatePlaylist).map((c) => c.id), ['1', '3']);
+      expect(containers.where((c) => c.canCreateFolder).map((c) => c.id), ['3', '7']);
+      expect(containers.where((c) => c.isWritablePlaylist).map((c) => c.id), ['4']);
+    });
+
     test('MinimServer root containers', () {
       final objs = parseDidlLite(didlFromEnvelope(fixture('minimserver-browse-root.xml')));
       expect(objs, everyElement(isA<DidlContainer>()));

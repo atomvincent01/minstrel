@@ -46,10 +46,21 @@ class MediaServer {
   MediaServer(this.device, this.contentDirectory, {this.via, this.homeId});
 
   /// Searches the whole library, where the server supports it.
-  late final search = LibrarySearch(contentDirectory);
+  late final search = LibrarySearch(contentDirectory, isGerbera: device.isGerbera);
 
   String get udn => device.udn;
   String get name => device.friendlyName;
+
+  // Rediscovery may replace this MediaServer while its browse pages are still open.
+  static final _playlistChanges =
+      StreamController<({String udn, String? home, String parent, String playlist})>.broadcast();
+
+  void playlistChanged(String parentId, String playlistId) =>
+      _playlistChanges.add((udn: udn, home: homeId, parent: parentId, playlist: playlistId));
+
+  Stream<void> changesToPlaylistFolder(String id) => _playlistChanges.stream
+      .where((change) => change.udn == udn && change.home == homeId && (change.parent == id || change.playlist == id))
+      .map<void>((_) {});
 }
 
 /// Keeps the current set of media servers and renderers, from SSDP on the

@@ -73,7 +73,7 @@ void main() {
     expect(subtitles(), List.filled(tags.length, null));
     final compactHeight = tester.getSize(rows.first).height;
 
-    await tapSetting(tester, 'Show track details');
+    await tapSetting(tester, 'Tracks');
     expect(subtitles(), ['Soloist · Recital', 'Soloist', 'Recital', null, null]);
     await tapSetting(tester, 'Composer');
     expect(subtitles(), ['Soloist · Recital · Berg', 'Soloist', 'Recital', 'Berg', null]);
@@ -86,36 +86,47 @@ void main() {
     expect(subtitles(), ['Recital · Berg', null, 'Recital', 'Berg', null]);
     await tapSetting(tester, 'Album');
     expect(subtitles(), ['Berg', null, null, 'Berg', null]);
-    await tapSetting(tester, 'Show track details');
+    await tapSetting(tester, 'Tracks');
     expect(subtitles(), List.filled(tags.length, null));
-    await tapSetting(tester, 'Show track details');
+    await tapSetting(tester, 'Tracks');
     await tapSetting(tester, 'Composer');
     expect(subtitles(), List.filled(tags.length, null));
     expect(tester.getSize(rows.first).height, compactHeight);
   });
 
-  testWidgets('existing track details keep their defaults and remember later field choices', (tester) async {
+  testWidgets('second line switches are independent and preserve existing track field choices', (tester) async {
     SharedPreferences.setMockInitialValues({'showTrackDetails': true});
     final prefs = await SharedPreferences.getInstance();
     Future<void> openSettings() async {
       final details = TrackDetailsPreference(prefs);
       addTearDown(details.dispose);
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: TrackDetailsSettings(preference: details))));
+      final albums = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
+      addTearDown(albums.dispose);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: SecondLineSettings(albums: albums, tracks: details))));
     }
 
     Iterable<bool?> checks() => tester.widgetList<Checkbox>(find.byType(Checkbox)).map((box) => box.value);
 
+    bool enabled(String label) => tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, label)).value;
+
     await openSettings();
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+    expect(find.text('Second line in lists'), findsOneWidget);
+    expect(enabled('Albums'), isTrue);
+    expect(enabled('Tracks'), isTrue);
+    await tapSetting(tester, 'Albums');
+    expect(enabled('Tracks'), isTrue);
     expect(checks(), [true, true, false]);
     await tapSetting(tester, 'Artist');
     await tapSetting(tester, 'Album');
     await tapSetting(tester, 'Composer');
-    await tapSetting(tester, 'Show track details');
+    await tapSetting(tester, 'Tracks');
     await prefs.reload();
     await openSettings();
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
-    await tapSetting(tester, 'Show track details');
+    expect(enabled('Albums'), isFalse);
+    expect(enabled('Tracks'), isFalse);
+    expect(checks(), isEmpty);
+    await tapSetting(tester, 'Tracks');
+    expect(enabled('Albums'), isFalse);
     expect(checks(), [false, false, true]);
   });
 

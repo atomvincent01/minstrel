@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'didl.dart';
 import 'services.dart';
 import 'soap.dart';
@@ -28,7 +30,28 @@ class LibrarySearch {
   final ContentDirectory _cd;
   Future<Set<String>>? _caps;
 
-  LibrarySearch(this._cd);
+  final bool isGerbera;
+
+  // Gerbera can share SQL aliases across overlapping searches. Rediscovery
+  // can replace the directory while a previous request is still in flight.
+  static final _pending = <String, Future<void>>{};
+
+  LibrarySearch(this._cd, {this.isGerbera = false});
+
+  Future<T> _request<T>(Future<T> Function() send) async {
+    if (!isGerbera) return send();
+    final udn = _cd.service.deviceUdn ?? _cd.service.controlUrl.toString();
+    final previous = _pending[udn];
+    final done = Completer<void>();
+    _pending[udn] = done.future;
+    try {
+      if (previous != null) await previous;
+      return await send();
+    } finally {
+      if (_pending[udn] == done.future) _pending.remove(udn);
+      done.complete();
+    }
+  }
 
   /// The properties the server can search; empty when it can't search.
   Future<Set<String>> capabilities() => _caps ??= _cd.searchCapabilities().then(parseSearchCapabilities,
@@ -77,17 +100,19 @@ class LibrarySearch {
     final trackFields = fields(['dc:title', 'upnp:artist', composer, 'dc:creator', 'upnp:album']);
     final albumFields = fields(['dc:title', 'upnp:artist', composer, 'dc:creator']);
     final keys = await _rarest(words, trackFields);
+    final catalogue = isGerbera ? await _albumCatalogue(matches, maxAlbums) : null;
+    final completeAlbums = catalogue == null ? null : ranked(catalogue).take(maxAlbums).toList();
 
     if (can('upnp:class')) {
       try {
         final [artists, albums, tracks] = await Future.wait([
           _queryAll(artistClass, ['dc:title'], keys, maxArtists),
-          _queryAll(albumClass, albumFields, keys, maxAlbums),
+          completeAlbums == null ? _queryAll(albumClass, albumFields, keys, maxAlbums) : Future.value(completeAlbums),
           _queryAll(trackClass, trackFields, keys, maxTracks),
         ]);
         return LibrarySearchResult(
           artists: ranked(artists.whereType<DidlContainer>().where(matches)),
-          albums: ranked(albums.whereType<DidlContainer>().where(matches)),
+          albums: completeAlbums ?? ranked(albums.whereType<DidlContainer>().where(matches)),
           tracks: ranked(tracks.whereType<DidlItem>().where((i) => i.isAudio && matches(i))),
         );
       } on UpnpActionException {
@@ -98,9 +123,31 @@ class LibrarySearch {
     final all = await _queryAll(null, trackFields, keys, maxTracks);
     return LibrarySearchResult(
       artists: ranked(all.whereType<DidlContainer>().where((c) => c.upnpClass.startsWith(artistClass) && matches(c))),
-      albums: ranked(all.whereType<DidlContainer>().where((c) => c.upnpClass.startsWith(albumClass) && matches(c))),
+      albums: completeAlbums ??
+          ranked(all.whereType<DidlContainer>().where((c) => c.upnpClass.startsWith(albumClass) && matches(c))),
       tracks: ranked(all.whereType<DidlItem>().where((i) => i.isAudio && matches(i))),
     );
+  }
+
+  /// A Gerbera root search includes partial albums under each contributing
+  /// artist. Browse the complete albums instead, preserving distinct editions.
+  Future<List<DidlContainer>?> _albumCatalogue(bool Function(DidlObject) matches, int limit) async {
+    try {
+      final id = await _request(() => _cd.containerShortcut('MUSIC_ALBUMS'));
+      if (id == null) return null;
+      final albums = <DidlContainer>[];
+      await for (final page in _cd.browseAll(id)) {
+        for (final entry in page) {
+          // Structured layouts may group albums into subfolders.
+          if (entry is! DidlContainer || !entry.upnpClass.startsWith(albumClass)) return null;
+          if (matches(entry)) albums.add(entry);
+        }
+        if (albums.length >= limit) break;
+      }
+      return albums;
+    } on UpnpActionException {
+      return null; // An older server may not offer GetFeatureList.
+    }
   }
 
   /// What to ask the server for: the word with the fewest matches, with its
@@ -111,6 +158,10 @@ class LibrarySearch {
   Future<List<String>> _rarest(List<String> words, List<String> fields) async {
     final groups = [for (final w in words) [w, ...searchPieces(w)]];
     if (words.length == 1) return groups.single;
+    // Gerbera joins the metadata table repeatedly even for a count of one.
+    // Use the longest word as a seed and check all words locally.
+    List<String> longest() => groups.reduce((a, b) => a.first.length > b.first.length ? a : b);
+    if (isGerbera) return longest();
     try {
       Future<int> count(String w) => _cd.search('0', searchCriteria(w, fields), count: 1).then((r) => r.totalMatches);
       final counts = await Future.wait([
@@ -123,25 +174,29 @@ class LibrarySearch {
       }
       return groups[best];
     } on Object {
-      return (groups.toList()..sort((a, b) => b.first.length - a.first.length)).first;
+      return longest();
     }
   }
 
   /// Results for each of [words], in order, without repeats.
   Future<List<DidlObject>> _queryAll(String? upnpClass, List<String> fields, List<String> words, int count) async {
-    final pages = await Future.wait([for (final w in words) _query(upnpClass, fields, w, count)]);
-    final seen = <String>{};
-    return [
-      for (final page in pages)
-        for (final o in page)
-          if (seen.add(o.id)) o,
-    ];
+    // On Gerbera, combining metadata fields with OR can block the entire
+    // directory. Keep each request to one field and merge overlapping hits.
+    final batches = isGerbera ? fields.map((f) => [f]) : [fields];
+    final found = <String, DidlObject>{};
+    for (final batch in batches) {
+      final pages = await Future.wait([for (final w in words) _query(upnpClass, batch, w, count)]);
+      for (final o in pages.expand((page) => page)) {
+        found.putIfAbsent(o.id, () => o);
+      }
+    }
+    return found.values.toList();
   }
 
   Future<List<DidlObject>> _query(String? upnpClass, List<String> fields, String word, int count) async {
     if (fields.isEmpty) return const [];
     final criteria = searchCriteria(word, fields, upnpClass: upnpClass);
-    final r = await _cd.search('0', criteria, count: count);
+    final r = await _request(() => _cd.search('0', criteria, count: count));
     return r.objects;
   }
 }

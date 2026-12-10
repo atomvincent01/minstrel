@@ -189,7 +189,8 @@ class _AlbumTile extends StatelessWidget {
                 showArtwork: showArtwork,
                 item: item,
                 trackDetails: AppServices.instance.trackDetails,
-                onTap: () => playTracks(context, [item], 0),
+                onTap: () => playTracks(context,
+                    AppServices.instance.playFromHereOnTap.value ? album.items.sublist(index) : [item], 0),
                 onMore: () => showQueueActions(
                   context,
                   title: item.title,

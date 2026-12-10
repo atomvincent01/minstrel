@@ -6,6 +6,7 @@ import '../cache/cache_store.dart';
 import '../download/save_copy.dart';
 import '../pages/settings_page.dart' show formatBytes;
 import 'menu_sheet.dart';
+import 'playlist_picker.dart';
 import 'relay_prompt.dart';
 
 enum QueueAction {
@@ -32,7 +33,7 @@ enum QueueAction {
 /// different wishes — this one track, or the rest of the album from it —
 /// and guessing between them is what made tapping a track play the lot.
 Future<void> showQueueActions(
-  BuildContext context, {
+  BuildContext pageContext, {
   required String title,
   required Future<List<DidlItem>> Function() tracks,
   String playNowLabel = 'Play now',
@@ -40,11 +41,14 @@ Future<void> showQueueActions(
   Future<List<DidlItem>> Function()? fromHere,
   Future<void> Function()? playFromHere,
   VoidCallback? info,
+  DidlItem? track,
+  Widget? playlistActions,
+  DidlContainer? playlist,
   bool? pinned,
   bool audio = true,
 }) async {
   final action = await showMenuSheet<QueueAction>(
-    context,
+    pageContext,
     builder: (context) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -81,6 +85,7 @@ Future<void> showQueueActions(
             title: Text(fromHere == null ? 'Add to queue' : 'Enqueue'),
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
+          ?serverPlaylistAction(pageContext, track),
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),
@@ -89,9 +94,9 @@ Future<void> showQueueActions(
               onTap: () => Navigator.pop(context, QueueAction.enqueueFromHere),
             ),
           ],
-          // Not music: there is nothing to keep for listening, so it is
-          // fetched once and handed to the system's own save sheet.
-          if (!audio) ...[
+          // Empty playlists can still be edited even without playable tracks.
+          ?playlistActions,
+          if ((!audio && playlist == null) || playlist?.playlistResource != null) ...[
             ListTile(
               leading: const Icon(Icons.save_alt),
               title: const Text('Save a copy…'),
@@ -154,9 +159,10 @@ Future<void> showQueueActions(
         ],
       ),
   );
-  if (action == null || !context.mounted) return;
-  await runQueueAction(context, action,
-      tracks: tracks, playNow: playNow, fromHere: fromHere, playFromHere: playFromHere);
+  if (action == null || !pageContext.mounted) return;
+  await runQueueAction(pageContext, action,
+      tracks: tracks, playNow: playNow, fromHere: fromHere, playFromHere: playFromHere,
+      copy: playlist ?? track);
 }
 
 /// Deletes copies of [items] held on this phone, having asked first.
@@ -287,10 +293,20 @@ Future<void> runQueueAction(
   Future<void> Function()? playNow,
   Future<List<DidlItem>> Function()? fromHere,
   Future<void> Function()? playFromHere,
+  DidlObject? copy,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   final player = AppServices.instance.player;
   try {
+    if (action == QueueAction.saveCopy) {
+      final file = copy ?? (await tracks()).firstOrNull;
+      if (file == null) {
+        messenger.showSnackBar(const SnackBar(content: Text('Nothing here to save')));
+      } else if (context.mounted) {
+        await saveACopy(context, file);
+      }
+      return;
+    }
     if (action == QueueAction.playNow && playNow != null) {
       await playNow();
       return;
@@ -307,10 +323,6 @@ Future<void> runQueueAction(
     final items = await (selection ? (fromHere ?? tracks) : tracks)();
     if (items.isEmpty) {
       messenger.showSnackBar(const SnackBar(content: Text('No tracks found')));
-      return;
-    }
-    if (action == QueueAction.saveCopy) {
-      if (context.mounted) await saveACopy(context, items.first);
       return;
     }
     if (action == QueueAction.unpin) {

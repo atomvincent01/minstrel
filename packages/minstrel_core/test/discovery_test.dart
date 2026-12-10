@@ -55,9 +55,13 @@ void main() {
       ..onRemembered = saved.add;
     await registry.start();
     await waitUntilListed();
-    // Found again: already kept, so nothing new to save for it. Devices
-    // on a developer's LAN may be saved, after it.
-    expect(saved.every((l) => l.first == description), isTrue);
+    expect(listed(), isTrue);
+    // Rediscovery moves the remembered URL within the list. Only a new
+    // device triggers a save, with its own URL appended last.
+    for (final locations in saved) {
+      expect(locations.where((url) => url == description), hasLength(1));
+      expect(locations.last, isNot(description));
+    }
   });
 
   group('a home whose servers do not answer', () {
