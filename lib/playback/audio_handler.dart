@@ -407,10 +407,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       final native = previous is RendererOutput && previous.renderer.strategy == QueueStrategy.wiim;
       final before = _entries;
-      final attached = await _prepareOutput(out, follow: !native, includeStopped: true);
+      final attached = await _prepareOutput(out, follow: !native, userSelected: userSelected);
       if (_outputRequest != request || (previous.isLocal && restoredOutputId != out.id)) return false;
       if (!identical(before, _entries)) return false;
-      if (native && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) {
+      if (native && !userSelected && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) {
         throw StateError('The native queue on ${previous.name} is unavailable.');
       }
       final position = _loaded ? previous.state.position : _pendingPosition;
@@ -429,14 +429,29 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
-  Future<List<QueueEntry>?> _prepareOutput(Output out, {required bool follow, required bool includeStopped}) async {
+  Future<List<QueueEntry>?> _prepareOutput(Output out, {required bool follow, required bool userSelected}) async {
     if (out is! RendererOutput) return follow ? await out.attach(_entries) : null;
     // On a fresh session this only remembers the mode. Setting it after
     // attachment would send a command to a queue we are just observing.
     await out.setRepeat(_repeat);
     final wiim = out.renderer.strategy == QueueStrategy.wiim;
     if (!wiim && !follow) return null;
-    return out.attach(_entries, shuffle: _shuffled, includeStopped: wiim ? includeStopped : null);
+    // Recover a previously attached queue strictly. When selecting a device
+    // or reconnecting a pending output, any input can remain in use.
+    final requireMatch = wiim && !userSelected && (_output.isLocal || _loaded);
+    try {
+      return await out.attach(_entries, shuffle: _shuffled, includeStopped: requireMatch ? true : null);
+    } on Exception catch (error) {
+      if (!wiim || requireMatch) rethrow;
+      // An input may answer without readable queue metadata. A missing
+      // network response instead needs a retry on the selected renderer.
+      if (error is! UpnpActionException && error is! FormatException) {
+        if (!userSelected) rethrow;
+        out.connectionLost.value = true;
+      }
+      debugPrint('Could not read the queue on ${out.name}: $error');
+      return null;
+    }
   }
 
   Future<void> _loadOutput(List<QueueEntry> entries, int index,
@@ -660,8 +675,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Resources are chosen again, since the new output may accept
   /// different formats.
   ///
-  /// Follow an active native WiiM queue even when this phone has its own
-  /// queue. Other outputs keep the usual handoff.
+  /// Follow a confirmed WiiM queue, otherwise leave its input alone
+  /// until the listener presses Play.
   Future<void> switchOutput(Output next) async {
     final prev = _output;
     if (!identical(prev, next) && prev.id == next.id &&
@@ -678,13 +693,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         _saveSoon();
         return;
       }
+      final wiim = next is RendererOutput && next.renderer.strategy == QueueStrategy.wiim;
       final attached = await _prepareOutput(next,
-          follow: _entries.isEmpty || (!_loaded && restoring), includeStopped: !prev.state.playing);
+          follow: _entries.isEmpty || (!_loaded && restoring), userSelected: true);
       if (_outputRequest != request) return;
 
       final index = _currentIndex;
       final position = _loaded ? prev.state.position : _pendingPosition;
-      final playing = prev.state.playing;
+      final playing = !wiim && prev.state.playing;
       final items = [for (final e in _entries) e.item];
       final transfer = attached == null && items.isNotEmpty
           ? _resolve(items, index, await next.sinks(), local: next.isLocal)
@@ -694,7 +710,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         // On return the phone must show the transferred queue as pending.
         if (prev.isLocal) {
           await prev.clear();
-        } else {
+        } else if (_loaded) {
           await prev.stop();
         }
       } on Object {

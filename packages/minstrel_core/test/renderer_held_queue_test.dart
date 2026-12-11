@@ -900,11 +900,12 @@ void main() {
       expect(current.serverUdn, 'uuid:library');
     });
 
-    test('manual selection respects inactive queues and other sources', () async {
+    test('selecting or reconnecting to a WiiM reads its queue without switching inputs', () async {
       final q = await connect() as RendererHeldQueue;
       expect(await q.attach([], includeStopped: true), isFalse);
       list.state = 'Playing'; // Another input, with no CurrentQueue at all.
-      await expectLater(q.attach([], includeStopped: false), throwsStateError);
+      expect(await q.attach([]), isFalse);
+      await expectLater(q.attach([], includeStopped: true), throwsStateError);
 
       await q.playQueue([entry(1), entry(2)], startIndex: 1);
       final again = await connect() as RendererHeldQueue;
@@ -913,11 +914,16 @@ void main() {
       list.uris[list.current] = '';
       expect(await again.attach([], includeStopped: false), isFalse);
       expect(await again.attach([], includeStopped: true), isTrue);
+      expect(await again.attach([]), isTrue);
       expect(again.index, 1);
       expect(again.current.state, TransportState.stopped);
       list.state = 'Paused';
       list.uris[list.current] = 'http://other/source';
-      await expectLater(again.attach([], includeStopped: false), throwsStateError);
+      expect(await again.attach([]), isFalse);
+      await expectLater(again.attach([], includeStopped: true), throwsStateError);
+      list.state = 'UNKNOWN';
+      expect(await again.attach([]), isFalse);
+      await expectLater(again.attach([], includeStopped: true), throwsStateError);
       expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'])));
     });
 

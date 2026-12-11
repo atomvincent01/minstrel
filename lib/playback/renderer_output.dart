@@ -150,10 +150,11 @@ class RendererOutput implements Output {
 
   @override
   Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) async {
+    final nativeProbe = includeStopped != null || renderer.strategy == QueueStrategy.wiim;
     final s = await _ensureSession();
     // A selection probe must not adopt a plain AVTransport fallback:
     // attaching to that strategy can write its next track.
-    if (includeStopped != null && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
+    if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
       return null;
     }
     final attached = s is RendererHeldQueue
