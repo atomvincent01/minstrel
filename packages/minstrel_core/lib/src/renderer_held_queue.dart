@@ -14,11 +14,12 @@ class PlaylistPoll {
   final TransportState state;
   final int? currentId;
   final String? currentUri;
+  final bool trackConfirmed;
   final Duration position;
   final Duration? duration;
 
   const PlaylistPoll(this.state, this.position, this.duration,
-      {this.currentId, this.currentUri});
+      {this.currentId, this.currentUri, this.trackConfirmed = true});
 }
 
 /// The protocol-specific part of a renderer-side playlist.
@@ -104,6 +105,7 @@ class RendererHeldQueue implements RendererQueue {
   int _index = -1;
   int _generation = 0; // bumped on reload, to stop stale inserts
   int _unknownPolls = 0;
+  QueueEntry? _playingEntry;
   bool _polling = false;
   Timer? _timer;
   QueueRepeat _repeat = QueueRepeat.off;
@@ -127,6 +129,10 @@ class RendererHeldQueue implements RendererQueue {
   List<QueueEntry> get queue => List.unmodifiable(_queue);
   @override
   int get index => _index;
+  /// Confirms the occurrence a handoff started, including after native shuffle.
+  bool isPlaying(QueueEntry entry) => _last.state == TransportState.playing &&
+      !_last.connectionLost && !_last.detached && identical(_playingEntry, entry);
+
   @override
   bool get heldByRenderer => true;
 
@@ -154,19 +160,14 @@ class RendererHeldQueue implements RendererQueue {
   Future<bool> attach(List<QueueEntry> saved, {bool? shuffle, bool? includeStopped}) => _serial(() async {
         final list = await backend.readList();
         final batch = backend is BatchPlaylistBackend;
-        if (list.isEmpty && (!batch || includeStopped == null)) return false;
+        if (list.isEmpty) return false;
         final p = await backend.poll();
         if (batch) {
           final idle = p.state == TransportState.stopped || p.state == TransportState.noMediaPresent;
           if (includeStopped == false && idle) return false;
           // CurrentQueue can survive a source switch. GetQueueIndex alone
           // can't prove that its track is the one AVTransport is playing.
-          if (p.state == TransportState.unknown || !list.any((e) => e.id == p.currentId)) {
-            if (includeStopped != null && !idle) {
-              throw StateError('The WiiM is playing from an unconfirmed source.');
-            }
-            return false;
-          }
+          if (p.state == TransportState.unknown || !list.any((e) => e.id == p.currentId)) return false;
         }
         if (nativeShuffle && batch) {
           final device = backend as BatchPlaylistBackend;
@@ -237,6 +238,8 @@ class RendererHeldQueue implements RendererQueue {
       _ids.add(first);
       await backend.start(first);
     }
+    _moves++; // Discard observations made while replacing the previous queue.
+    _playingEntry = null;
     _index = start;
     _emit(RendererStatus(
         state: TransportState.transitioning,
@@ -507,6 +510,7 @@ class RendererHeldQueue implements RendererQueue {
       // We moved playback while asking: what came back may be from before.
       if (moves != _moves) return;
       final at = p.currentId != null ? _ids.indexOf(p.currentId!) : _positionOfUri(p.currentUri);
+      _playingEntry = at >= 0 && p.trackConfirmed && p.state == TransportState.playing ? _queue[_base + at] : null;
       final before = _index;
       final wasPlaying = _lastState == TransportState.playing;
       _lastState = p.state;

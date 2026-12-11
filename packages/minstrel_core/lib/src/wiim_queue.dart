@@ -281,11 +281,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     final uri = pos.trackUri;
     // WiiM may retain the old queue while another input is playing.
     final track = index < 0 ? null : _tracks[index];
-    final matches = track != null && (uri == null || uri.isEmpty
-        ? _started || state == TransportState.stopped || _hasAudioResource(pos.trackMetadata, track.uri.toString())
+    final noUri = uri == null || uri.isEmpty;
+    final confirmed = track != null && (noUri
+        ? _hasAudioResource(pos.trackMetadata, track.uri.toString())
         : normaliseUri(uri) == normaliseUri(track.uri.toString()) || _hasAudioResource(track.metadata, uri));
+    final matches = confirmed || (track != null && noUri && (_started || state == TransportState.stopped));
     return PlaylistPoll(state, pos.position ?? Duration.zero, pos.duration,
-        currentId: matches ? _tracks[index].id : -1, currentUri: uri);
+        currentId: matches ? _tracks[index].id : -1, currentUri: uri, trackConfirmed: confirmed);
   }
 
   // An external queue can retain all formats offered by the server.

@@ -524,6 +524,7 @@ void main() {
   });
 
   group('WiiM PlayQueue', () {
+    const reads = ['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'];
     final droppedRequests = <String>[];
     const service = 'urn:schemas-wiimu-com:service:PlayQueue:1';
     const actions = ['CreateQueue', 'BrowseQueue', 'GetQueueIndex', 'PlayQueueWithIndex', 'SetQueueLoopMode', 'GetQueueLoopMode',
@@ -547,6 +548,7 @@ void main() {
       final client = MockClient((req) async {
         if (offline) throw TimeoutException('WiiM did not answer');
         if (req.method == 'GET') {
+          expect(req.url, svc(service).scpdUrl);
           if (missing) return http.Response('', 404);
           final names = incomplete ? actions.skip(1) : actions.where((a) => !legacy || a != 'GetQueueLoopMode');
           final xml = names.map((name) => '<action><name>$name</name></action>').join();
@@ -871,7 +873,7 @@ void main() {
       expect(await again.attach(saved), isTrue);
       expect(again.index, 2);
       expect(again.queue, saved);
-      expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'])));
+      expect(list.calls, everyElement(isIn(reads)));
       await again.setRepeat(QueueRepeat.all);
       expect(list.calls.last, 'SetQueueLoopMode');
       expect(list.repeat, isTrue);
@@ -905,7 +907,8 @@ void main() {
       expect(await q.attach([], includeStopped: true), isFalse);
       list.state = 'Playing'; // Another input, with no CurrentQueue at all.
       expect(await q.attach([]), isFalse);
-      await expectLater(q.attach([], includeStopped: true), throwsStateError);
+      expect(await q.attach([], includeStopped: true), isFalse);
+      expect(list.calls, everyElement(isIn(reads)));
 
       await q.playQueue([entry(1), entry(2)], startIndex: 1);
       final again = await connect() as RendererHeldQueue;
@@ -917,14 +920,20 @@ void main() {
       expect(await again.attach([]), isTrue);
       expect(again.index, 1);
       expect(again.current.state, TransportState.stopped);
-      list.state = 'Paused';
-      list.uris[list.current] = 'http://other/source';
-      expect(await again.attach([]), isFalse);
-      await expectLater(again.attach([], includeStopped: true), throwsStateError);
-      list.state = 'UNKNOWN';
-      expect(await again.attach([]), isFalse);
-      await expectLater(again.attach([], includeStopped: true), throwsStateError);
-      expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'])));
+      // CurrentQueue is still populated while AVTransport reports another source.
+      for (final (source, state, uri) in [
+        ('HDMI', 'Playing', ''),
+        ('Wi-Fi radio', 'Playing', 'https://radio.example/live'),
+        ('Optical', 'Paused', ''),
+        ('Unknown input', 'UNKNOWN', 'http://other/source'),
+      ]) {
+        list.state = state;
+        list.uris[list.current] = uri;
+        for (final includeStopped in [null, false, true]) {
+          expect(await again.attach([], includeStopped: includeStopped), isFalse, reason: source);
+        }
+      }
+      expect(list.calls, everyElement(isIn(reads)));
     });
 
     test('an alternate audio resource in the indexed track identifies the current DIDL occurrence', () async {
@@ -943,17 +952,35 @@ void main() {
       expect(again.queue[again.index].item.refId, 'original-2');
     });
 
-    test('an unanswered poll signals loss and the next answer restores the live index', () async {
-      final q = await connect(pollInterval: const Duration(milliseconds: 10));
-      await q.playQueue([entry(1), entry(2)]);
-      final lost = q.status.firstWhere((s) => s.connectionLost);
+    test('polling confirms the playing occurrence, loses confirmation offline, and follows the next duplicate', () async {
+      final q = await connect(pollInterval: const Duration(milliseconds: 10)) as RendererHeldQueue;
+      final album = [entry(1), entry(1)];
+      await q.playQueue(album);
+      expect(q.isPlaying(album.first), isFalse, reason: 'PlayQueueWithIndex was only acknowledged');
       list.calls.clear();
+      for (final uri in ['https://radio.example/live', '']) {
+        list.uris[list.current] = uri;
+        final external = await q.status.first;
+        expect(external.state, TransportState.playing);
+        expect(external.index, 0);
+        expect(external.detached, isFalse);
+        expect(q.isPlaying(album.first), isFalse, reason: 'the retained index alone cannot identify the input');
+      }
+
+      list.uris[list.current] = album.first.resource.uri.toString();
+      await q.status.first;
+      expect(q.isPlaying(album.first), isTrue);
+      expect(q.isPlaying(album.last), isFalse);
+      final lost = q.status.firstWhere((s) => s.connectionLost);
       offline = true;
       expect((await lost).detached, isFalse);
+      expect(q.isPlaying(album.first), isFalse);
       final recovered = q.status.firstWhere((s) => !s.connectionLost);
       list.finishTrack();
       offline = false;
       expect((await recovered).index, 1);
+      expect(q.isPlaying(album.last), isTrue);
+      expect(q.isPlaying(album.first), isFalse);
       expect(list.calls, everyElement(isIn(['GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo'])));
     });
   });

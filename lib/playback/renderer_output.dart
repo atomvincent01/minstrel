@@ -118,33 +118,42 @@ class RendererOutput implements Output {
 
   @override
   Future<void> load(List<QueueEntry> entries, int index,
-      {Duration position = Duration.zero, bool play = true, bool shuffle = false}) async {
+      {Duration position = Duration.zero, bool play = true, bool shuffle = false, Duration Function()? handoffPosition}) async {
     final s = await _ensureSession();
     if (s is RendererHeldQueue && s.nativeShuffle) {
       await s.playQueue(entries, startIndex: index, shuffle: shuffle);
     } else {
       await s.playQueue(entries, startIndex: index);
     }
-    if (position > Duration.zero) await _seekOncePlaying(s, position);
+    if (position > Duration.zero || handoffPosition != null) {
+      await _seekOncePlaying(s, entries[index], position, handoffPosition);
+    }
     if (!play) await s.pause();
   }
 
   /// Renderers such as the CXNv2 refuse Seek until the track has started,
   /// so a queue moved over mid-track would start from the beginning.
-  static Future<void> _seekOncePlaying(RendererQueue s, Duration position) async {
+  static Future<void> _seekOncePlaying(RendererQueue s, QueueEntry entry, Duration position, Duration Function()? handoffPosition) async {
+    bool playing(RendererStatus status) => handoffPosition == null
+        ? status.state == TransportState.playing
+        : s is RendererHeldQueue && s.isPlaying(entry);
     try {
-      if (s.current.state != TransportState.playing) {
-        await s.status
-            .firstWhere((st) => st.state == TransportState.playing)
-            .timeout(const Duration(seconds: 10));
+      if (!playing(s.current)) {
+        await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
       }
-      await s.seek(position);
+      final target = handoffPosition?.call() ?? position;
+      if (target > Duration.zero) await s.seek(target);
     } on TimeoutException {
-      // Never started; nothing to seek in.
+      if (handoffPosition != null) rethrow;
     } on StateError {
-      // Disposed while waiting.
+      if (handoffPosition != null) rethrow;
     } on UpnpActionException {
-      // Can't seek this track; it plays from the start.
+      if (handoffPosition != null) {
+        // The new track started but the WiiM refused its resume position.
+        // Leave the phone playing and stop the confirmed duplicate.
+        if (playing(s.current)) await s.stop();
+        rethrow;
+      }
     }
   }
 
