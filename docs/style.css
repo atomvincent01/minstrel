@@ -123,3 +123,29 @@ h3 .soon { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #
 
 /* A sidelong remark: true, but not part of the main path. */
 .page .aside { color: var(--ink-soft); font-size: 15px; }
+
+/* Tabs on long pages. Without JavaScript every panel shows, one after
+   another, and the tab bar works as a table of contents. */
+.tabs {
+  position: sticky; top: 0; z-index: 2; display: flex; gap: 4px;
+  margin: 32px 0 8px; padding-top: 8px; background: var(--paper);
+  border-bottom: 1px solid #E4DCCB;
+}
+.tabs a {
+  padding: 10px 16px; margin-bottom: -1px; border-bottom: 3px solid transparent;
+  color: var(--ink-soft); font-weight: 600; text-decoration: none;
+}
+.tabs a:hover { color: var(--midnight); }
+.tabs a[aria-selected="true"] { color: var(--midnight); border-bottom-color: var(--brass); }
+.js .tab-panel[hidden] { display: none; }
+.tab-panel > h2:first-child { margin-top: 32px; }
+.next { margin-top: 40px; font-weight: 600; }
+
+.page table.ports { width: 100%; margin: 12px 0 20px; border-collapse: collapse; font-size: 15px; }
+.ports th, .ports td { padding: 8px 10px 8px 0; border-bottom: 1px solid #E4DCCB; text-align: left; vertical-align: top; }
+.ports th { font: 500 12px/1.4 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
+.ports td:first-child { font-family: var(--mono); font-weight: 500; white-space: nowrap; }
+.warn { padding: 12px 16px; border-radius: 10px; background: #F7E6C8; border-left: 4px solid var(--brass-dark); }
+.shots.wide { grid-template-columns: 1fr; }
+.shots.wide img { max-height: 520px; width: auto; }
+.page h2[id], .page h3[id] { scroll-margin-top: 64px; }

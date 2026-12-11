@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Setting up the launchpad — Minstrel Player</title>
-<meta name="description" content="Install minstrel-launchpad at home to play your UPnP/DLNA library from the Minstrel app anywhere: direct mode with a static IP or dynamic DNS, or a satellite relay when no port can be opened.">
+<meta name="description" content="Install minstrel-launchpad at home to play your UPnP/DLNA and Subsonic (Navidrome) libraries from the Minstrel app anywhere: install, configure direct access or a satellite, and pair your devices.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta property="og:image" content="https://minstrelplayer.org/social.png">
@@ -34,51 +34,55 @@
   </div>
 </div>
 
+
 <main class="page">
   <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
   <p class="eyebrow">Guide</p>
   <h1>Setting up the launchpad</h1>
-  <p class="meta">For playing your library away from home. Not needed on your own Wi-Fi.</p>
+  <p class="meta">For playing your library away from home, and for Subsonic servers such as Navidrome. Not needed for UPnP servers on your own Wi-Fi.</p>
 
-  <p><strong>minstrel-launchpad</strong> is a small program that runs at home, next to your media server. Away from home, the Minstrel app connects to it, and it passes the app's requests to your media servers and nothing else. Only devices you paired get in; each has its own key, and you can remove any of them.</p>
+  <p><strong>minstrel-launchpad</strong> is a small program that runs at home, next to your media server. Away from home, the Minstrel app connects to it, and it passes the app's requests to your media servers and nothing else. Only devices you paired get in. Each has its own key, and you can remove any of them.</p>
 
   <p>It connects to the app in one of two ways, or both:</p>
   <ul>
-    <li><strong>Direct</strong>: the app connects straight to your home through one port on your router. Needs a fixed way to find your home on the internet: a <em>static IP</em> or a <em>dynamic DNS</em> name.</li>
-    <li><strong>Satellite</strong>: the launchpad connects out to a relay on the internet, so no port is opened at home. For homes behind carrier-grade NAT, or anyone who'd rather not forward a port (see <a href="#satellite">below</a>).</li>
+    <li><strong>Direct</strong>: the app connects straight to your home through one port on your router. This needs a fixed way to find your home on the internet: a <em>static IP</em> or a <em>dynamic DNS</em> name.</li>
+    <li><strong>Satellite</strong>: the launchpad connects out to a relay on the internet, so no port is opened at home. This suits homes behind carrier-grade NAT, or anyone who'd rather not forward a port.</li>
   </ul>
 
-  <h2 id="where">1. Choose where it runs</h2>
-  <p>Anything that stays on and sits on the same network as your media server: the NAS itself, a router, a Raspberry Pi, a home server or an always-on computer. It needs very little: one small program, about 15&nbsp;MB of memory.</p>
-  <p>It must be able to see the media server's network directly. In Docker, use host networking; in a NAS jail or VM, give it its own address on the home network (bridged, not NAT).</p>
-  <p>Give the machine a <strong>fixed address on your home network</strong> (a DHCP reservation on the router, or a static address outside the DHCP range): your router's port forwarding points at it.</p>
+  <div class="tabs" role="tablist" aria-label="Steps">
+    <a role="tab" href="#install" aria-controls="install">1. Install</a>
+    <a role="tab" href="#configure" aria-controls="configure">2. Configure</a>
+    <a role="tab" href="#pair" aria-controls="pair">3. Pair devices</a>
+  </div>
 
-  <h2 id="install">2. Install</h2>
-  <h3>Docker (most NAS boxes)</h3>
+  <!-- ================================================================ -->
+  <div class="tab-panel" id="install" role="tabpanel">
+
+  <h2 id="where">Choose where it runs</h2>
+  <p>Anything that stays on and sits on the same network as your media server: the NAS itself, a router, a Raspberry Pi, a home server or an always-on computer. It needs very little: one small program and about 15&nbsp;MB of memory.</p>
+  <p>It must be able to see the media server's network directly. In Docker, use host networking. In a NAS jail or VM, give it its own address on the home network (bridged, not NAT).</p>
+  <p>Give the machine a <strong>fixed address on your home network</strong>, either a DHCP reservation on the router or a static address outside the DHCP range. Your router's port forwarding will point at it.</p>
+
+  <h2 id="docker">Docker (most NAS boxes)</h2>
   <pre><code>docker run -d --name launchpad --network host --restart unless-stopped \
   -v /srv/launchpad:/data imush/minstrel-launchpad:latest
 docker logs launchpad          # shows the console's setup link</code></pre>
-  <p>The image is built for amd64 and arm64 and carries ffmpeg, so compression
-    works straight away. Pin a version &mdash; <code>:0.3.2</code>, or
-    <code>:0.3</code> to follow its patches &mdash; if you would rather choose
-    when to update.</p>
+  <p>The image is built for amd64 and arm64 and includes ffmpeg, so compression
+    works straight away. It's on Docker Hub and as
+    <code>ghcr.io/imush/minstrel-launchpad</code>. If you'd rather choose when
+    to update, pin a version: <code>:0.5.0</code>, or <code>:0.5</code> to
+    follow its patches.</p>
   <p><strong>Host networking is required.</strong> The launchpad finds media
-    servers with SSDP multicast, which does not cross a Docker bridge network;
-    on a bridge you get an empty server list and no explanation.</p>
-  <p><strong>Give <code>/data</code> a path you choose</strong>, as above. With
-    an unnamed volume, recreating the container &mdash; which is what updating
-    means in Docker &mdash; hands it a fresh empty one, and every paired device
-    silently stops working.</p>
-
-  <p class="aside">Building it yourself works too &mdash;
-    <code>docker build -t minstrel-launchpad https://github.com/imush/minstrel-launchpad.git</code>
-    &mdash; and is the only way on an architecture the published image doesn't
-    cover (armv6, armv7, mips, riscv64), or if you would rather not run a
-    binary someone else compiled.</p>
+    servers with SSDP multicast, which does not cross a Docker bridge network.
+    On a bridge you get an empty server list and no explanation.</p>
+  <p><strong>Give <code>/data</code> a path you choose</strong>, as above.
+    Updating a container means recreating it. With an unnamed volume, the new
+    container gets a fresh empty one, and every paired device silently stops
+    working.</p>
 
   <h3 id="nas">Synology, QNAP and other NAS boxes</h3>
-  <p>On Synology: Container Manager (DSM 7.2 and later, on models that support
-    it) &rarr; <em>Project</em> &rarr; <em>Create</em>, name it
+  <p>On Synology: open Container Manager (DSM 7.2 and later, on models that
+    support it) &rarr; <em>Project</em> &rarr; <em>Create</em>. Name it
     <code>launchpad</code>, choose <em>Create docker-compose.yml</em> and
     paste:</p>
   <pre><code>services:
@@ -90,101 +94,153 @@ docker logs launchpad          # shows the console's setup link</code></pre>
       - /volume1/docker/launchpad:/data
     restart: unless-stopped</code></pre>
   <p>Then open the container's <em>Log</em> tab for the setup link. The
-    j-series and other value models cannot run Container Manager at all; on
-    those, a Raspberry Pi or any always-on computer on the same network does
-    the job instead.</p>
-  <p>The same file works on any NAS that lets you paste one &mdash; QNAP's
+    j-series and other value models cannot run Container Manager at all. On
+    those, use a Raspberry Pi or any always-on computer on the same network.</p>
+  <p>The same file works on any NAS that lets you paste one: QNAP's
     Container Station, Asustor, TerraMaster, UGREEN, OpenMediaVault, TrueNAS
     SCALE's custom app. Menus differ by vendor and version, but two things do
     not: <strong>host networking must be on</strong>, or no media servers are
     found, and <strong>the left-hand side of the volume must be a real share
-    on your NAS</strong>. Only that path changes &mdash;
-    <code>/volume1/docker/…</code> on Synology, <code>/share/Container/…</code>
-    on QNAP, <code>/mnt/user/appdata/…</code> on unRAID.</p>
-  <p>unRAID users have an easier route coming: the same image as a Community
-    Applications template, which fills all of this in for you.</p>
+    on your NAS</strong>. Only that path changes:
+    <code>/volume1/docker/…</code> on Synology and <code>/share/Container/…</code>
+    on QNAP.</p>
 
-  <h3>Binaries</h3>
-  <p>Built from source for now, as below. One static binary, no dependencies.</p>
+  <h3 id="unraid">unRAID</h3>
+  <p>In the <em>Apps</em> tab, search for <strong>minstrel</strong> and install
+    the launchpad. The template fills in host networking and the data path
+    (<code>/mnt/user/appdata/minstrel-launchpad</code>). Open the container's
+    log for the setup link. It follows <code>:latest</code>, so unRAID offers
+    each release as an update.</p>
 
-  <h3>Linux (Raspberry Pi, home server)</h3>
-  <p>With <a href="https://go.dev/dl/">Go</a> installed:</p>
-  <pre><code>GOBIN=/tmp go install github.com/imush/minstrel-launchpad@latest
-sudo install -m 755 /tmp/minstrel-launchpad /usr/local/bin/
+  <h2 id="binaries">Binaries</h2>
+  <p>One static program with no dependencies, for Linux, FreeBSD, macOS and
+    Windows. Download it from the
+    <a href="https://github.com/imush/minstrel-launchpad/releases/latest">latest
+    release</a>, together with <code>SHA256SUMS</code> to check it. Pick the
+    file for your machine:</p>
+  <ul>
+    <li><code>linux-amd64</code>: most PCs and home servers. <code>linux-arm64</code>: a Raspberry Pi 3, 4 or 5 on a 64-bit OS, and most ARM boxes.</li>
+    <li><code>linux-armv7</code> or <code>linux-armv6</code>: a Pi on a 32-bit OS (armv6 for the Pi Zero and Pi 1).</li>
+    <li><code>linux-mips</code>, <code>linux-mipsle</code>, <code>linux-riscv64</code>: routers and other small boards.</li>
+    <li><code>freebsd-amd64</code>, <code>freebsd-arm64</code>, <code>darwin-arm64</code> (Apple silicon), <code>darwin-amd64</code>, <code>windows-amd64.exe</code>, <code>windows-arm64.exe</code>.</li>
+  </ul>
+  <p class="aside">Building it yourself works too, with <a href="https://go.dev/dl/">Go</a>:
+    <code>go install github.com/imush/minstrel-launchpad@latest</code>, or
+    <code>docker build -t minstrel-launchpad https://github.com/imush/minstrel-launchpad.git</code>
+    for an image of your own.</p>
+
+  <h3 id="linux">Linux (Raspberry Pi, home server)</h3>
+  <p>With the file for your machine downloaded (here, arm64 for a Pi):</p>
+  <pre><code>sudo install -m 755 minstrel-launchpad-v0.5.0-linux-arm64 /usr/local/bin/minstrel-launchpad
 sudo curl -o /etc/systemd/system/minstrel-launchpad.service \
   https://raw.githubusercontent.com/imush/minstrel-launchpad/main/contrib/linux/minstrel-launchpad.service
 sudo systemctl enable --now minstrel-launchpad
 journalctl -u minstrel-launchpad    # shows the console's setup link</code></pre>
-  <p>To build for another machine (a Pi, a NAS), set <code>GOOS</code> and <code>GOARCH</code>, for example <code>GOOS=linux GOARCH=arm64</code>, and copy the program over.</p>
+  <p>The service runs it as a throwaway user, with its data in <code>/var/lib/minstrel-launchpad</code>.</p>
 
-  <h3>FreeBSD, TrueNAS CORE jail, OPNsense, pfSense</h3>
-  <p>On TrueNAS CORE, create a jail with <em>VNET</em> on, a fixed IPv4 address on your home network (bridged, as with your other jails), and auto-start. Build the program for FreeBSD on any computer with Go:</p>
-  <pre><code>git clone https://github.com/imush/minstrel-launchpad && cd minstrel-launchpad
-GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -o minstrel-launchpad .</code></pre>
-  <p>Copy <code>minstrel-launchpad</code> to <code>/usr/local/bin/</code> and <code>contrib/freebsd/launchpad</code> to <code>/usr/local/etc/rc.d/</code> in the jail, then inside it:</p>
+  <h3 id="freebsd">FreeBSD, TrueNAS CORE jail, OPNsense, pfSense</h3>
+  <p>On TrueNAS CORE, create a jail with <em>VNET</em> on, a fixed IPv4 address on your home network (bridged, as with your other jails), and auto-start. Copy the <code>freebsd-amd64</code> file to <code>/usr/local/bin/minstrel-launchpad</code> in the jail, and <a href="https://raw.githubusercontent.com/imush/minstrel-launchpad/main/contrib/freebsd/launchpad"><code>contrib/freebsd/launchpad</code></a> to <code>/usr/local/etc/rc.d/</code>. Then, inside the jail:</p>
   <pre><code>chmod 755 /usr/local/bin/minstrel-launchpad /usr/local/etc/rc.d/launchpad
 pw useradd launchpad -d /nonexistent -s /usr/sbin/nologin
 sysrc launchpad_enable=YES
 service launchpad start
 cat /var/log/launchpad.log          # shows the console's setup link</code></pre>
 
-  <h3>macOS or Windows</h3>
-  <p>Fine on a computer that already runs your media server and stays on. Build it with Go as above and run <code>minstrel-launchpad serve</code>, at login or as a service.</p>
+  <h3 id="desktop">macOS or Windows</h3>
+  <p>Fine on a computer that already runs your media server and stays on. Run <code>minstrel-launchpad serve</code>, at login or as a service.</p>
 
-  <h3 id="ffmpeg">ffmpeg, for compression</h3>
-  <p>Optional, and only for listening away from home: with <strong>ffmpeg</strong> on the same machine, the app can ask for a lossless track as a smaller AAC copy when it's on mobile data. Without ffmpeg everything still works &mdash; the original is sent, which is what you want at home anyway.</p>
+  <h2 id="ffmpeg">ffmpeg, for compression</h2>
+  <p>ffmpeg is optional, and only matters away from home. With <strong>ffmpeg</strong> on the same machine, the app can ask for a lossless track as a smaller AAC copy when it's on mobile data. Without ffmpeg everything still works: the original is sent, which is what you want at home anyway. The Docker image already includes it.</p>
   <pre><code>sudo apt install ffmpeg      # Debian, Ubuntu, Raspberry Pi OS
 pkg install ffmpeg           # FreeBSD, TrueNAS CORE jail
 brew install ffmpeg          # macOS</code></pre>
-  <p>It arrives with a long tail of dependencies; that is normal, and any build that reads FLAC and writes AAC will do. Restart the launchpad afterwards, then look at the console's <strong>Compression</strong> card: it names the ffmpeg it found and its version, or says why there is none.</p>
-  <p>If it says there is none although you installed one, the service's <code>PATH</code> is the usual reason &mdash; a service manager often hands down its own, leaving out <code>/usr/local/bin</code>. Either fix that or name the program:</p>
-  <pre><code>minstrel-launchpad serve -ffmpeg /usr/local/bin/ffmpeg</code></pre>
-  <p><code>LAUNCHPAD_FFMPEG</code> does the same. None of this applies to Docker: ffmpeg has to be inside the image, where you cannot add it afterwards, so the published image ships with it.</p>
+  <p>Installing it pulls in a long tail of dependencies. That's normal, and any build that reads FLAC and writes AAC will do. Restart the launchpad afterwards, then look at the console's <strong>Compression</strong> card. It names the ffmpeg it found and its version, or says why there is none.</p>
+  <p>If the card finds none although you installed one, the usual cause is the service's <code>PATH</code>: a service manager often hands down its own, leaving out <code>/usr/local/bin</code>. Either fix that or name the program with <code>-ffmpeg /usr/local/bin/ffmpeg</code> (or <code>LAUNCHPAD_FFMPEG</code>).</p>
 
-  <h2 id="console">3. Open the console</h2>
-  <p>The launchpad's web console is at <code>http://<em>its address</em>:7444</code>, reachable from your home network only.</p>
+  <p class="next"><a href="#configure">Next: configure &rarr;</a></p>
+  </div>
+
+  <!-- ================================================================ -->
+  <div class="tab-panel" id="configure" role="tabpanel">
+
+  <h2 id="console">Open the console</h2>
+  <p>The launchpad's web console is at <code>http://<em>its address</em>:7444</code>, reachable from your home network only. Everything after the first start is done there.</p>
   <ol>
-    <li>Open the <strong>setup link</strong> from its log (it's valid for an hour; restarting the launchpad prints a new one).</li>
-    <li>Choose a <strong>console password</strong>. It protects the console only, so guests on your Wi-Fi can't pair themselves; the app never asks for it.</li>
-    <li>Give the home a <strong>Name</strong>, the way the app should show it, such as “Lake house”.</li>
-    <li>Check <strong>Media servers</strong>: yours should be listed. If one is missing, add its description URL by hand.</li>
+    <li>Open the <strong>setup link</strong> from its log. It's valid for an hour, and restarting the launchpad prints a new one.</li>
+    <li>Choose a <strong>console password</strong>. It protects the console only, so guests on your Wi-Fi can't pair themselves. The app never asks for it.</li>
+    <li>Under <em>General</em>, give the home a <strong>Name</strong>, the way the app should show it, such as “Lake house”.</li>
+    <li>Under <em>Media servers</em>, check your UPnP servers are listed. If one is missing, add its description URL by hand.</li>
   </ol>
-
-  <div class="shots">
+  <div class="shots car">
     <figure>
-      <a href="shots/launchpad-console.jpg" title="Open full size"><img src="shots/launchpad-console.jpg" width="685" height="1000" loading="lazy"
-           alt="The launchpad console: the home's name, the outside address, and the form for pairing a device"></a>
-      <figcaption>The console, on the home network only. Everything after the first start is done here.</figcaption>
+      <a href="shots/launchpad-setup.jpg" title="Open full size"><img src="shots/launchpad-setup.jpg" width="428" height="362" loading="lazy"
+           alt="The console's first page: choosing the console password"></a>
+      <figcaption>The setup link opens this once.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/launchpad-console.jpg" title="Open full size"><img src="shots/launchpad-console.jpg" width="834" height="857" loading="lazy"
+           alt="The console's General tab: the home's name, and Outside access with the direct address myhome.example.net:443"></a>
+      <figcaption>General: the home's name and how the app reaches it from outside.</figcaption>
     </figure>
   </div>
 
-  <h2 id="direct">4. Direct mode: reach home from outside</h2>
+  <h2 id="subsonic">Subsonic servers: Navidrome and others</h2>
+  <p>Navidrome, Gonic, Airsonic and other servers that speak the Subsonic API aren't UPnP servers, so the app can't use them directly. The launchpad bridges them. On the console, under <em>Media servers &rarr; Subsonic servers</em>, add the server's address and one or more accounts. Each account then appears in the app as a media server of its own, with Artists, Albums, Composers, Genres and Playlists. This works at home and away alike.</p>
+  <ul>
+    <li><strong>Passwords stay on the launchpad.</strong> The app and players never see them, and no URL handed out carries them.</li>
+    <li><strong>Who can use an account</strong>: the devices you tick for it (see <a href="#permissions">Pair devices</a>). In <em>Who</em>, you can also let every paired device use it at home, or everywhere.</li>
+    <li><strong>Read-only</strong> accounts refuse playlist changes from anyone. Only a read-only account can be <strong>announced</strong>. An announced account is also an ordinary DLNA server on your home network, which any DLNA app or player at home finds by itself, paired or not.</li>
+    <li><strong>Network players</strong> (a streamer, a DLNA renderer) get stream links from the bridge on port 7445, signed for the device that queued the track. The links stop working when that device is unpaired or loses the account.</li>
+    <li><strong>Composers</strong> are gathered from each song's composer credits, so classical libraries can be browsed by composer.</li>
+  </ul>
+  <p>Each account shows its state: working, with the server's version and library size, or what went wrong. The Subsonic server can be anywhere the launchpad can reach, including a VPS (use <code>https://</code> there).</p>
+  <div class="shots wide">
+    <figure>
+      <a href="shots/launchpad-subsonic.jpg" title="Open full size"><img src="shots/launchpad-subsonic.jpg" width="834" height="702" loading="lazy"
+           alt="The Subsonic servers card: bridge port 7445, a Navidrome server with a Family account for ticked devices and a read-only Guests account announced at home, both working"></a>
+      <figcaption>A Navidrome server with two accounts: Family for ticked devices, and Guests, read-only and announced to every player at home.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="ports">Ports</h2>
+  <p>The launchpad uses three ports. Only the first ever needs a router port forward, and only for direct access from outside.</p>
+  <table class="ports">
+    <thead><tr><th>Port</th><th>What it's for</th><th>Reached from</th></tr></thead>
+    <tbody>
+      <tr><td>7443</td><td>The main service (HTTPS, pinned to the launchpad's certificate). The app pairs, browses and plays through it, Subsonic accounts included.</td><td>Home, and from outside if you forward a port to it. Satellite traffic also arrives here.</td></tr>
+      <tr><td>7444</td><td>The web console (plain HTTP).</td><td>Home network only.</td></tr>
+      <tr><td>7445</td><td>The Subsonic bridge. Network players at home fetch the tracks the app queued on them from here. So do other UPnP apps, if you announce a read-only account.</td><td>Home network only.</td></tr>
+    </tbody>
+  </table>
+  <p>The app itself never uses 7445. Even for Navidrome it goes through 7443, which checks the device's access first. Network players aren't paired and can't use the pinned certificate, so they get 7445. Each track URL carries a signed token, so nothing else on the network can use it.</p>
+  <p class="warn"><strong>Do not expose 7444 and 7445 outside your LAN.</strong> Both refuse outside addresses anyway. The bridge listens even with no Subsonic accounts. You can change its port on the console, or turn it off with <code>-bridge off</code> (<code>LAUNCHPAD_BRIDGE=off</code>).</p>
+
+  <h2 id="direct">Direct access from outside</h2>
   <p>The app needs an address on the internet that always leads to your home. That's one of:</p>
   <ul>
     <li><strong>A static IP</strong> from your internet provider. Use it as is.</li>
-    <li><strong>A dynamic DNS name</strong>, if your IP changes from time to time (most home connections). A dynamic DNS service gives you a name like <code>myhome.example.net</code> and keeps it pointed at your current IP. Many routers update it themselves (pfSense and OPNsense: Services → Dynamic DNS; most consumer routers have a DDNS page); otherwise run a client such as <code>ddclient</code> at home. Providers include your own domain's DNS host, DuckDNS, No-IP, Dynu and others.</li>
+    <li><strong>A dynamic DNS name</strong>, if your IP changes from time to time (most home connections). A dynamic DNS service gives you a name like <code>myhome.example.net</code> and keeps it pointed at your current IP. Many routers update it themselves (pfSense and OPNsense: Services → Dynamic DNS; most consumer routers have a DDNS page). Otherwise run a client such as <code>ddclient</code> at home. Providers include your own domain's DNS host, DuckDNS, No-IP, Dynu and others.</li>
   </ul>
   <p><strong>Then forward a port</strong> on your router: TCP, from an outside port of your choice to the launchpad's address, port <strong>7443</strong>.</p>
   <ul>
     <li><strong>443</strong> is the best outside port if it's free: hotel, office and some mobile networks block everything else.</li>
-    <li><strong>Never forward 7444</strong>, the console. It refuses outside visitors anyway.</li>
-    <li>On pfSense or OPNsense: Firewall → NAT → Port Forward → Add; interface WAN, protocol TCP, destination <em>WAN address</em> and your outside port, redirect target the launchpad's address and port 7443; keep “add associated filter rule”.</li>
+    <li><strong>Never forward 7444 or 7445</strong> (see <a href="#ports">Ports</a>).</li>
+    <li>On pfSense or OPNsense: Firewall → NAT → Port Forward → Add. Set interface WAN, protocol TCP, destination <em>WAN address</em> and your outside port, and redirect target the launchpad's address and port 7443. Keep “add associated filter rule”.</li>
   </ul>
-  <p><strong>Finally, tell the launchpad</strong>: on the console under <em>Outside access → Direct</em>, enter the static IP or dynamic DNS name with the outside port, for example <code>myhome.example.net:443</code>, and save. Paired phones learn it the next time they connect at home; new invitations include it.</p>
+  <p><strong>Finally, tell the launchpad</strong>. On the console under <em>Outside access → Direct</em>, enter the static IP or dynamic DNS name with the outside port, for example <code>myhome.example.net:443</code>, and save. Paired phones learn it the next time they connect at home, and new invitations include it.</p>
 
   <h3 id="ipv6">Over IPv6, with no port forwarding</h3>
-  <p>Everything above is about IPv4, where your home shares one address and a
+  <p>Everything above is about IPv4, where your home shares one address and the
     router has to forward a port inward. <strong>IPv6 has no NAT</strong>: the
-    launchpad has an address of its own that is already routable, and the
-    router simply refuses traffic to it by default. So instead of forwarding a
-    port you allow one through &mdash; a firewall rule, not a redirect.</p>
-  <p>This matters most where IPv4 offers nothing at all. <strong>Behind
-    carrier-grade NAT there is no port to forward, but the IPv6 address is
-    yours</strong>, and plenty of providers that share IPv4 still hand out a
+    launchpad has a routable address of its own, and the router simply refuses
+    traffic to it by default. So instead of forwarding a port, you allow one
+    through with a firewall rule.</p>
+  <p>This matters most <strong>behind carrier-grade NAT</strong>, where no IPv4
+    port can be forwarded. Many providers that share IPv4 still hand out a
     proper IPv6 prefix. If yours does, and doesn't filter inbound IPv6, your
-    home can be reached directly and a relay stops being necessary.</p>
+    home can be reached directly.</p>
   <p><strong>Nothing to type on the console.</strong> The launchpad finds its
-    own global IPv6 addresses and offers them to the app with the rest; the app
+    own global IPv6 addresses and offers them to the app with the rest. The app
     tries them all and uses whichever answers first. If your provider changes
     your prefix, paired devices pick up the new address the next time they
     connect at home.</p>
@@ -192,90 +248,143 @@ brew install ffmpeg          # macOS</code></pre>
     Firewall &rarr; Rules &rarr; <em>WAN</em> &rarr; Add, Address Family
     <em>IPv6</em>, Protocol TCP, Source any, Destination <em>LAN subnets</em>,
     port 7443. Choosing the subnet rather than the launchpad's exact address
-    keeps the rule working after a prefix change, at the cost of allowing that
-    port to any machine on your network that listens on it.</p>
-  <p>Three things have to line up, and any one can be missing: your provider
-    has to route IPv6 to you, it must not filter inbound connections, and the
-    network you are on when away &mdash; usually a mobile carrier &mdash; needs
-    IPv6 too. Test it as below, with the address the console shows, in square
-    brackets: <code>https://[2600:db8::1]:7443/</code></p>
+    keeps the rule working after a prefix change. The cost is that it allows
+    that port to any machine on your network that listens on it.</p>
+  <p>Three things have to line up: your provider has to route IPv6 to you,
+    it must not filter inbound connections, and the network you're on when
+    away (usually a mobile carrier) needs IPv6 too. Test it as below, with the
+    address the console shows, in square brackets:
+    <code>https://[2001:db8::1]:7443/</code></p>
 
-  <h3>Check it</h3>
-  <p>With Wi-Fi off on your phone, open <code>https://myhome.example.net:443/</code> in its browser. A certificate warning followed by “404 page not found” means it works: that's the launchpad, which shows nothing to strangers. (Testing from inside your home may fail even when all is well: many routers don't loop back to their own public address.)</p>
+  <h3 id="check">Check it</h3>
+  <p>With Wi-Fi off on your phone, open <code>https://myhome.example.net:443/</code> in its browser. A certificate warning followed by “404 page not found” means it works: that's the launchpad, which shows nothing to strangers. Testing from inside your home may fail even when all is well, because many routers don't loop back to their own public address.</p>
 
-  <h3>When direct mode can't work</h3>
+  <h3 id="no-direct">When direct access can't work</h3>
   <ul>
-    <li><strong>Carrier-grade NAT.</strong> If the address your router shows as its WAN IP is different from the one sites like “what is my IP” report, or starts with <code>100.64</code> to <code>100.127</code>, your provider shares one public address among many homes, and no port can be opened. Try <a href="#ipv6">IPv6</a> first &mdash; providers that share IPv4 often still give you a real IPv6 prefix, and then there is nothing to forward. Failing that, ask the provider for a public IP, or use a <a href="#satellite">satellite</a>.</li>
+    <li><strong>Carrier-grade NAT.</strong> Your provider shares one public address among many homes, and no port can be opened. You can tell if the WAN IP your router shows differs from the one sites like “what is my IP” report, or starts with <code>100.64</code> to <code>100.127</code>. Try <a href="#ipv6">IPv6</a> first. Failing that, ask the provider for a public IP, or use a <a href="#satellite">satellite</a>.</li>
     <li><strong>Two routers.</strong> If your router sits behind your provider's router, forward the port on both, or put the provider's box in bridge mode.</li>
   </ul>
 
-  <h2 id="pair">5. Pair your devices</h2>
-  <p>On the console, under <em>Pair a device</em>, enter who it's for and choose how long the invitation is valid:</p>
+  <h2 id="satellite">Satellite: no port to open</h2>
+  <p>A <strong>minstrel-satellite</strong> is a small relay on the internet. Your launchpad connects out to it on port 443 and keeps the line open, so there's nothing to set up on the router. Away from home, the app tries your direct address first, if you have one, and goes through the satellite only when that doesn't answer quickly. The connection stays encrypted end to end between the app and your launchpad: the satellite can't read your music, only see how much passes and when.</p>
+  <ol>
+    <li>Get an <strong>invitation link</strong> from the satellite's owner (<code>minstrel-satellite://…</code>). It works once and is valid for a day.</li>
+    <li>On the console, open <em>Outside access → Satellite</em>, paste the link and <strong>Save</strong>. The status should read <em>Connected to …</em>.</li>
+    <li>Devices paired earlier pick up the satellite the next time they connect at home, so open the app once on your Wi-Fi. New invitations include it.</li>
+  </ol>
+  <p>A satellite may limit each home's speed and monthly data, since relayed traffic costs its owner. At CD quality, music needs about 1&nbsp;Mbit/s, and the app's compressed qualities use much less (they need <a href="#ffmpeg">ffmpeg</a>). To run a satellite for your family or friends, or to learn more, see <a href="satellite"><strong>the satellite page</strong></a>.</p>
+
+  <p class="next"><a href="#pair">Next: pair your devices &rarr;</a></p>
+  </div>
+
+  <!-- ================================================================ -->
+  <div class="tab-panel" id="pair" role="tabpanel">
+
+  <h2 id="invite">Invite a device</h2>
+  <p>On the console's <em>Paired devices</em> tab, under <em>Pair a device</em>, enter who it's for and choose how:</p>
   <ul>
-    <li><strong>10 minutes</strong>: a QR code to scan right away. In the app, tap <strong>Add home</strong> (the house with a +) and scan it.</li>
-    <li><strong>1 day or 7 days</strong>: a pairing file to send by email or chat. On the phone, open it in Minstrel with <strong>Add home → Open pairing file</strong>.</li>
+    <li><strong>Scan the code now</strong> (valid 10 minutes): in the app, tap <strong>Add home</strong> (the house with a +) and scan the QR code.</li>
+    <li><strong>Send a pairing file</strong> (valid a day or a week), by email or chat. On the phone, open it in Minstrel with <strong>Add home → Open pairing file</strong>.</li>
   </ul>
-  <div class="shots car">
+  <p>Each invitation works once, and unused ones are listed under <em>Waiting to be used</em>, where you can cancel them. Tick <strong>Can invite others from the app</strong> for your own phone (see <a href="#sharing">below</a>).</p>
+  <div class="shots wide">
     <figure>
-      <a href="shots/launchpad-pairing.jpg" title="Open full size"><img src="shots/launchpad-pairing.jpg" width="1000" height="370" loading="lazy"
-           alt="An invitation on the console: a QR code, a pairing file to download, and a one-time code"></a>
+      <a href="shots/launchpad-pairing.jpg" title="Open full size"><img src="shots/launchpad-pairing.jpg" width="834" height="450" loading="lazy"
+           alt="An invitation on the console for Sam's iPad: a QR code, a pairing file to download, a link to copy and a one-time code"></a>
       <figcaption>An invitation: scan it, send the file, or copy the link. It works once.</figcaption>
     </figure>
   </div>
+  <p>In the app the home then appears under <strong>Homes</strong>. ⋮ → <strong>Rename</strong> names it just on that phone.</p>
 
+  <h2 id="permissions">Paired devices and what they may do</h2>
+  <p>The <em>Paired devices</em> list shows each device, its permissions and when it last connected, from home or outside. Every paired device can browse and play your media servers. Beyond that, the letters mean:</p>
+  <ul>
+    <li><strong>I</strong>: can invite others from the app.</li>
+    <li><strong>W</strong>: can change playlists on media servers that allow it, such as Gerbera. Those servers can't tell one remote device from another, so tick it only for people you trust with them.</li>
+    <li><strong>S</strong>: has Subsonic accounts, each optionally allowed to change playlists and favorites.</li>
+  </ul>
+  <p>Tap a device for its details (the name it reported, when and by whom it was invited, its last address) and to change it. You can give it a name of your own, choose whether it may fetch video away from home, tick its permissions and Subsonic accounts, and save them together. <strong>Revoke</strong> unpairs it, after a second tap to confirm.</p>
+  <div class="shots phones">
+    <figure>
+      <a href="shots/launchpad-devices.jpg" title="Open full size"><img src="shots/launchpad-devices.jpg" width="834" height="418" loading="lazy"
+           alt="The paired devices list: My phone (I·W·S), Living room iPad (W·S), Anna (S) and Dad (none), with last access times"></a>
+      <figcaption>One line per device.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/launchpad-device.jpg" title="Open full size"><img src="shots/launchpad-device.jpg" width="521" height="809" loading="lazy"
+           alt="A device's dialog: its reported name, pairing and last access, a name field, video reach, and permission checkboxes including Subsonic accounts"></a>
+      <figcaption>Tap one for its details and permissions.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="sharing">Inviting people while you're away</h2>
+  <p>A device with <strong>I</strong> can invite people from the app, wherever it is: the home's menu → <strong>Invite someone</strong>, with a QR code or a pairing file sent through any messaging app. Its invitations make devices that can only listen, so access can't spread further. It can also revoke the devices it invited. The first device paired with a new launchpad gets <strong>I</strong> automatically. Only the console, at home, can give it to others.</p>
   <div class="shots">
     <figure>
       <a href="shots/phone-share.jpg" title="Open full size"><img src="shots/phone-share.jpg" width="649" height="800" loading="lazy"
            alt="The app's Share Home screen: a scannable code valid ten minutes, or a link valid one or seven days"></a>
-      <figcaption>A paired phone can invite others itself, if you let it &mdash; same choices, from the app.</figcaption>
+      <figcaption>The same choices, from the app.</figcaption>
     </figure>
   </div>
+  </div>
 
-  <p>Each invitation works once. The console lists <em>Paired devices</em> with when each last connected and from where; <em>Revoke</em> removes one. In the app, the home appears under <strong>Homes</strong>; ⋮ → <strong>Rename</strong> names it just on that phone.</p>
-
-  <h2 id="satellite">Satellite mode: no port to open</h2>
-  <p>A <strong>minstrel-satellite</strong> is a small relay on the internet. Your launchpad connects out to it and keeps the line open, and your home gets a name under the satellite's domain. Away from home, the app tries your direct address first, if you have one, and goes through the satellite only when that doesn't answer quickly &mdash; so a home that can open a port barely uses the relay at all.</p>
-  <p>The connection stays encrypted end to end, between the app and your launchpad. The satellite holds no keys for it and can't read or change your music; it sees only which home the traffic is for, how much passes, and when.</p>
-
-  <h3>Join a satellite</h3>
-  <ol>
-    <li>Get an <strong>invitation link</strong> from the satellite's owner. It looks like <code>minstrel-satellite://sat.example.org:443?c=…&amp;fp=…</code>, works once and is valid for a day.</li>
-    <li>On the launchpad's console, open <em>Outside access → Satellite</em>, paste the link and <strong>Save</strong>.</li>
-    <li>The status line should read <em>Connected to sat.example.org</em>, with the name the app will use for your home. From then on the launchpad reconnects by itself, after restarts and network outages.</li>
-    <li>New invitations include the satellite. Devices paired earlier pick it up the next time they connect at home, so open the app once on your Wi-Fi.</li>
-  </ol>
-  <p>Nothing to do on the router: the launchpad only makes an outgoing connection on port 443. <em>Leave satellite</em> on the same tab stops using it. A satellite may limit each home's speed and monthly data, because relayed traffic costs its owner; at CD quality, music needs about 1&nbsp;Mbit/s, and choosing a compressed quality in the app's settings uses much less (it needs <a href="#ffmpeg">ffmpeg</a> on the launchpad).</p>
-
-  <h3>Check it</h3>
-  <p>With Wi-Fi off on your phone, open the home in the app. Under Homes it should read <em>Connected through the satellite</em> (or <em>Connected from outside</em>, if your direct address answered first). If the console shows “refused this launchpad”, the invitation was used or expired: ask for a new one.</p>
-
-  <h3>Run your own satellite</h3>
-  <p>One satellite can serve a family or a group of friends. It needs a small
-    always-on machine with a public address &mdash; a cheap cloud VM will do.
-    There is a container image, and DNS and hosting have a few traps worth
-    reading about first: <a href="satellite"><strong>running a
-    satellite</strong></a>.</p>
-
+  <!-- ================================================================ -->
   <h2 id="safety">How it's kept safe</h2>
   <ul>
     <li>The app trusts only your launchpad's own key, pinned at pairing, so no one in between can pose as it.</li>
     <li>Each device has its own token, revocable on the console. Requests without one get nothing but “404”, and repeated failures are blocked.</li>
     <li>It relays only to the media servers it found or you listed, never as an open proxy.</li>
-    <li>The console answers the home network only, and is password-protected.</li>
+    <li>The console and the Subsonic bridge answer the home network only, and the console is password-protected.</li>
     <li>Back up its data directory: it holds the key. Lose it and every device must pair again.</li>
   </ul>
 
   <h2 id="trouble">Troubleshooting</h2>
   <ul>
-    <li><strong>“Can't reach home” in the app</strong>: the Homes list shows each address tried and what happened. “No answer” on the outside address usually means the port forward or dynamic DNS isn't right; check with the browser test above.</li>
+    <li><strong>“Can't reach home” in the app</strong>: the Homes list shows each address tried and what happened. “No answer” on the outside address usually means the port forward or dynamic DNS isn't right. Check with the <a href="#check">browser test</a>.</li>
     <li><strong>Not reaching home through the satellite</strong>: if the phone was paired before the launchpad joined, it doesn't know the satellite yet. Open the app once at home, on the same Wi-Fi, and it picks the satellite up.</li>
-    <li><strong>No media servers on the console</strong>: the launchpad isn't on the same network segment as the server, or multicast is blocked. In Docker use <code>--network host</code>; in a jail or VM use bridged networking. Or add the server's description URL by hand.</li>
-    <li><strong>The app's compressed quality makes no difference</strong>: the launchpad has no ffmpeg, so it sends the originals. (Not a Docker problem &mdash; that image includes it.) The console's <strong>Compression</strong> card says whether it found one &mdash; see <a href="#ffmpeg">ffmpeg, for compression</a>.</li>
-    <li><strong>Forgot the console password</strong>: run <code>minstrel-launchpad console</code> on the launchpad for a new setup link (add <code>-data</code> with its data directory if you set one, such as <code>-data /var/db/launchpad</code> in a FreeBSD jail, as the user it runs as).</li>
+    <li><strong>No media servers on the console</strong>: the launchpad isn't on the same network segment as the server, or multicast is blocked. In Docker use <code>--network host</code>, and in a jail or VM use bridged networking. Or add the server's description URL by hand.</li>
+    <li><strong>A Subsonic account doesn't show in the app</strong>: check its state on the console, and that the device is ticked for it (or the account is open to everyone).</li>
+    <li><strong>The app's compressed quality makes no difference</strong>: the launchpad has no ffmpeg, so it sends the originals. The console's <strong>Compression</strong> card says whether it found one. See <a href="#ffmpeg">ffmpeg, for compression</a>.</li>
+    <li><strong>Forgot the console password</strong>: run <code>minstrel-launchpad console</code> on the launchpad, as the user it runs as, for a new setup link. Add <code>-data</code> with its data directory if you set one, such as <code>-data /var/db/launchpad</code> in a FreeBSD jail. In Docker: <code>docker exec launchpad /minstrel-launchpad console</code>.</li>
   </ul>
   <p>More detail, all options and the API are in the <a href="https://github.com/imush/minstrel-launchpad#readme">README</a>. Questions: <a href="https://github.com/imush/minstrel/discussions">Discussions</a>. A definite bug: <a href="https://github.com/imush/minstrel-launchpad/issues">GitHub issues</a>. Anything private: <a href="mailto:support@minstrelplayer.org">support@minstrelplayer.org</a>.</p>
 </main>
 
+<script>
+(function () {
+  var root = document.documentElement;
+  root.classList.add('js');
+  var tabs = [].slice.call(document.querySelectorAll('.tabs [role=tab]'));
+  var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
+  function show(id, scrollTo) {
+    var target = id && document.getElementById(id);
+    var panel = target && target.closest('.tab-panel');
+    if (!target) panel = panels[0];
+    if (!panel) {           // a heading below the tabs: leave the panels alone
+      target.scrollIntoView();
+      return;
+    }
+    panels.forEach(function (p, i) {
+      var on = p === panel;
+      p.hidden = !on;
+      tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (scrollTo && target && target !== panel) target.scrollIntoView();
+    else if (scrollTo) document.querySelector('.tabs').scrollIntoView();
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function (e) {
+      e.preventDefault();
+      var id = t.getAttribute('aria-controls');
+      history.pushState(null, '', '#' + id);
+      show(id, window.scrollY > document.querySelector('.tabs').offsetTop);
+    });
+  });
+  window.addEventListener('hashchange', function () { show(location.hash.slice(1), true); });
+  window.addEventListener('popstate', function () { show(location.hash.slice(1), false); });
+  show(location.hash.slice(1), !!location.hash);
+})();
+</script>
 <footer class="dark">
   <div class="wrap">
     <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
