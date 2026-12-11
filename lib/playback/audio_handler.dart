@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' show ClientException;
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -26,8 +27,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Notifies when playback moves to a different output.
   late final ValueNotifier<Output> outputListenable = ValueNotifier(_output);
 
-  /// A requested WiiM that has not answered yet. Playback stays on [output].
+  /// The WiiM a listener is waiting to select. Playback stays on [output].
   final pendingRenderer = ValueNotifier<MediaRenderer?>(null);
+  _UnconfirmedHandoff? _unconfirmed;
   StreamSubscription<OutputState>? _sub;
 
   /// iOS only: keeps the lock screen controls and the app running while a
@@ -61,8 +63,20 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// replace it with what it's playing.
   String? _restoredFrom;
 
+  // A phone queue parked on this WiiM until Play, including across relaunch.
+  String? _stagedFor;
+
   // An explicit choice supersedes an in-flight read of the previous renderer.
   Object? _outputRequest;
+  Object? _connecting;
+  bool get connectingRenderer => _connecting != null;
+
+  Object _beginOutputRequest() => _connecting = _outputRequest = Object();
+
+  void _endOutputRequest(Object request) {
+    if (_outputRequest == request) _outputRequest = null;
+    if (_connecting == request) _connecting = null;
+  }
 
   /// Receives the queue to save, a couple of seconds after it changes and
   /// periodically during playback.
@@ -329,6 +343,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   QueueSnapshot snapshot() => QueueSnapshot(
         outputId: restoredOutputId ?? _output.id,
+        awaitingPlay: hasPendingQueue && _stagedFor == (restoredOutputId ?? _output.id),
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
@@ -373,6 +388,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _pendingIndex = snap.index;
     _pendingPosition = snap.position;
     _restoredFrom = snap.outputId;
+    _stagedFor = snap.awaitingPlay ? snap.outputId : null;
     _publish(_output.state);
   }
 
@@ -380,8 +396,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// phone left the home network. The queue stays where the renderer last
   /// was, paused: nothing starts playing on the phone by itself.
   Future<void> dropOutput() async {
-    final request = _outputRequest = Object();
-    pendingRenderer.value = null;
+    final request = _beginOutputRequest();
+    _endSelection();
     _restoredFrom = null;
     try {
       if (_output.isLocal) {
@@ -395,7 +411,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       _leftOutSwitch = null;
       await _carryOver(localOutput, r, position, false);
     } finally {
-      if (_outputRequest == request) _outputRequest = null;
+      _endOutputRequest(request);
     }
   }
 
@@ -404,7 +420,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<bool> adopt(Output out, {bool userSelected = false}) async {
     final previous = _output;
     final pending = pendingRenderer.value;
-    if ((!userSelected && _outputRequest != null) || (pending?.udn ?? restoredOutputId ?? previous.id) != out.id ||
+    if ((!userSelected && connectingRenderer) || (pending?.udn ?? restoredOutputId ?? previous.id) != out.id ||
         (pending != null && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) ||
         identical(out, previous)) {
       if (!identical(out, previous)) _release(out);
@@ -412,12 +428,18 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     Object? request;
     try {
-      if (pending != null && out.id != previous.id) return await _switchTo(out);
-      request = _outputRequest = Object();
+      if (pending != null && out.id != previous.id) {
+        final handoff = _unconfirmed;
+        if (handoff == null) return await _switchTo(out);
+        request = _beginOutputRequest();
+        return await _confirmHandoff(out as RendererOutput, handoff, request);
+      }
+      request = _beginOutputRequest();
       final native = previous is RendererOutput && previous.renderer.strategy == QueueStrategy.wiim;
       final before = _entries;
       final selecting = userSelected || pending != null;
-      final attached = await _prepareOutput(out, follow: !native, userSelected: selecting);
+      final attached = await _prepareOutput(out, follow: !native, userSelected: selecting,
+          probeOnly: hasPendingQueue && _stagedFor == out.id);
       if (_outputRequest != request || (previous.isLocal && restoredOutputId != out.id)) return false;
       if (!identical(before, _entries)) return false;
       if (selecting && _deferSwitch(out)) return false;
@@ -436,13 +458,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       return false;
     } finally {
       if (request != null) {
-        if (_outputRequest == request) _outputRequest = null;
+        _endOutputRequest(request);
         if (!identical(out, _output)) _release(out);
       }
     }
   }
 
-  Future<List<QueueEntry>?> _prepareOutput(Output out, {required bool follow, required bool userSelected}) async {
+  Future<List<QueueEntry>?> _prepareOutput(Output out, {required bool follow, required bool userSelected,
+      required bool probeOnly}) async {
     if (out is! RendererOutput) return follow ? await out.attach(_entries) : null;
     // On a fresh session this only remembers the mode. Setting it after
     // attachment would send a command to a queue we are just observing.
@@ -450,11 +473,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final wiim = out.renderer.strategy == QueueStrategy.wiim;
     if (!wiim && !follow) return null;
     try {
-      // An old, stopped queue must not displace music being brought from the
-      // phone, including when we reconnect before the listener presses Play.
-      final keepQueue = (_output.isLocal && _output.state.playing) || (_output.id == out.id && hasPendingQueue);
-      return await out.attach(_entries, shuffle: _shuffled,
-          includeStopped: wiim ? !keepQueue : null);
+      if (wiim && probeOnly) {
+        await out.probe();
+        return null;
+      }
+      final keepQueue = _output.id == out.id && hasPendingQueue;
+      return await out.attach(_entries, shuffle: _shuffled, includeStopped: wiim ? !keepQueue : null);
     } on Exception catch (error) {
       if (!wiim) rethrow;
       // An input may answer without readable queue metadata. A missing
@@ -482,14 +506,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> _loadPending([int? index]) async {
     _outputRequest = null;
     _restoredFrom = null;
-    try {
-      await _loadOutput(
-        _output,
-        _entries,
-        (index ?? _pendingIndex).clamp(0, _entries.length - 1),
-        position: index == null ? _pendingPosition : Duration.zero,
-      );
-    } finally {
+    final out = _output;
+    final entries = _entries;
+    await _loadOutput(out, entries, (index ?? _pendingIndex).clamp(0, entries.length - 1),
+        position: index == null ? _pendingPosition : Duration.zero);
+    if (identical(out, _output) && (identical(entries, _entries) || _loaded)) {
+      _stagedFor = null;
       _pendingIndex = -1;
     }
   }
@@ -499,6 +521,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> playItems(List<DidlItem> items, int start) async {
     _outputRequest = null;
     _restoredFrom = null;
+    _stagedFor = null;
     var r = _resolve(items, start, await _output.sinks(), local: _output.isLocal);
     if (_shuffled) {
       // Shuffled: the track asked for first, then the rest at random.
@@ -688,11 +711,30 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Resources are chosen again, since the new output may accept
   /// different formats.
   ///
-  /// A playing phone hands its track to the WiiM. Otherwise follow a
-  /// confirmed WiiM queue or leave its current input playing.
+  /// A playing phone hands its track to the WiiM. A paused phone keeps
+  /// its queue ready on the selected WiiM until the listener presses Play.
   Future<void> switchOutput(Output next, {Future<Output?> Function()? requestRelay}) async {
-    pendingRenderer.value = null;
     final prev = _output;
+    final selected = pendingRenderer.value;
+    if (selected?.udn == next.id && next is RendererOutput && !identical(next, prev)) {
+      if (!connectingRenderer) {
+        await adopt(next);
+      } else if (!identical(next, prev)) {
+        _release(next);
+      }
+      return;
+    }
+    final abandoned = _unconfirmed;
+    final checking = connectingRenderer;
+    _endSelection();
+    if (abandoned != null && selected != null && !checking) {
+      final cleanup = RendererOutput(selected);
+      unawaited(cleanup.stopHandoff(abandoned.token, allowed: () => _canStopAbandoned(cleanup))
+          .whenComplete(() => _release(cleanup)));
+    }
+    if (!identical(prev, next) && next is RendererOutput && next.renderer.strategy == QueueStrategy.wiim) {
+      pendingRenderer.value = next.renderer;
+    }
     if (!identical(prev, next) && prev.id == next.id &&
         prev is RendererOutput && prev.renderer.strategy == QueueStrategy.wiim) {
       await adopt(next, userSelected: true);
@@ -707,11 +749,18 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     return true;
   }
 
+  void _endSelection() {
+    if (_unconfirmed != null) relay?.setQueue(_entries);
+    _unconfirmed = null;
+    pendingRenderer.value = null;
+  }
+
+  bool _canStopAbandoned(RendererOutput out) => _output.id != out.id && pendingRenderer.value?.udn != out.id;
+
   Future<bool> _switchTo(Output next, {Future<Output?> Function()? requestRelay}) async {
     final prev = _output;
     final restoring = _restoredFrom == next.id;
-    _restoredFrom = null;
-    final request = _outputRequest = Object();
+    final request = _beginOutputRequest();
     var selected = false;
     try {
       if (prev.id == next.id) {
@@ -719,8 +768,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         return true;
       }
       final wiim = next is RendererOutput && next.renderer.strategy == QueueStrategy.wiim;
-      final attached = await _prepareOutput(next, follow: _entries.isEmpty || (!_loaded && restoring), userSelected: true);
+      final bringingQueue = wiim && prev.isLocal && _entries.isNotEmpty && !restoring;
+      final attached = await _prepareOutput(next, follow: _entries.isEmpty || (!_loaded && restoring),
+          userSelected: true, probeOnly: bringingQueue || _stagedFor == next.id);
       if (_outputRequest != request || _deferSwitch(next)) return false;
+      _restoredFrom = null;
 
       final sinks = _entries.isNotEmpty && (attached == null || (wiim && prev.isLocal)) ? await next.sinks() : null;
       if (_outputRequest != request) return false;
@@ -732,17 +784,19 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       final items = [for (final e in _entries) e.item];
       var transfer = sinks != null && (attached == null || handoff) ? _resolve(items, index, sinks, local: next.isLocal) : null;
       if (handoff) {
-        // A missing reply to Play could mean it already started. The recovery
-        // timer only retries discovery and reads, never this write.
-        pendingRenderer.value = null;
         if (transfer != null && transfer.needRelay.contains(_currentEntry?.item)) {
           if (requestRelay == null) throw StateError('The current track needs permission to play through this device.');
+          pendingRenderer.value = null;
           final fresh = await requestRelay();
-          if (fresh == null) return false;
+          if (fresh == null) {
+            if (_outputRequest == request) _endSelection();
+            return false;
+          }
           if (_outputRequest != request || !identical(_output, prev) || fresh.id != next.id) {
             if (!identical(fresh, _output)) _release(fresh);
             return false;
           }
+          if (fresh is RendererOutput) pendingRenderer.value = fresh.renderer;
           return await _switchTo(fresh);
         }
         if (next.renderer.strategy != QueueStrategy.wiim || transfer == null || transfer.entries.isEmpty ||
@@ -750,13 +804,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
           throw StateError('${next.name} cannot play the current track.');
         }
         transfer = await _startHandoff(next, transfer, request);
+        if (transfer == null) return false;
         if (_outputRequest != request) return false;
       }
       try {
         // On return the phone must show the transferred queue as pending.
-        if (prev.isLocal) {
+        if (prev.isLocal && !handoff) {
           await prev.clear();
-        } else if (_loaded) {
+        } else if (!prev.isLocal && _loaded) {
           await prev.stop();
         }
       } on Object {
@@ -770,24 +825,30 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         _showQueue(next, attached ?? _entries, attached == null ? index : -1, position);
       } else {
         final resume = playing && (!wiim || handoff);
-        if (transfer.needRelay.isNotEmpty) {
-          _leftOutSwitch = (items: items, index: index, position: position, playing: resume);
-        }
-        final currentLeftOut = index >= 0 && index < items.length && transfer.needRelay.contains(items[index]);
-        await _carryOver(next, transfer, position, !handoff && resume && !currentLeftOut);
+        _stagedFor = bringingQueue && !playing ? next.id : null;
+        await _finishSwitch(next, transfer, items, index, position, resume, started: handoff);
       }
       return true;
+    } catch (error) {
+      if (_outputRequest == request && pendingRenderer.value?.udn == next.id &&
+          (error is IOException || error is ClientException || error is TimeoutException ||
+              (error is UpnpActionException && error.code == null))) {
+        return false;
+      }
+      if (_outputRequest == request) _endSelection();
+      rethrow;
     } finally {
-      if (_outputRequest == request) _outputRequest = null;
+      _endOutputRequest(request);
       if (!selected && !identical(next, _output)) _release(next);
     }
   }
 
-  Future<_Resolved> _startHandoff(RendererOutput next, _Resolved transfer, Object request) async {
+  Future<_Resolved?> _startHandoff(RendererOutput next, _Resolved transfer, Object request) async {
     final before = _entries;
-    final current = _currentEntry;
+    final current = _currentEntry!;
+    final selection = pendingRenderer.value;
     Duration position() {
-      if (_outputRequest != request || !_output.state.playing || !identical(_entries, before) || !identical(_currentEntry, current)) {
+      if (_outputRequest != request || !_stillPlaying(before, current)) {
         throw StateError('Playback changed during the handoff.');
       }
       return _output.state.position;
@@ -800,11 +861,79 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       await _loadOutput(next, transfer.entries, transfer.index, handoffPosition: position);
       position();
+      await localOutput.clear();
+      if (_outputRequest != request) throw StateError('The selected output changed during the handoff.');
       return order == null ? transfer : _Resolved(order!, next.state.index, transfer.unplayable, transfer.needRelay);
     } catch (_) {
+      final token = next.pendingHandoff;
+      if (token != null && selection != null && identical(pendingRenderer.value, selection)) {
+        // Play reached the wire. Recovery may read the queue and finish this
+        // transfer, but must never upload it or send Play a second time.
+        _unconfirmed = _UnconfirmedHandoff(token, before, current, transfer);
+        return null;
+      }
+      if (token != null) {
+        await next.stopHandoff(token, allowed: () => _canStopAbandoned(next));
+        return null;
+      }
       if (_outputRequest == request || _outputRequest == null) relay?.setQueue(_entries);
+      if (_outputRequest != request || !_stillPlaying(before, current)) {
+        if (selection != null && identical(pendingRenderer.value, selection)) _endSelection();
+        return null;
+      }
       rethrow;
     }
+  }
+
+  bool _stillPlaying(List<QueueEntry> entries, QueueEntry entry) =>
+      _output.isLocal && _output.state.playing && identical(_entries, entries) && identical(_currentEntry, entry);
+
+  Future<bool> _confirmHandoff(RendererOutput out, _UnconfirmedHandoff pending, Object request) async {
+    await out.setRepeat(_repeat);
+    final order = await out.confirmHandoff(pending.token, shuffle: _shuffled);
+    if (order == null) return false;
+    if (!identical(_unconfirmed, pending)) {
+      if (_canStopAbandoned(out)) await out.stop();
+      return false;
+    }
+    bool current() => _outputRequest == request && _stillPlaying(pending.source, pending.entry);
+    if (!current()) {
+      // We just proved this is our abandoned occurrence.
+      try {
+        await out.stop();
+      } finally {
+        if (identical(_unconfirmed, pending)) _endSelection();
+      }
+      return false;
+    }
+    final position = _output.state.position;
+    bool canStop() => identical(_unconfirmed, pending) || _canStopAbandoned(out);
+    try {
+      if (position > Duration.zero) await out.seek(position);
+    } on UpnpActionException catch (error) {
+      if (error.code == null) rethrow; // The Seek reply may have been lost.
+      await out.stopHandoff(pending.token, allowed: canStop);
+      if (identical(_unconfirmed, pending)) _endSelection();
+      rethrow;
+    }
+    if (!current()) {
+      await out.stopHandoff(pending.token, allowed: canStop);
+      if (identical(_unconfirmed, pending)) _endSelection();
+      return false;
+    }
+    await localOutput.clear();
+    if (_outputRequest != request || !identical(_unconfirmed, pending)) return false;
+    final resolved = _Resolved(order, out.state.index, pending.transfer.unplayable, pending.transfer.needRelay);
+    await _finishSwitch(out, resolved, [for (final e in pending.source) e.item],
+        pending.source.indexOf(pending.entry), position, true, started: true);
+    return true;
+  }
+
+  Future<void> _finishSwitch(Output out, _Resolved transfer, List<DidlItem> items, int index,
+      Duration position, bool playing, {required bool started}) async {
+    _leftOutSwitch = transfer.needRelay.isEmpty ? null : (items: items, index: index, position: position, playing: playing);
+    final currentLeftOut = index >= 0 && index < items.length && transfer.needRelay.contains(items[index]);
+    await _carryOver(out, transfer, position, playing && !started && !currentLeftOut);
   }
 
   /// What the last output switch carried over, while part of it was left
@@ -840,11 +969,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     _pendingIndex = pending;
     _pendingPosition = position;
+    if (_stagedFor != out.id) _stagedFor = null;
     _setEntries(entries);
     _publish(out.state, refreshItem: true);
     if (!changed) return;
     _listen();
-    pendingRenderer.value = null;
+    _endSelection();
     outputListenable.value = out;
     _release(previous);
   }
@@ -1185,6 +1315,15 @@ class _Resolved {
   final List<DidlItem> needRelay;
 
   const _Resolved(this.entries, this.index, this.unplayable, this.needRelay);
+}
+
+class _UnconfirmedHandoff {
+  final WiiMHandoff token;
+  final List<QueueEntry> source;
+  final QueueEntry entry;
+  final _Resolved transfer;
+
+  const _UnconfirmedHandoff(this.token, this.source, this.entry, this.transfer);
 }
 
 /// Whether [next] says nothing [sent] didn't: the same track, state and

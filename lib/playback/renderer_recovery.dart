@@ -61,7 +61,7 @@ class RendererRecovery {
   void _schedule(MediaRenderer out) {
     if (_retry != null) return;
     if (out.strategy == QueueStrategy.wiim) {
-      _warn = Timer(const Duration(seconds: 30), () => notice.value = out.name);
+      _warn = Timer(const Duration(seconds: 8), () => notice.value = out.name);
     }
     _retry = Timer(const Duration(seconds: 4), () => _recover(out));
   }
@@ -73,21 +73,23 @@ class RendererRecovery {
       if (_retry == retry) _reset();
       return;
     }
-    try {
-      var found = registry.renderer(out.udn);
-      if (found == null) {
-        await registry.refresh();
-        found = registry.renderer(out.udn);
+    if (!player.connectingRenderer) {
+      try {
+        var found = registry.renderer(out.udn);
+        if (found == null) {
+          await registry.refresh();
+          found = registry.renderer(out.udn);
+        }
+        if (_retry != retry) return;
+        if (found != null && await player.adopt(RendererOutput(found))) {
+          if (_retry == retry) _reset();
+          return;
+        }
+        // Discovery may still list the old address after a network change.
+        if (found != null && _retry == retry) await registry.refresh();
+      } on Exception {
+        // Network discovery can also fail while the interface is coming back.
       }
-      if (_retry != retry) return;
-      if (found != null && await player.adopt(RendererOutput(found))) {
-        if (_retry == retry) _reset();
-        return;
-      }
-      // Discovery may still list the old address after a network change.
-      if (found != null && _retry == retry) await registry.refresh();
-    } on Exception {
-      // Network discovery can also fail while the interface is coming back.
     }
     if (_retry == retry) {
       _retry = Timer(const Duration(seconds: 5), () => _recover(out));

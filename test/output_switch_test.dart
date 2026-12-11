@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' show ClientException;
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
@@ -38,11 +39,17 @@ class _Output extends Fake implements Output {
   }
 
   int stops = 0;
+  int plays = 0;
   int releases = 0;
   int loads = 0;
   bool confirmationRequested = false;
   Future<void> Function()? onLoad;
   List<QueueEntry>? uploaded;
+  @override
+  Future<void> play() async {
+    plays++;
+    state = OutputState(index: state.index, playing: true, position: state.position);
+  }
   @override
   Future<void> stop() async {
     stops++;
@@ -65,6 +72,11 @@ class _Output extends Fake implements Output {
 
 class _Phone extends _Output implements LocalOutput {
   _Phone() : super('local');
+
+  @override
+  Future<void> pause() async {
+    state = OutputState(index: state.index, position: state.position);
+  }
 }
 
 class _Device extends Fake implements MediaRenderer {
@@ -90,10 +102,12 @@ class _Registry extends Fake implements DeviceRegistry {
 }
 
 class _Renderer extends _Output implements RendererOutput {
-  _Renderer({QueueStrategy strategy = QueueStrategy.wiim, this.states = const Stream.empty(), this.unreachable = false})
+  _Renderer({QueueStrategy strategy = QueueStrategy.wiim, this.states = const Stream.empty(),
+      this.unreachable = false, this.stoppedQueue = false})
       : renderer = _Device(strategy), super('renderer');
 
   final bool unreachable;
+  final bool stoppedQueue;
   @override
   final Stream<OutputState> states;
   @override
@@ -106,16 +120,49 @@ class _Renderer extends _Output implements RendererOutput {
   final answer = Completer<List<QueueEntry>?>();
   bool? includeStopped;
   @override
-  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) {
+  WiiMHandoff? pendingHandoff;
+  WiiMHandoff? probed;
+  List<QueueEntry>? Function()? onRecheck;
+  final seeks = <Duration>[];
+  Exception? seekError;
+
+  @override
+  Future<void> probe() async {
+    await _read();
+    state = OutputState.idle;
+  }
+
+  @override
+  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) async {
     this.includeStopped = includeStopped;
-    reading.complete();
+    final list = await _read();
+    return stoppedQueue && includeStopped == false ? null : list;
+  }
+
+  @override
+  Future<List<QueueEntry>?> confirmHandoff(WiiMHandoff handoff, {bool shuffle = false}) {
+    if (probed != null && onRecheck != null) return Future.value(onRecheck!());
+    probed = handoff;
+    return _read();
+  }
+
+  Future<List<QueueEntry>?> _read() {
+    if (!reading.isCompleted) reading.complete();
     return unreachable ? Future.error(TimeoutException('queue')) : answer.future;
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    seeks.add(position);
+    if (seekError case final error?) throw error;
+    state = OutputState(index: state.index, playing: state.playing, position: position);
   }
 }
 
 void main() {
   final items = didl([track('a', 'Phone'), track('b', 'WiiM')]).cast<DidlItem>();
-  final nativeQueue = [for (final item in items.reversed) QueueEntry(item, item.resources.first)];
+  final carQueue = [for (final item in items) QueueEntry(item, item.resources.first)];
+  final nativeQueue = carQueue.reversed.toList();
   late _Phone phone;
   late MinstrelAudioHandler player;
 
@@ -125,10 +172,28 @@ void main() {
   });
   tearDown(() => player.saveNow());
 
+  void expectNoTransfer(_Renderer wiim, {int stops = 0}) {
+    expect(wiim.loads, 0);
+    expect(wiim.plays, 0);
+    expect(wiim.seeks, isEmpty);
+    expect(wiim.stops, stops);
+  }
+
+  void expectCarQueueReady(_Renderer wiim, Duration position) {
+    expect(wiim.reading.isCompleted, isTrue);
+    expect(wiim.includeStopped, isNull);
+    expectNoTransfer(wiim);
+    expect(player.output, same(wiim));
+    expect(player.hasPendingQueue, isTrue);
+    expect(player.playbackState.value.playing, isFalse);
+    expect(player.queue.value.map((m) => m.title), ['Phone', 'WiiM']);
+    expect(player.playbackState.value.queueIndex, 1);
+    expect(player.mediaItem.value?.title, 'WiiM');
+    expect(player.snapshot().position, position);
+  }
+
   for (final playing in [true, false]) {
-    test('a paused phone follows a ${playing ? 'playing' : 'paused'} native WiiM queue without uploading', () async {
-      await player.playItems([items.first], 0);
-      phone.state = const OutputState(index: 0);
+    test('a phone with no queue follows a ${playing ? 'playing' : 'paused'} native WiiM queue', () async {
       final wiim = _Renderer()
         ..state = OutputState(index: 1, playing: playing, position: const Duration(seconds: 42))
         ..answer.complete(nativeQueue);
@@ -161,25 +226,94 @@ void main() {
     });
   }
 
-  test('selecting a WiiM on an external input leaves a paused phone queue ready for Play', () async {
-    const position = Duration(seconds: 19);
-    await player.playItems(items, 1);
-    phone.state = const OutputState(index: 1, position: position);
-    final wiim = _Renderer()..answer.complete(null);
-    await player.switchOutput(wiim);
-    expect(player.output, same(wiim));
-    expect(player.hasPendingQueue, isTrue);
-    expect(player.playbackState.value.playing, isFalse);
-    expect(player.mediaItem.value?.title, 'WiiM');
-    expect(wiim.uploaded, isNull);
-    expect(wiim.stops, 0);
+  for (final saved in [false, true]) {
+    for (final destination in ['same iPhone', 'WiiM on HDMI', 'WiiM with a paused queue', 'WiiM with a stopped queue']) {
+      test('Play resumes a ${saved ? 'saved' : 'paused'} car queue on the $destination at the car position', () async {
+        const position = Duration(minutes: 2, seconds: 19);
+        if (saved) {
+          player.restore(QueueSnapshot(outputId: phone.id, entries: carQueue, index: 1, position: position));
+        } else {
+          await player.playItems(items, 1);
+          phone.state = const OutputState(index: 1, playing: true, position: position);
+          await player.pause();
+        }
+        _Output target = phone;
+        if (destination != 'same iPhone') {
+          final stopped = destination == 'WiiM with a stopped queue';
+          final wiim = _Renderer(stoppedQueue: stopped)..answer.complete(destination == 'WiiM on HDMI' ? null : nativeQueue);
+          await player.switchOutput(wiim);
+          expectCarQueueReady(wiim, position);
+          target = wiim;
+        }
+        expect(player.snapshot().position, position);
+        await player.play();
+        expect(target.uploaded!.map((entry) => entry.item.title), ['Phone', 'WiiM']);
+        expect(target.state.index, 1);
+        expect(target.state.position, position);
+        expect(target.state.playing, isTrue);
+      });
+    }
+  }
 
-    await player.play();
-    expect(wiim.uploaded!.map((entry) => entry.item.title), ['Phone', 'WiiM']);
-    expect(wiim.state.index, 1);
-    expect(wiim.state.position, position);
-    expect(wiim.state.playing, isTrue);
-  });
+  for (final reconnect in ['rediscovery', 'reselection', 'app restart']) {
+    test('a paused car queue stays ready over a playing home album through $reconnect', () async {
+      const position = Duration(minutes: 2, seconds: 19);
+      final home = didl([track('home', 'Home album track')]).cast<DidlItem>().single;
+      _Renderer playingAtHome() => _Renderer()
+        ..state = const OutputState(index: 0, playing: true, position: Duration(seconds: 42))
+        ..answer.complete([QueueEntry(home, home.resources.first)]);
+
+      await player.playItems(items, 1);
+      phone.state = const OutputState(index: 1, playing: true, position: position);
+      await player.pause();
+      final first = playingAtHome();
+      await player.switchOutput(first);
+      expectCarQueueReady(first, position);
+      if (reconnect == 'app restart') {
+        final saved = QueueSnapshot.decode(player.snapshot().encode())!;
+        expect(saved.awaitingPlay, isTrue);
+        player.saveNow();
+        player = MinstrelAudioHandler(localOutput: _Phone())..restore(saved);
+      }
+
+      final fresh = playingAtHome();
+      if (reconnect == 'reselection') {
+        await player.switchOutput(fresh);
+      } else {
+        expect(await player.adopt(fresh), isTrue);
+      }
+      expectCarQueueReady(fresh, position);
+      expectNoTransfer(first);
+      await player.play();
+      expect(fresh.loads, 1);
+      expect(fresh.plays, 0);
+      expect(fresh.uploaded!.map((entry) => entry.item.title), ['Phone', 'WiiM']);
+      expect(fresh.state.index, 1);
+      expect(fresh.state.position, position);
+      expect(fresh.state.playing, isTrue);
+      expect(player.snapshot().awaitingPlay, isFalse);
+    });
+  }
+
+  for (final restored in [false, true]) {
+    test('a ${restored ? 'saved WiiM session' : 'phone with no queue'} follows the stopped native queue read-only', () async {
+      final wiim = _Renderer(stoppedQueue: true)
+        ..state = const OutputState(index: 0, position: Duration(seconds: 11))
+        ..answer.complete(nativeQueue);
+      if (restored) {
+        player.restore(QueueSnapshot(outputId: wiim.id, entries: carQueue, index: 1, position: Duration.zero));
+        expect(await player.adopt(wiim), isTrue);
+      } else {
+        await player.switchOutput(wiim);
+      }
+      expect(wiim.includeStopped, isTrue);
+      expect(player.output, same(wiim));
+      expect(player.queue.value.map((m) => m.title), ['WiiM', 'Phone']);
+      expect(player.playbackState.value.queueIndex, 0);
+      expect(player.positions.value, wiim.state.position);
+      expectNoTransfer(wiim);
+    });
+  }
 
   test('advancing between queue entries with the same stream URL updates the displayed title', () async {
     final statuses = StreamController<OutputState>(sync: true);
@@ -253,17 +387,33 @@ void main() {
     });
   }
 
-  test('a lost acknowledgement after a deferred WiiM start leaves the phone playing', () async {
+  test('a lost connection before Play retries the selection with the phone still playing', () async {
+    await player.playItems(items, 1);
+    final first = _Renderer()
+      ..answer.complete(null)
+      ..onLoad = () async => throw ClientException('Queue upload disconnected');
+    await player.switchOutput(first);
+    expect(player.pendingRenderer.value, same(first.renderer));
+    expect(player.output, same(phone));
+    expect(phone.state.playing, isTrue);
+    final restored = _Renderer()..answer.complete(null);
+    expect(await player.adopt(restored), isTrue);
+    expect(restored.loads, 1);
+    expect(player.output, same(restored));
+    expect(player.pendingRenderer.value, isNull);
+  });
+
+  test('a lost Play reply after a deferred WiiM start keeps both the phone and reconnect active', () async {
     await player.playItems(items, 1);
     await player.switchOutput(_Renderer(unreachable: true));
     final sent = Completer<void>();
     final acknowledgement = Completer<void>();
-    final fresh = _Renderer()
-      ..answer.complete(null)
-      ..onLoad = () {
-        sent.complete();
-        return acknowledgement.future;
-      };
+    final fresh = _Renderer()..answer.complete(null);
+    fresh.onLoad = () {
+      fresh.pendingHandoff = WiiMHandoff(fresh.uploaded!.asMap(), 1);
+      sent.complete();
+      return acknowledgement.future;
+    };
     final retry = player.adopt(fresh);
     await sent.future;
     expect(player.output, same(phone));
@@ -273,8 +423,139 @@ void main() {
     expect(phone.state.playing, isTrue);
     expect(phone.state.index, 1);
     expect(player.output, same(phone));
-    expect(player.pendingRenderer.value, isNull);
+    expect(player.pendingRenderer.value?.udn, fresh.id);
     expect(fresh.loads, 1);
+    final next = _Renderer()..answer.complete(null);
+    expect(await player.adopt(next), isFalse);
+    expect(next.probed, same(fresh.pendingHandoff));
+    expectNoTransfer(next);
+  });
+
+  group('after an unconfirmed WiiM handoff', () {
+    late _Renderer attempted;
+
+    setUp(() async {
+      await player.playItems(items, 1);
+      attempted = _Renderer()..answer.complete(null);
+      attempted.onLoad = () async {
+        attempted.pendingHandoff = WiiMHandoff(attempted.uploaded!.asMap(), 1);
+        throw TimeoutException('PlayQueueWithIndex');
+      };
+      await player.switchOutput(attempted);
+      expect(attempted.loads, 1);
+      expect(player.output, same(phone));
+      expect(phone.state.playing, isTrue);
+      expect(player.pendingRenderer.value?.udn, attempted.id);
+    });
+
+    test('repeated silence keeps the phone playing until the uploaded occurrence is confirmed', () async {
+      for (var i = 0; i < 2; i++) {
+        final silent = _Renderer(unreachable: true);
+        expect(await player.adopt(silent), isFalse);
+        expect(silent.probed, same(attempted.pendingHandoff));
+        expectNoTransfer(silent);
+        expect(silent.releases, 1);
+        expect(player.output, same(phone));
+        expect(phone.state.playing, isTrue);
+        expect(player.pendingRenderer.value?.udn, attempted.id);
+      }
+
+      final fresh = _Renderer()..state = const OutputState(index: 0, playing: true);
+      final retry = player.adopt(fresh);
+      await fresh.reading.future;
+      const position = Duration(seconds: 43);
+      phone.state = const OutputState(index: 1, playing: true, position: position);
+      fresh.answer.complete(attempted.uploaded!.reversed.toList());
+      expect(await retry, isTrue);
+      expect(fresh.probed, same(attempted.pendingHandoff));
+      expect(fresh.loads, 0);
+      expect(fresh.plays, 0);
+      expect(fresh.seeks, [position]);
+      expect(player.output, same(fresh));
+      expect(player.queue.value.map((m) => m.title), ['WiiM', 'Phone']);
+      expect(player.playbackState.value.queueIndex, 0);
+      expect(player.mediaItem.value?.title, 'WiiM');
+      expect(player.positions.value, position);
+      expect(phone.state.index, -1);
+      expect(player.pendingRenderer.value, isNull);
+    });
+
+    for (final matched in [false, true]) {
+      test('a refused seek ${matched ? 'stops the duplicate' : 'leaves a replacement source playing'} after rechecking', () async {
+        phone.state = const OutputState(index: 1, playing: true, position: Duration(seconds: 19));
+        final order = attempted.uploaded!.reversed.toList();
+        var rechecked = false;
+        final fresh = _Renderer()
+          ..state = const OutputState(index: 0, playing: true)
+          ..answer.complete(order)
+          ..seekError = UpnpActionException('Seek', code: 710)
+          ..onRecheck = () {
+            rechecked = true;
+            return matched ? order : null;
+          };
+        expect(await player.adopt(fresh), isFalse);
+        expect(rechecked, isTrue);
+        expect(fresh.stops, matched ? 1 : 0);
+        expect(fresh.loads, 0);
+        expect(fresh.plays, 0);
+        expect(player.output, same(phone));
+        expect(phone.state.playing, isTrue);
+        expect(player.pendingRenderer.value, isNull);
+      });
+    }
+
+    test('an unconfirmed source keeps playing untouched', () async {
+      final otherSource = _Renderer()
+        ..state = const OutputState(index: 0, playing: true)
+        ..answer.complete(null);
+      expect(await player.adopt(otherSource), isFalse);
+      expect(otherSource.probed, same(attempted.pendingHandoff));
+      expectNoTransfer(otherSource);
+      expect(player.output, same(phone));
+      expect(phone.state.playing, isTrue);
+      expect(player.mediaItem.value?.title, 'WiiM');
+    });
+
+    for (final leave in [false, true]) {
+      test('a late read after ${leave ? 'choosing another output' : 'disconnecting'} cannot take over', () async {
+        final fresh = _Renderer()..state = const OutputState(index: 0, playing: true);
+        final retry = player.adopt(fresh);
+        await fresh.reading.future;
+        final selected = leave ? _Output('other') : phone;
+        await player.switchOutput(selected);
+        fresh.answer.complete(leave ? attempted.uploaded!.reversed.toList() : null);
+        expect(await retry, isFalse);
+        expect(fresh.probed, same(attempted.pendingHandoff));
+        expectNoTransfer(fresh, stops: leave ? 1 : 0);
+        expect(fresh.releases, 1);
+        expect(player.output, same(selected));
+        expect(selected.state.playing, isTrue);
+        expect(player.pendingRenderer.value, isNull);
+      });
+    }
+
+    for (final skip in [false, true]) {
+      for (final matched in [false, true]) {
+        test('${skip ? 'Skip' : 'Pause'} during a read ${matched ? 'stops the confirmed duplicate' : 'leaves unrelated playback alone'}', () async {
+          final fresh = _Renderer()..state = const OutputState(index: 0, playing: true);
+          final retry = player.adopt(fresh);
+          await fresh.reading.future;
+          if (skip) {
+            await player.skipToQueueItem(0);
+          } else {
+            await player.pause();
+          }
+          fresh.answer.complete(matched ? attempted.uploaded!.reversed.toList() : null);
+          expect(await retry, isFalse);
+          expect(fresh.loads, 0);
+          expect(fresh.seeks, isEmpty);
+          expect(fresh.stops, matched ? 1 : 0);
+          expect(player.output, same(phone));
+          expect(phone.state.index, skip ? 0 : 1);
+          expect(phone.state.playing, skip);
+        });
+      }
+    }
   });
 
   test('a fresh session for the same renderer adopts the new track and queue together', () async {
@@ -336,7 +617,7 @@ void main() {
       expect(wiim.uploaded, isNull);
       expect(first.stops, 0);
       expect(first.releases, 1);
-      final again = _Renderer()..answer.complete(null);
+      final again = _Renderer(stoppedQueue: true)..answer.complete(nativeQueue);
       expect(await player.adopt(again), isTrue);
       expect(again.includeStopped, isFalse);
       expect(player.hasPendingQueue, isTrue);
@@ -364,6 +645,35 @@ void main() {
     expect(fresh.releases, 1);
   });
 
+  for (final cancel in [false, true]) {
+    testWidgets('a slow first WiiM read clears its warning on ${cancel ? 'Cancel' : 'success'}', (tester) async {
+      await player.playItems(items, 1);
+      final wiim = _Renderer();
+      final registry = _Registry();
+      final recovery = RendererRecovery(registry, player)..start();
+      final selecting = player.switchOutput(wiim);
+      await wiim.reading.future;
+      await tester.pump(const Duration(seconds: 7));
+      expect(recovery.notice.value, isNull);
+      await tester.pump(const Duration(seconds: 1));
+      expect(recovery.notice.value, wiim.name);
+      expect(player.output, same(phone));
+      expect(phone.state.playing, isTrue);
+      if (cancel) await recovery.disconnect();
+      registry.device = wiim.renderer;
+      wiim.answer.complete(null);
+      await selecting;
+      registry.refreshing.complete();
+      await tester.pump(const Duration(seconds: 10));
+      expect(recovery.notice.value, isNull);
+      expect(player.output, same(cancel ? phone : wiim));
+      expect(player.pendingRenderer.value, isNull);
+      expect(wiim.loads, cancel ? 0 : 1);
+      await registry.updates.close();
+      player.saveNow();
+    });
+  }
+
   for (final pending in [false, true]) {
     testWidgets('disconnecting an unreachable ${pending ? 'requested' : 'active'} WiiM cancels its retry', (tester) async {
       const state = OutputState(index: 1, playing: true, position: Duration(seconds: 23));
@@ -381,7 +691,7 @@ void main() {
       registry.device = null;
       registry.updates.add(null);
       await tester.pump();
-      await tester.pump(const Duration(seconds: 29));
+      await tester.pump(const Duration(seconds: 7));
       expect(recovery.notice.value, isNull);
       expect(player.output, same(pending ? phone : wiim));
       await tester.pump(const Duration(seconds: 1));
