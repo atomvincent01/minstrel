@@ -634,9 +634,15 @@ void main() {
     expect(find.byTooltip('Next track'), findsOneWidget);
   });
 
-  void expectStaticLine(WidgetTester tester, Finder line) {
+  void reduceMotion(WidgetTester tester) {
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+  }
+
+  void expectStaticLine(WidgetTester tester, Finder line, {int maxLines = 1}) {
     final text = tester.widget<RichText>(find.descendant(of: line, matching: find.byType(RichText)));
-    expect(text.maxLines, 1);
+    expect(text.maxLines, maxLines);
     expect(text.overflow, TextOverflow.ellipsis);
     expect(find.ancestor(of: line, matching: find.byType(FittedBox)), findsNothing);
     expect(find.ancestor(of: line, matching: find.byType(ShaderMask)), findsNothing);
@@ -678,19 +684,18 @@ void main() {
         expect(tester.getTopLeft(line), starts[line]);
       }
 
-      final platform = tester.binding.platformDispatcher;
-      addTearDown(platform.clearAccessibilityFeaturesTestValue);
-      platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      reduceMotion(tester);
       await tester.pumpAndSettle();
       expectStaticLine(tester, heading);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
-  testWidgets('long output names stay truncated and the speaker opens its volume', (tester) async {
+  testWidgets('the output button scrolls long speaker names and allows two lines when still', (tester) async {
     final player = services.player;
     final phone = player.output;
     final speaker = _Speaker();
     await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
+    expectStaticLine(tester, find.text('This device'), maxLines: 2);
     final output = RendererOutput(speaker);
     addTearDown(() async {
       player.outputListenable.value = phone;
@@ -702,9 +707,11 @@ void main() {
     final name = find.text(speaker.name);
     final start = tester.getTopLeft(name);
     await tester.pump(const Duration(seconds: 6));
-    expect(tester.getTopLeft(name), start);
-    expectStaticLine(tester, name);
+    expect(tester.getTopLeft(name).dx, lessThan(start.dx));
     expect(find.byTooltip('Play on: ${speaker.name}'), findsOneWidget);
+    reduceMotion(tester);
+    await tester.pumpAndSettle();
+    expectStaticLine(tester, name, maxLines: 2);
     expect(find.text('15'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
     await tester.tap(find.byIcon(Icons.volume_up));
@@ -858,9 +865,7 @@ void main() {
   testWidgets('playlist occurrences, album references and server boundaries identify one row', (tester) async {
     final player = services.player;
     addTearDown(() => player.loadTracks(const []));
-    tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    reduceMotion(tester);
     Future<void> showEntry(String xml, {String? serverUdn}) async {
       player.loadTracks(didl([xml], serverUdn: serverUdn).cast<DidlItem>());
       await tester.pumpAndSettle();

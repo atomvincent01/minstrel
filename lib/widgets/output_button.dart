@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_services.dart';
 import 'output_picker.dart';
+import 'scrolling_text.dart';
 
 /// Opens the output picker from the app bar or the mini player.
 class OutputButton extends StatelessWidget {
@@ -34,7 +35,9 @@ class OutputButton extends StatelessWidget {
           child: PlayerShortcut(
             onPressed: pick,
             icon: icon,
-            label: Text(out.name, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis),
+            label: out.isLocal || MediaQuery.disableAnimationsOf(context)
+                ? Text(out.name, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis)
+                : ScrollingText(out.name),
           ),
         );
       },

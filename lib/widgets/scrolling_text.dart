@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// Pan a single overflowing title, pausing at both ends.
+/// Pan a single overflowing line, pausing at both ends.
 class ScrollingText extends StatelessWidget {
   final String label;
   final TextStyle? style;
