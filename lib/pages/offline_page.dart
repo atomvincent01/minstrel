@@ -8,7 +8,7 @@ import '../widgets/mini_player.dart';
 import '../widgets/playing_track.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/track_info.dart';
-import 'browse_page.dart' show ItemTile, playTracks;
+import 'browse_page.dart' show ItemTile, playTappedTrack, playTracks;
 import 'settings_page.dart' show formatBytes;
 
 /// What is kept on this phone, grouped by album.
@@ -190,8 +190,7 @@ class _AlbumTile extends StatelessWidget {
                 showArtwork: showArtwork,
                 item: item,
                 trackDetails: AppServices.instance.trackDetails,
-                onTap: () => playTracks(context,
-                    AppServices.instance.playFromHereOnTap.value ? album.items.sublist(index) : [item], 0),
+                onTap: () => playTappedTrack(context, album.items, index),
                 onMore: () => showQueueActions(
                   context,
                   title: item.title,

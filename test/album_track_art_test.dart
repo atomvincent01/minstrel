@@ -247,18 +247,22 @@ void main() {
     await services.prefs.reload();
     expect(services.prefs.getBool('playFromHereOnTap'), isTrue);
     await tap(tester, 'Second');
-    expect(requests.last.$1, ['Second', 'Third']);
+    expect(requests.last.$1, ['First', 'Second', 'Third']);
     await tester.longPress(find.text('Second'));
     await tester.pumpAndSettle();
     await tap(tester, 'Play');
     expect(requests.last.$1, ['Second']);
+    await tester.longPress(find.text('Second'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Play from here');
+    expect(requests.last.$1, ['Second', 'Third']);
     await tap(tester, 'Third');
-    expect(requests.last.$1, ['Third']);
-    expect(requests.map((r) => r.$2), [0, 0, 0, 0]);
-  });
+    expect(requests.last.$1, ['First', 'Second', 'Third']);
+    expect(requests.map((r) => r.$2), [0, 1, 0, 0, 2]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   for (final fail in [false, true]) {
-    testWidgets('playlist tap waits for the full tail from the right occurrence (page error: $fail)', (tester) async {
+    testWidgets('playlist tap keeps every page and the right occurrence (page error: $fail)', (tester) async {
       await enableFromHere();
       directory.root.addAll(didl([container('mix', 'Mix', cls: DidlContainer.playlistClass)]));
       directory.pageSize = 50;
@@ -280,11 +284,36 @@ void main() {
         expect(find.text('Could not load all remaining tracks. Please try again.'), findsOneWidget);
       } else {
         expect(directory.starts, [0, 0, 50, 100]);
-        expect(requests.single.$1, ['Repeated', for (var i = 3; i < 108; i++) 'Song $i']);
-        expect(requests.single.$2, 0);
+        expect(requests.single.$1, directory.tracks.map((t) => t.title));
+        expect(requests.single.$2, 2);
       }
-    });
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
+
+  testWidgets('All tracks queues only the filtered audio in display order', (tester) async {
+    await enableFromHere();
+    directory.root
+      ..clear()
+      ..addAll(didl([
+        container('folder', 'Song folder'),
+        track('first', 'Song Z'),
+        track('movie', 'Song video', cls: 'object.item.videoItem.movie'),
+        track('other', 'Other'),
+        track('middle', 'Song B'),
+        for (var i = 0; i < 110; i++) track('skip$i', 'Skip $i'),
+        track('last', 'Song A'),
+      ]));
+    await browse(tester);
+    await tester.tap(find.byTooltip('Filter'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Song');
+    await tester.pumpAndSettle();
+    await tap(tester, 'Song B');
+    final request = services.player.requests.single;
+    expect(request.$1, ['Song Z', 'Song B', 'Song A']);
+    expect(request.$2, 1);
+    expect(directory.starts, [0, 100]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('album details are optional without changing server titles, covers or folders', (tester) async {
     const title = 'Artist - Record';
@@ -450,30 +479,23 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
-  for (final view in ['album', 'search', 'servers', 'on this device']) {
-    testWidgets('returning from Now Playing restores $view after a resize and track change', (tester) async {
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final songs = [for (var i = 1; i <= 25; i++) track('song-$i', 'Song $i')];
-      final tracks = didl(songs).cast<DidlItem>();
+  Future<void> showSongs(WidgetTester tester, String view, int count) async {
+    final songs = [for (var i = 1; i <= count; i++) track('song-$i', 'Song $i')];
+    final tracks = didl(songs).cast<DidlItem>();
+    if (view == 'on this device') {
+      addTearDown(services.cache.entries.clear);
+      for (final (index, item) in tracks.indexed) {
+        services.cache.entries.add(CacheEntry(
+          key: item.id, file: item.id, bytes: 1, resource: item.resources.first,
+          didl: wrapDidlLite(songs[index]), lastPlayed: DateTime.utc(2026),
+        ));
+      }
+      await tester.pumpWidget(const MaterialApp(home: OfflinePage()));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Album');
+    } else {
       directory.tracks.addAll(tracks);
-      queueItem(const MediaItem(id: 'one', title: 'First'));
-      if (view == 'servers') {
-        services.registry.servers.addAll(List.filled(25, server));
-        addTearDown(services.registry.servers.clear);
-        await tester.pumpWidget(const MaterialApp(home: ServersPage()));
-        await tester.pumpAndSettle();
-      } else if (view == 'on this device') {
-        addTearDown(services.cache.entries.clear);
-        for (final (index, item) in tracks.indexed) {
-          services.cache.entries.add(CacheEntry(
-            key: item.id, file: item.id, bytes: 1, resource: item.resources.first,
-            didl: wrapDidlLite(songs[index]), lastPlayed: DateTime.utc(2026),
-          ));
-        }
-        await tester.pumpWidget(const MaterialApp(home: OfflinePage()));
-        await tester.pumpAndSettle();
-        await tap(tester, 'Album');
-      } else if (view == 'search') {
+      if (view == 'search') {
         directory.searchable = true;
         await tester.pumpWidget(MaterialApp(home: SearchPage(server: server)));
         await tester.pumpAndSettle();
@@ -483,6 +505,35 @@ void main() {
       } else {
         await browse(tester);
         await tap(tester, 'The album');
+      }
+    }
+  }
+
+  for (final view in ['search', 'on this device']) {
+    testWidgets('a tap in $view keeps earlier tracks only when enabled', (tester) async {
+      await showSongs(tester, view, 3);
+      final requests = services.player.requests;
+      await tap(tester, 'Song 2');
+      expect(requests.single.$1, ['Song 2']);
+      expect(requests.single.$2, 0);
+      await enableFromHere();
+      await tap(tester, 'Song 2');
+      expect(requests.last.$1, ['Song 1', 'Song 2', 'Song 3']);
+      expect(requests.last.$2, 1);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
+  for (final view in ['album', 'search', 'servers', 'on this device']) {
+    testWidgets('returning from Now Playing restores $view after a resize and track change', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      queueItem(const MediaItem(id: 'one', title: 'First'));
+      if (view == 'servers') {
+        services.registry.servers.addAll(List.filled(25, server));
+        addTearDown(services.registry.servers.clear);
+        await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+        await tester.pumpAndSettle();
+      } else {
+        await showSongs(tester, view, 25);
       }
       final last = find.text(view == 'servers' ? 'Play on' : 'Song 25');
       final scroll = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;

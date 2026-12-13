@@ -159,6 +159,7 @@ class AppServices with AppPreferences {
         MergedSource(RegistrySource(registry), carCache), PhonePlayer(player), PrefsHistory(prefs));
     player.attachCar(car);
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
+    car.playFromHereOnTap = instance.playFromHereOnTap;
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;

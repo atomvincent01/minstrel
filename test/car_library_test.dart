@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -77,6 +78,7 @@ void main() {
   late FakePlayer player;
   late MemoryHistory history;
   late CarLibrary car;
+  late ValueNotifier<bool> wholeList;
 
   setUp(() {
     source = FakeSource({
@@ -94,7 +96,9 @@ void main() {
     });
     player = FakePlayer();
     history = MemoryHistory();
-    car = CarLibrary(source, player, history);
+    wholeList = ValueNotifier(false);
+    addTearDown(wholeList.dispose);
+    car = CarLibrary(source, player, history)..playFromHereOnTap = wholeList;
   });
 
   test('top level is the library, plus Recent once something was played', () async {
@@ -170,17 +174,18 @@ void main() {
     expect((await car.children(server)).single.title, isNot('Try again'));
   });
 
-  test('a track queues the album from that track onwards, and is remembered', () async {
+  test('a car tap respects the live setting and remembers the album', () async {
     final album = (await car.children(
             (await car.children((await car.children((await car.children(CarLibrary.library)).single.id)).single.id))
                 .single
                 .id));
     await car.play(album[1].id);
-    // The queue begins at the track pressed: a driver gets the rest of the
-    // album without picking anything else, and the queue shown is the queue
-    // that plays.
     expect(player.played, ['Andante molto mosso', 'Allegro']);
     expect(player.start, 0);
+    wholeList.value = true;
+    await car.play(album[1].id);
+    expect(player.played, album.map((t) => t.title));
+    expect(player.start, 1);
 
     expect(car.roots().map((n) => n.id), [CarLibrary.history, CarLibrary.library]);
     final recent = await car.children(CarLibrary.history);
@@ -197,11 +202,21 @@ void main() {
     expect((await car.children(CarLibrary.history)).map((n) => n.title), ['A again', 'B']);
   });
 
-  test('pages', () async {
+  test('a later page keeps the whole playlist and the tapped occurrence', () async {
+    wholeList.value = true;
     source.tree['big'] = didl([for (var i = 0; i < 30; i++) track('x$i', 'Track $i')]);
     final page2 = await car.children('c|uuid%3Aminim|big', page: 1, pageSize: 10);
     expect(page2.first.title, 'Track 10');
     expect(page2.length, 10);
+    await car.play(page2.first.id);
+    expect(player.start, 10);
+    expect(player.played, hasLength(30));
+    source.tree['big']![12] = didl([track('x10', 'Track 10')]).single;
+    final repeated = await car.children('c|uuid%3Aminim|big', page: 1, pageSize: 10);
+    await car.play(repeated[2].id);
+    expect(player.start, 12);
+    await car.play('t|uuid%3Aminim|big|x11');
+    expect(player.start, 11, reason: 'older menus only saved the item ID');
   });
 
   test('search lists artists, albums, then tracks', () async {
@@ -216,6 +231,12 @@ void main() {
     expect(player.played.length, 3, reason: 'album plays whole');
     await car.play(hits.last.id);
     expect(player.played, ['Andante molto mosso'], reason: 'a found track plays alone');
+    wholeList.value = true;
+    source.trackHits = didl([track('t1', 'First'), track('t3', 'Last')]);
+    final next = await car.search('more');
+    await car.play(next.last.id);
+    expect(player.played, ['First', 'Last']);
+    expect(player.start, 1);
   });
 
   test('spoken requests lose the words around what to find', () async {

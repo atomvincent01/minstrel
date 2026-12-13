@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:minstrel_core/minstrel_core.dart';
 
 /// One entry in the car's menus: a folder to open, a track to play, or both.
@@ -58,7 +58,7 @@ abstract class CarHistoryStore {
 /// ```text
 /// history, library          the tabs
 /// c|<udn>|<container id>    a server folder (0 is a server's top)
-/// t|<udn>|<parent>|<item>   a track; playing it plays its folder from it
+/// t|<udn>|<parent>|<item>|<row>   a track in a folder or playlist
 /// a|<udn>|<object id>       a search result: an album plays whole
 /// r|<node id>|<n>           a node that wouldn't load: opens it again
 /// ```
@@ -77,6 +77,7 @@ class CarLibrary {
   final CarSource source;
   final CarPlayer player;
   final CarHistoryStore store;
+  ValueListenable<bool>? playFromHereOnTap;
 
   CarLibrary(this.source, this.player, this.store) {
     _servers = _serverIds();
@@ -136,13 +137,9 @@ class CarLibrary {
     final start = page != null && pageSize != null ? page * pageSize : 0;
     final count = pageSize ?? maxItems;
     if (start >= maxItems) return const [];
-    final objects = <DidlObject>[];
     try {
-      while (objects.length < count) {
-        final r = await source.browse(udn, containerId, start: start + objects.length, count: count - objects.length);
-        objects.addAll(r.objects);
-        if (r.objects.isEmpty || (r.totalMatches > 0 && start + objects.length >= r.totalMatches)) break;
-      }
+      final objects = await _listing(udn, containerId, start: start, count: count);
+      return [for (final (i, o) in objects.indexed) ?_node(udn, containerId, o, start + i)];
     } on Object {
       // Patchy coverage is the ordinary case at the wheel, and the queries
       // behind these menus time out quietly. An empty list is read as a
@@ -153,7 +150,6 @@ class CarLibrary {
       _retrying ??= Timer.periodic(retryEvery, (_) => retryFailed());
       return [_trouble(id, udn)];
     }
-    return [for (final o in objects) ?_node(udn, containerId, o)];
   }
 
   /// A folder that wouldn't load, as a row that asks for it again.
@@ -202,6 +198,7 @@ class CarLibrary {
     final q = query.trim();
     if (q.isEmpty) return const [];
     final out = <CarNode>[];
+    final hits = <String, DidlItem>{};
     for (final s in source.servers) {
       final r = await _search(s.udn, q);
       for (final a in r.artists) {
@@ -212,10 +209,13 @@ class CarLibrary {
             subtitle: a.performer ?? a.composer, art: a.albumArt, playable: true));
       }
       for (final t in r.tracks) {
-        out.add(CarNode(_id(['a', s.udn, t.id]), t.title,
+        final id = _id(['a', s.udn, t.id]);
+        hits[id] = t;
+        out.add(CarNode(id, t.title,
             subtitle: t.artistAndAlbum, art: t.albumArt, playable: true));
       }
     }
+    _lastSearch = hits;
     return out;
   }
 
@@ -223,32 +223,32 @@ class CarLibrary {
   Future<void> play(String id) async {
     final parts = _parts(id);
     switch (parts) {
-      case ['t', final udn, final parent, final item]:
-        final all = await _audioChildren(udn, parent);
-        if (all.isEmpty) return;
-        // From here to the end of the folder, not the folder positioned at
-        // this track. A driver has no room to pick a second thing, so the
-        // rest of the album should follow on its own; and what plays is then
-        // exactly what the queue shows.
-        final at = all.indexWhere((t) => t.id == item);
-        final tracks = at <= 0 ? all : all.sublist(at);
-        await player.playItems(tracks, 0);
-        await _remember(udn, parent, tracks.first);
-      case ['c', final udn, final container]:
+      case ['t', final udn, final parent, final item, ...final row]:
+        final objects = await _listing(udn, parent);
+        final tracks = objects.whereType<DidlItem>().where((i) => i.isAudio).toList();
+        // The raw row distinguishes repeated IDs. Older car menus only
+        // supplied the ID, and a server may have moved a track since.
+        final index = int.tryParse(row.firstOrNull ?? '');
+        final selected = index == null || index < 0 ? null : objects.elementAtOrNull(index);
+        final at = selected is DidlItem && selected.id == item
+            ? tracks.indexOf(selected)
+            : tracks.indexWhere((t) => t.id == item);
+        if (at < 0) return;
+        if (playFromHereOnTap?.value == true || at == 0) {
+          await player.playItems(tracks, at);
+        } else {
+          await player.playItems(tracks.sublist(at), 0);
+        }
+        await _remember(udn, parent, tracks[at]);
+      case ['a', _, _] when _lastSearch.containsKey(id):
+        final hit = _lastSearch[id]!;
+        final tracks = playFromHereOnTap?.value == true ? _lastSearch.values.toList() : [hit];
+        await player.playItems(tracks, tracks.indexOf(hit));
+      case ['c' || 'a', final udn, final container]:
         final tracks = await source.tracks(udn, container);
         if (tracks.isEmpty) return;
         await player.playItems(tracks, 0);
         await _remember(udn, container, tracks.first);
-      case ['a', final udn, final objectId]:
-        // A search result: an album plays whole; a track plays alone.
-        final tracks = await source.tracks(udn, objectId);
-        if (tracks.isNotEmpty) {
-          await player.playItems(tracks, 0);
-          await _remember(udn, objectId, tracks.first);
-        } else {
-          final hit = _lastSearch[id];
-          if (hit != null) await player.playItems([hit], 0);
-        }
     }
   }
 
@@ -287,7 +287,7 @@ class CarLibrary {
     await remember(udn, containerId, first.album ?? first.title, first.albumArt);
   }
 
-  final _lastSearch = <String, DidlItem>{};
+  Map<String, DidlItem> _lastSearch = const {};
 
   /// The same search as on the phone: every word must match, accents and
   /// small misspellings allowed, so "play Haydn symphony 94" and "Dvorak"
@@ -295,9 +295,6 @@ class CarLibrary {
   Future<LibrarySearchResult> _search(String udn, String q) async {
     try {
       final r = await source.search(udn, spokenQuery(q));
-      for (final t in r.tracks) {
-        _lastSearch[_id(['a', udn, t.id])] = t;
-      }
       return LibrarySearchResult(
           artists: r.artists, albums: r.albums.where(_isAudioContainer).toList(), tracks: r.tracks);
     } on Object {
@@ -306,14 +303,13 @@ class CarLibrary {
     }
   }
 
-  Future<List<DidlItem>> _audioChildren(String udn, String containerId) async {
-    final items = <DidlItem>[];
-    var start = 0;
-    while (items.length < 1000) {
-      final r = await source.browse(udn, containerId, start: start);
-      items.addAll(r.objects.whereType<DidlItem>().where((i) => i.isAudio));
-      start += r.objects.length;
-      if (r.objects.isEmpty || (r.totalMatches > 0 && start >= r.totalMatches)) break;
+  Future<List<DidlObject>> _listing(String udn, String containerId, {int start = 0, int count = maxItems}) async {
+    final items = <DidlObject>[];
+    while (items.length < count) {
+      final offset = start + items.length;
+      final r = await source.browse(udn, containerId, start: offset, count: count - items.length);
+      items.addAll(r.objects);
+      if (r.nextStart(offset) == null) break;
     }
     return items;
   }
@@ -334,10 +330,10 @@ class CarLibrary {
     }
   }
 
-  CarNode? _node(String udn, String parent, DidlObject o) => switch (o) {
+  CarNode? _node(String udn, String parent, DidlObject o, int row) => switch (o) {
         DidlContainer c when _isAudioContainer(c) => CarNode(_id(['c', udn, c.id]), c.title,
             subtitle: _credits(c), art: c.albumArt, browsable: true),
-        DidlItem i when i.isAudio => CarNode(_id(['t', udn, parent, i.id]), i.title,
+        DidlItem i when i.isAudio => CarNode(_id(['t', udn, parent, i.id, '$row']), i.title,
             subtitle: _credits(i), art: i.albumArt, playable: true),
         _ => null, // video, pictures, anything else
       };

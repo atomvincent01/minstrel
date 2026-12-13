@@ -432,6 +432,22 @@ void main() {
     });
   }
 
+  for (final remote in [false, true]) {
+    test('a middle start allows Previous and Next on the ${remote ? 'renderer' : 'phone'}', () async {
+      if (remote) await player.switchOutput(_Renderer()..answer.complete(null));
+      final tracks = didl([track('1', 'First'), track('2', 'Second'), track('3', 'Third')]).cast<DidlItem>();
+      await player.playItems(tracks, 1);
+      expect(player.queue.value.map((t) => t.title), ['First', 'Second', 'Third']);
+      expect(player.output.state.index, 1);
+      await player.skipToPrevious();
+      expect(player.output.state.index, 0);
+      await player.skipToNext();
+      expect(player.output.state.index, 1);
+      await player.skipToNext();
+      expect(player.output.state.index, 2);
+    });
+  }
+
   test('advancing between queue entries with the same stream URL updates the displayed title', () async {
     final statuses = StreamController<OutputState>(sync: true);
     addTearDown(statuses.close);

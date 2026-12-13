@@ -136,9 +136,7 @@ class _SearchPageState extends State<SearchPage> {
                               playlistChoice: choice(t, i),
                               playing: i == playingIndex,
                               trackDetails: AppServices.instance.trackDetails,
-                              // One result plays alone; the rest of the list
-                              // follows only if asked for from here.
-                              onTap: () => playTracks(context, [t], 0),
+                              onTap: () => playTappedTrack(context, r.tracks, i),
                               onMore: () => showQueueActions(context,
                                   title: t.title,
                                   track: t,
