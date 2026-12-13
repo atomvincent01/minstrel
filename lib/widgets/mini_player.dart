@@ -121,12 +121,12 @@ class MiniPlayer extends StatelessWidget {
                             children: [
                               ScrollingText(item.title, style: text.bodyMedium),
                               if (larger) ...[
-                                if (credits != null && credits.isNotEmpty) ScrollingText(credits),
-                                if (album != null && album.isNotEmpty) ScrollingText(album),
+                                if (credits != null && credits.isNotEmpty) Text(credits),
+                                if (album != null && album.isNotEmpty) Text(album),
                               ] else
                                 ListenableBuilder(
                                   listenable: player.outputListenable,
-                                  builder: (context, _) => ScrollingText([
+                                  builder: (context, _) => Text([
                                     if (credits != null && credits.isNotEmpty) credits,
                                     player.output.name,
                                   ].join(' · ')),

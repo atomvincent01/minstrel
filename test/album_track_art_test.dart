@@ -634,24 +634,16 @@ void main() {
     expect(find.byTooltip('Next track'), findsOneWidget);
   });
 
-  Future<void> checkScrollingText(WidgetTester tester, List<Finder> lines) async {
-    await tester.pump();
-    final starts = {for (final line in lines) line: tester.getTopLeft(line).dx};
-    await tester.pump(const Duration(seconds: 9));
-    for (final line in lines) {
-      expect(tester.getTopLeft(line).dx, lessThan(starts[line]!), reason: line.toString());
-    }
-    final platform = tester.binding.platformDispatcher;
-    addTearDown(platform.clearAccessibilityFeaturesTestValue);
-    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
-    await tester.pumpAndSettle();
-    for (final line in lines) {
-      expect(find.ancestor(of: line, matching: find.byType(FittedBox)), findsNothing);
-    }
+  void expectStaticLine(WidgetTester tester, Finder line) {
+    final text = tester.widget<RichText>(find.descendant(of: line, matching: find.byType(RichText)));
+    expect(text.maxLines, 1);
+    expect(text.overflow, TextOverflow.ellipsis);
+    expect(find.ancestor(of: line, matching: find.byType(FittedBox)), findsNothing);
+    expect(find.ancestor(of: line, matching: find.byType(ShaderMask)), findsNothing);
   }
 
   for (final (width, larger) in [(320.0, false), (390.0, true), (720.0, true), (1194.0, true)]) {
-    testWidgets('overflowing mini player lines move at width $width (larger: $larger)', (tester) async {
+    testWidgets('only the long title scrolls after a pause at width $width (larger: $larger)', (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.binding.setSurfaceSize(Size(width, 834));
       await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
@@ -670,15 +662,31 @@ void main() {
           id: '2', title: title, artist: artist, album: album, duration: Duration(minutes: 7)));
       await tester.pump();
       await tester.pump();
-      expect(tester.getTopLeft(find.text(title)).dx, closeTo(first.dx, 0.1));
-      await checkScrollingText(tester, [
-        find.text(title),
+      final heading = find.text(title);
+      final mask = find.ancestor(of: heading, matching: find.byType(ShaderMask));
+      expect(tester.widget<ShaderMask>(mask).blendMode, BlendMode.dstIn);
+      final details = [
         if (larger) ...[find.text(artist), find.text(album)] else find.text('$artist · This device'),
-      ]);
+      ];
+      final starts = {for (final line in details) line: tester.getTopLeft(line)};
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(tester.getTopLeft(heading).dx, closeTo(first.dx, 0.1));
+      await tester.pump(const Duration(seconds: 2));
+      expect(tester.getTopLeft(heading).dx, lessThan(first.dx));
+      for (final line in details) {
+        expectStaticLine(tester, line);
+        expect(tester.getTopLeft(line), starts[line]);
+      }
+
+      final platform = tester.binding.platformDispatcher;
+      addTearDown(platform.clearAccessibilityFeaturesTestValue);
+      platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pumpAndSettle();
+      expectStaticLine(tester, heading);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
-  testWidgets('long output names move unless motion is reduced and the speaker opens its volume', (tester) async {
+  testWidgets('long output names stay truncated and the speaker opens its volume', (tester) async {
     final player = services.player;
     final phone = player.output;
     final speaker = _Speaker();
@@ -692,9 +700,11 @@ void main() {
     await tester.pump();
     await tester.pump();
     final name = find.text(speaker.name);
-    await checkScrollingText(tester, [name]);
+    final start = tester.getTopLeft(name);
+    await tester.pump(const Duration(seconds: 6));
+    expect(tester.getTopLeft(name), start);
+    expectStaticLine(tester, name);
     expect(find.byTooltip('Play on: ${speaker.name}'), findsOneWidget);
-    expect(find.descendant(of: find.byTooltip('Play on: ${speaker.name}'), matching: find.byType(FittedBox)), findsNothing);
     expect(find.text('15'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
     await tester.tap(find.byIcon(Icons.volume_up));
@@ -708,7 +718,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('This device'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('mini player keeps previous and next on either side of the playback control', (tester) async {
     final player = services.player;
