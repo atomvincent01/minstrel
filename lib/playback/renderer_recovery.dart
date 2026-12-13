@@ -2,25 +2,60 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart';
 import 'renderer_output.dart';
 
-/// Keeps the selected WiiM and its last known playback state until its live
-/// queue can be read again or the listener explicitly leaves the device.
+/// Restores the last output and keeps a selected WiiM through network loss.
 class RendererRecovery {
-  RendererRecovery(this.registry, this.player);
+  RendererRecovery(this.registry, this.player, {this.open = RendererOutput.new});
 
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
+  final RendererOutput Function(MediaRenderer) open;
+  static const _outputKey = 'lastOutput';
+  String _savedName = 'your last output';
   final notice = ValueNotifier<String?>(null);
   RendererOutput? _selected;
   Timer? _retry;
   Timer? _warn;
 
-  void start() {
+  void start(SharedPreferences prefs, {QueueSnapshot? snapshot}) {
+    // Keep the stable UDN and a label for the dialog. Only discovery knows
+    // the current address. An explicit local choice overrides old snapshots.
+    String? savedId;
+    if (prefs.get(_outputKey) case [final String id, final String name] when id.isNotEmpty) {
+      savedId = id;
+      if (name.isNotEmpty) _savedName = name;
+    }
+    Future<void> remember(String id, String name) async {
+      try {
+        if (!await prefs.setStringList(_outputKey, [id, name])) {
+          debugPrint('Could not remember the selected output.');
+        }
+      } on Exception catch (error) {
+        debugPrint('Could not remember the selected output: $error');
+      }
+    }
+
+    player.restore(snapshot, outputId: savedId);
+    final restoring = player.restoredOutputId;
+    if (savedId == null && restoring != null) unawaited(remember(restoring, _savedName));
+
+    void changed() {
+      final out = player.output;
+      unawaited(remember(out.id, out.name));
+      _select();
+    }
+
     registry.changes.listen((_) => _check());
-    player.outputListenable.addListener(_select);
+    player.outputListenable.addListener(changed);
+    player.restoringOutput.addListener(() {
+      // Cancelling a startup attempt leaves the phone selected, so there
+      // is no physical output change to notify the listener above.
+      if (player.output.isLocal && player.restoredOutputId == null) changed();
+    });
     player.pendingRenderer.addListener(_select);
     _select();
   }
@@ -37,7 +72,12 @@ class RendererRecovery {
   void _check() {
     final pending = player.pendingRenderer.value;
     if (pending != null) {
-      _schedule(pending);
+      _schedule(pending.udn, pending.name);
+      return;
+    }
+    final restoring = player.restoredOutputId;
+    if (restoring != null) {
+      _schedule(restoring, _savedName);
       return;
     }
     final out = _selected;
@@ -46,7 +86,19 @@ class RendererRecovery {
       if (_retry != null && out.renderer.strategy != QueueStrategy.wiim) _reset();
       return;
     }
-    _schedule(out.renderer);
+    if (out.renderer.strategy == QueueStrategy.wiim) {
+      _schedule(out.id, out.name);
+    } else {
+      // Other active renderers retain their existing grace period before
+      // returning to the phone if discovery still cannot see them.
+      _retry ??= Timer(_grace, () {
+        if (registry.renderer(out.id) == null) {
+          unawaited(disconnect());
+        } else {
+          _reset();
+        }
+      });
+    }
   }
 
   /// iPadOS may have suspended polling entirely while the WiiM advanced or
@@ -55,33 +107,28 @@ class RendererRecovery {
     final out = _selected;
     if (out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
     final found = registry.renderer(out.id);
-    if (found != null) unawaited(player.adopt(RendererOutput(found)));
+    if (found != null) unawaited(player.adopt(open(found)));
   }
 
-  void _schedule(MediaRenderer out) {
+  static const _grace = Duration(seconds: 4);
+
+  void _schedule(String udn, String name) {
     if (_retry != null) return;
-    if (out.strategy == QueueStrategy.wiim) {
-      _warn = Timer(const Duration(seconds: 8), () => notice.value = out.name);
-    }
-    _retry = Timer(const Duration(seconds: 4), () => _recover(out));
+    _warn = Timer(const Duration(seconds: 8), () => notice.value = registry.renderer(udn)?.name ?? name);
+    _retry = Timer(_grace, () => _recover(udn));
   }
 
-  Future<void> _recover(MediaRenderer out) async {
+  Future<void> _recover(String udn) async {
     final retry = _retry;
-    if (out.strategy != QueueStrategy.wiim) {
-      if (registry.renderer(out.udn) == null) await disconnect();
-      if (_retry == retry) _reset();
-      return;
-    }
     if (!player.connectingRenderer) {
       try {
-        var found = registry.renderer(out.udn);
+        var found = registry.renderer(udn);
         if (found == null) {
           await registry.refresh();
-          found = registry.renderer(out.udn);
+          found = registry.renderer(udn);
         }
         if (_retry != retry) return;
-        if (found != null && await player.adopt(RendererOutput(found))) {
+        if (found != null && await player.adopt(open(found))) {
           if (_retry == retry) _reset();
           return;
         }
@@ -92,7 +139,7 @@ class RendererRecovery {
       }
     }
     if (_retry == retry) {
-      _retry = Timer(const Duration(seconds: 5), () => _recover(out));
+      _retry = Timer(const Duration(seconds: 5), () => _recover(udn));
     }
   }
 

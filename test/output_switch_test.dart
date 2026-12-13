@@ -9,6 +9,7 @@ import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library_fixtures.dart';
 
@@ -96,7 +97,7 @@ class _Registry extends Fake implements DeviceRegistry {
   @override
   Stream<void> get changes => updates.stream;
   @override
-  MediaRenderer? renderer(String udn) => device;
+  MediaRenderer? renderer(String udn) => device?.udn == udn ? device : null;
   @override
   Future<void> refresh() => refreshing.future;
 }
@@ -165,12 +166,26 @@ void main() {
   final nativeQueue = carQueue.reversed.toList();
   late _Phone phone;
   late MinstrelAudioHandler player;
+  late SharedPreferences prefs;
 
-  setUp(() {
+  void createPlayer() {
     phone = _Phone();
     player = MinstrelAudioHandler(localOutput: phone);
+  }
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    createPlayer();
   });
   tearDown(() => player.saveNow());
+
+  Future<void> restart(_Registry registry) async {
+    player.saveNow();
+    await registry.updates.close();
+    await prefs.reload();
+    createPlayer();
+  }
 
   void expectNoTransfer(_Renderer wiim, {int stops = 0}) {
     expect(wiim.loads, 0);
@@ -273,7 +288,8 @@ void main() {
         final saved = QueueSnapshot.decode(player.snapshot().encode())!;
         expect(saved.awaitingPlay, isTrue);
         player.saveNow();
-        player = MinstrelAudioHandler(localOutput: _Phone())..restore(saved);
+        createPlayer();
+        player.restore(saved);
       }
 
       final fresh = playingAtHome();
@@ -645,12 +661,139 @@ void main() {
     expect(fresh.releases, 1);
   });
 
+  testWidgets('a saved output survives a missing queue and late discovery, then follows the live WiiM', (tester) async {
+    final first = _Renderer()..answer.complete(null);
+    final registry = _Registry()..device = first.renderer;
+    RendererRecovery(registry, player).start(prefs);
+    await player.switchOutput(first);
+    expect(player.queue.value, isEmpty);
+    expectNoTransfer(first);
+    await restart(registry);
+    final lateRegistry = _Registry()..refreshing.complete();
+    final stale = _Renderer(unreachable: true);
+    final live = _Renderer()
+      ..state = const OutputState(index: 1, playing: true, position: Duration(seconds: 37))
+      ..answer.complete(nativeQueue);
+    final opened = <String>[];
+    final recovery = RendererRecovery(lateRegistry, player, open: (device) {
+      opened.add(device.udn);
+      return opened.length == 1 ? stale : live;
+    })..start(prefs, snapshot: QueueSnapshot.decode('broken'));
+    await tester.pump(const Duration(seconds: 7));
+    expect(recovery.notice.value, isNull);
+    await tester.pump(const Duration(seconds: 1));
+    expect(recovery.notice.value, first.name);
+    await tester.pump(const Duration(minutes: 1));
+    expect(player.output, same(phone));
+    lateRegistry.device = live.renderer;
+    lateRegistry.updates.add(null);
+    await tester.pump(const Duration(seconds: 5));
+    expect(stale.reading.isCompleted, isTrue);
+    expect(recovery.notice.value, first.name);
+    await tester.pump(const Duration(seconds: 5));
+    expect(recovery.notice.value, isNull);
+    expect(opened, [first.id, first.id]);
+    expect(player.output, same(live));
+    expect(player.mediaItem.value?.title, 'Phone');
+    expect(player.snapshot().position, live.state.position);
+    expect(player.playbackState.value.playing, isTrue);
+    expectNoTransfer(stale);
+    expectNoTransfer(live);
+    await lateRegistry.updates.close();
+    player.saveNow();
+  });
+
+  testWidgets('an empty legacy snapshot migrates once and Cancel survives the next start', (tester) async {
+    final registry = _Registry();
+    final saved = QueueSnapshot(outputId: 'renderer', entries: const [], index: -1, position: Duration.zero);
+    final recovery = RendererRecovery(registry, player)..start(prefs, snapshot: saved);
+    await tester.pump(const Duration(seconds: 8));
+    expect(recovery.notice.value, isNotNull);
+    expect(prefs.getStringList('lastOutput')?.first, saved.outputId);
+    await recovery.disconnect();
+    expect(recovery.notice.value, isNull);
+    registry.refreshing.complete();
+    await restart(registry);
+    final fresh = _Registry()..device = _Device(QueueStrategy.wiim);
+    final next = RendererRecovery(fresh, player)..start(prefs, snapshot: saved);
+    await tester.pump(const Duration(seconds: 10));
+    expect(next.notice.value, isNull);
+    expect(player.snapshot().outputId, phone.id);
+    await fresh.updates.close();
+  });
+
+  test('clearing a restored queue keeps the saved output without staging playback', () async {
+    final wiim = _Renderer()..answer.complete(null);
+    player.restore(QueueSnapshot(outputId: wiim.id, entries: carQueue, index: 1,
+        position: const Duration(seconds: 23), awaitingPlay: true));
+    await player.clearQueue();
+    expect(player.snapshot().outputId, wiim.id);
+    expect(player.snapshot().awaitingPlay, isFalse);
+    expect(await player.adopt(wiim), isTrue);
+    expect(player.queue.value, isEmpty);
+    expectNoTransfer(wiim);
+  });
+
+  testWidgets('a newer output wins over an older parked queue and keeps its normal loss policy', (tester) async {
+    final other = _Renderer(strategy: QueueStrategy.openHome)..answer.complete(null);
+    final registry = _Registry()..device = other.renderer;
+    await prefs.setStringList('lastOutput', [other.id, other.name]);
+    final saved = QueueSnapshot(outputId: 'old', entries: carQueue, index: 0, position: Duration.zero, awaitingPlay: true);
+    final recovery = RendererRecovery(registry, player, open: (_) => other)..start(prefs, snapshot: saved);
+    expect(player.snapshot().awaitingPlay, isFalse);
+    await tester.pump(const Duration(seconds: 4));
+    expect(player.output, same(other));
+    expectNoTransfer(other);
+    registry.device = null;
+    registry.updates.add(null);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(player.output, same(phone));
+    expect(recovery.notice.value, isNull);
+    await registry.updates.close();
+    player.saveNow();
+  });
+
+  for (final action in ['select phone', 'play locally', 'reselect WiiM']) {
+    testWidgets('$action during startup cannot trigger a late handoff', (tester) async {
+      const position = Duration(seconds: 23);
+      final wiim = _Renderer();
+      final registry = _Registry()..device = wiim.renderer;
+      final saved = QueueSnapshot(outputId: wiim.id, entries: carQueue, index: 1, position: position, awaitingPlay: true);
+      final recovery = RendererRecovery(registry, player, open: (_) => wiim)..start(prefs, snapshot: saved);
+      if (action == 'reselect WiiM') {
+        wiim.answer.complete(nativeQueue);
+        await player.switchOutput(wiim);
+        expectCarQueueReady(wiim, position);
+        expect(player.snapshot().awaitingPlay, isTrue);
+      } else {
+        await tester.pump(const Duration(seconds: 8));
+        expect(wiim.reading.isCompleted, isTrue);
+        expect(recovery.notice.value, isNotNull);
+        if (action == 'select phone') {
+          await player.switchOutput(phone);
+        } else {
+          await player.play();
+        }
+        wiim.answer.complete(nativeQueue);
+        await tester.pump(const Duration(seconds: 10));
+        expect(player.output, same(phone));
+        expect(phone.state.playing, action == 'play locally');
+        expect(prefs.getStringList('lastOutput')?.first, phone.id);
+        expectNoTransfer(wiim);
+      }
+      expect(recovery.notice.value, isNull);
+      await registry.updates.close();
+      player.saveNow();
+    });
+  }
+
   for (final cancel in [false, true]) {
     testWidgets('a slow first WiiM read clears its warning on ${cancel ? 'Cancel' : 'success'}', (tester) async {
       await player.playItems(items, 1);
       final wiim = _Renderer();
       final registry = _Registry();
-      final recovery = RendererRecovery(registry, player)..start();
+      final recovery = RendererRecovery(registry, player)..start(prefs);
       final selecting = player.switchOutput(wiim);
       await wiim.reading.future;
       await tester.pump(const Duration(seconds: 7));
@@ -658,6 +801,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(recovery.notice.value, wiim.name);
       expect(player.output, same(phone));
+      expect(prefs.containsKey('lastOutput'), isFalse);
       expect(phone.state.playing, isTrue);
       if (cancel) await recovery.disconnect();
       registry.device = wiim.renderer;
@@ -667,6 +811,7 @@ void main() {
       await tester.pump(const Duration(seconds: 10));
       expect(recovery.notice.value, isNull);
       expect(player.output, same(cancel ? phone : wiim));
+      expect(prefs.getStringList('lastOutput')?.first, cancel ? isNull : wiim.id);
       expect(player.pendingRenderer.value, isNull);
       expect(wiim.loads, cancel ? 0 : 1);
       await registry.updates.close();
@@ -679,7 +824,7 @@ void main() {
       const state = OutputState(index: 1, playing: true, position: Duration(seconds: 23));
       final wiim = _Renderer(unreachable: pending);
       final registry = _Registry()..device = wiim.renderer;
-      final recovery = RendererRecovery(registry, player)..start();
+      final recovery = RendererRecovery(registry, player)..start(prefs);
       if (pending) {
         await player.playItems(items, 1);
         phone.state = state;
