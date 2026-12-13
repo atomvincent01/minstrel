@@ -150,9 +150,15 @@ class TrackTile extends StatelessWidget {
     this.enabled = true,
   });
 
+  static const _numberGap = 8.0;
+
+  /// A compact icon button or checkbox.
+  static const _controlHeight = 40.0;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final numberWidth = dense ? 24.0 : 32.0;
     return ListTile(
       dense: dense,
       visualDensity: dense ? VisualDensity.compact : null,
@@ -162,36 +168,81 @@ class TrackTile extends StatelessWidget {
           : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
-      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (showArtwork)
-          Stack(children: [
-            CoverArt(artUri, size: 32),
-            if (playing) const Positioned.fill(child: PlayingBars()),
-          ]),
-        ConstrainedBox(
-          constraints: BoxConstraints(minWidth: dense ? 24 : 32),
-          child: Text(
-            number?.toString() ?? '',
-            maxLines: 1,
-            textAlign: TextAlign.right,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      // Leading and trailing controls sit at the top, centred on the title's
+      // first line, rather than centred on a row that may wrap. The title's
+      // own padding sets the row height, as the controls used to.
+      minTileHeight: 0,
+      minVerticalPadding: dense ? 0 : 8,
+      titleAlignment: ListTileTitleAlignment.top,
+      leading: showArtwork
+          ? Padding(
+              padding: const EdgeInsets.only(top: (_controlHeight - 32) / 2),
+              child: Stack(children: [
+                CoverArt(artUri, size: 32),
+                if (playing) const Positioned.fill(child: PlayingBars()),
+              ]),
+            )
+          : null,
+      title: Builder(builder: (context) {
+        final inset = math.max(0.0, (_controlHeight - _lineHeight(context)) / 2);
+        return Padding(
+          padding: EdgeInsets.only(top: inset, bottom: subtitle == null ? inset : 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              SizedBox(
+                width: numberWidth,
+                child: Text(
+                  number?.toString() ?? '',
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.visible,
+                  textAlign: TextAlign.right,
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ),
+              const SizedBox(width: _numberGap),
+              Expanded(
+                child: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
+                    style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
+              ),
+            ],
           ),
-        ),
-      ]),
-      title: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
-          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
-      subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (playing && !showArtwork)
-          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
-        Text(formatDuration(duration), style: theme.textTheme.bodySmall),
-        action,
-      ]),
+        );
+      }),
+      subtitle: subtitle == null
+          ? null
+          : Padding(
+              padding: EdgeInsetsDirectional.only(start: numberWidth + _numberGap, bottom: dense ? 6 : 4),
+              child: Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+      trailing: SizedBox(
+        height: _controlHeight,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (playing && !showArtwork)
+            const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
+          Text(formatDuration(duration), style: theme.textTheme.bodySmall),
+          action,
+        ]),
+      ),
       enabled: enabled,
       onTap: onTap,
       onLongPress: onLongPress,
     );
   }
+}
+
+/// The height of one line in the ambient text style.
+double _lineHeight(BuildContext context) {
+  final painter = TextPainter(
+    text: TextSpan(text: '0', style: DefaultTextStyle.of(context).style),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final height = painter.height;
+  painter.dispose();
+  return height;
 }
 
 /// A visual playback indicator, independent of the audio signal.
