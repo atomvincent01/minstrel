@@ -103,37 +103,7 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
-
-  Future<void> _openContainer(DidlContainer child, ScrollableState list) async {
-    final offset = list.position.pixels;
-    final loaded = _objects.length;
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => BrowsePage.forContainer(
-          server: widget.server,
-          container: child,
-          path: [...widget.path, (id: widget.containerId, title: _title)],
-        ),
-      ),
-    );
-    // A breadcrumb can pop several pages. Only restore the list we return to.
-    if (!_isCurrent || !list.mounted) return;
-    void restore() {
-      final position = list.position;
-      final target = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-      if (position.pixels != target) position.jumpTo(target);
-    }
-
-    // A refresh can leave only the first page. Moving to its end lets the
-    // lazy list lay out the next rows and update its estimated scroll range.
-    restore();
-    if (offset > list.position.maxScrollExtent && _objects.length < loaded && !_done) {
-      await _loadPages(limit: loaded);
-      await WidgetsBinding.instance.endOfFrame;
-      if (_isCurrent && list.mounted) restore();
-    }
-  }
+  Object get _listId => (widget.server, widget.containerId, _filter);
 
   void _setFilter(String? text) {
     setState(() => _filter = text);
@@ -290,6 +260,11 @@ class _BrowsePageState extends State<BrowsePage> {
     final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
     final showHeader = isLeaf && headerArt != null;
+    final loaded = _objects.length;
+    final listId = _listId;
+    void open(Widget page) => pushKeepingScrollPosition(context, page,
+        sameList: () => _listId == listId, reloadPages: () => _loadPages(limit: loaded));
+
     return Scaffold(
       appBar: AppBar(
         title: filtering
@@ -330,7 +305,7 @@ class _BrowsePageState extends State<BrowsePage> {
               _loadMore();
             })
           : PlaylistTrackList(
-              key: PageStorageKey((widget.server, widget.containerId, _filter)),
+              key: PageStorageKey(listId),
               server: widget.server,
               tracks: shown,
               builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
@@ -339,6 +314,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 return false;
               },
               child: ListView.builder(
+                primary: true,
                 itemCount: (showHeader ? 1 : 0) + shown.length + (_done ? 0 : 1),
                 itemBuilder: (context, rawIndex) {
                   if (showHeader && rawIndex == 0) {
@@ -409,7 +385,11 @@ class _BrowsePageState extends State<BrowsePage> {
                             playlist: c,
                             playlistActions: serverPlaylistMenu(context, widget.server, c),
                             tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
-                        onTap: () => _openContainer(c, Scrollable.of(context)),
+                        onTap: () => open(BrowsePage.forContainer(
+                          server: widget.server,
+                          container: c,
+                          path: [...widget.path, (id: widget.containerId, title: _title)],
+                        )),
                       ),
                     DidlItem item => ItemTile(
                         item: item,
@@ -437,7 +417,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 },
               ),
             )),
-      bottomNavigationBar: const MiniPlayer(),
+      bottomNavigationBar: MiniPlayer(onOpen: open),
     );
   }
 }
@@ -687,52 +667,27 @@ class ItemTile extends StatelessWidget {
       );
 
   Widget _buildRow(BuildContext context, Widget? _) {
-    final theme = Theme.of(context);
     final choice = playlistChoice;
     // Title only by default: listeners asked to fit more tracks on a phone screen.
     final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
-    final tile = ListTile(
+    final tile = TrackTile(
       dense: true,
-      visualDensity: VisualDensity.compact,
-      // Tint only the background so track details retain their normal contrast.
-      tileColor: choice?.checked == true
-          ? theme.colorScheme.primary.withValues(alpha: 0.14)
-          : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
-      minLeadingWidth: 0,
-      horizontalTitleGap: 8,
-      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (showArtwork && item.isAudio)
-          Stack(children: [
-            CoverArt(item.albumArt, size: 32),
-            if (playing) const Positioned.fill(child: PlayingBars()),
-          ]),
-        SizedBox(
-          width: 24,
-          child: Text(
-            item.trackNumber?.toString() ?? '',
-            textAlign: TextAlign.right,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ),
-      ]),
-      title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
-      subtitle: details.isEmpty
-          ? null
-          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (playing && !showArtwork)
-          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
-        Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
-        if (choice != null)
-          Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
-        else IconButton(
-          tooltip: 'More',
-          icon: const Icon(Icons.more_vert),
-          visualDensity: VisualDensity.compact,
-          onPressed: onMore,
-        ),
-      ]),
+      title: item.title,
+      subtitle: details.isEmpty ? null : details,
+      number: item.trackNumber,
+      artUri: item.albumArt,
+      duration: item.duration,
+      showArtwork: showArtwork && item.isAudio,
+      playing: playing,
+      checked: choice?.checked == true,
+      action: choice != null
+          ? Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
+          : IconButton(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert),
+              visualDensity: VisualDensity.compact,
+              onPressed: onMore,
+            ),
       enabled: choice == null ? enabled : choice.toggle != null,
       onTap: choice == null ? onTap : choice.toggle,
       onLongPress: choice == null ? onMore : null,

@@ -117,6 +117,7 @@ class _SearchPageState extends State<SearchPage> {
                       server: widget.server,
                       tracks: r.tracks,
                       builder: (choice, playingIndex) => ListView(
+                      primary: true,
                       children: [
                         if (r.artists.isNotEmpty) ...[
                           _Header('Artists', r.artists.length),

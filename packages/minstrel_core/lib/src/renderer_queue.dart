@@ -31,14 +31,21 @@ class QueueEntry {
           live.setAttribute(attr.name.qualified, attr.value);
         }
       }
-      live.children.removeWhere((e) => e is XmlElement && e.innerText.trim().isEmpty);
+      // WiiM replaces played tracks' covers with its own HTTPS cache URLs.
+      // Keep the server's artwork, including alternate sizes, for the same item.
+      final sameId = (live.getAttribute('id') ?? '') == item.id;
+      final sameItem = sameId && (live.getAttribute('refID') ?? '') == (item.refId ?? '');
+      final keepArtwork = sameItem && item.albumArt != null;
+      live.children.removeWhere((e) => e is XmlElement &&
+          (e.innerText.trim().isEmpty || (keepArtwork && e.name.local == 'albumArtURI')));
       (String, String?) key(XmlElement e) =>
           (e.name.local, e.name.local == 'res' ? e.innerText.trim() : e.attr('role'));
       final fields = live.childElements.map(key).toSet();
       for (final field in original.childElements) {
+        if (!sameItem && field.name.local == 'albumArtURI') continue;
         if (!fields.contains(key(field))) live.children.add(field.copy());
       }
-      final server = live.getAttribute('id') == item.id ? item.serverUdn : null;
+      final server = sameId ? item.serverUdn : null;
       final updated = parseDidlLite(doc.toXmlString(), serverUdn: server).whereType<DidlItem>().firstOrNull;
       return updated == null ? this : QueueEntry(updated, resource, copiedFrom: _copiedFrom);
     } on XmlException {

@@ -125,6 +125,7 @@ class _ServersPageState extends State<ServersPage> {
       body: RefreshIndicator(
         onRefresh: _refresh,
         child: ListView(
+          primary: true,
           children: [
             if (homes.isNotEmpty) ...[
               const _Header('Homes'),

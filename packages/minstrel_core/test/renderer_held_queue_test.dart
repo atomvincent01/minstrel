@@ -966,6 +966,46 @@ void main() {
       }
     });
 
+    test('WiiM reconnect keeps server artwork per occurrence through a saved queue', () async {
+      final first = entry(1);
+      final second = queueEntryFromMetadata(first.resource.uri, wrapDidlLite(
+          '<item id="2" refID="1"><dc:title>Second</dc:title>'
+          '<upnp:albumArtURI dlna:profileID="JPEG_TN">http://server/small.jpg</upnp:albumArtURI>'
+          '<upnp:albumArtURI>http://server/large.jpg</upnp:albumArtURI></item>'));
+      final saved = [first, second];
+      final q = await connect();
+      await q.playQueue(saved, startIndex: 1);
+      const cached = 'https://renderer/data/lmp_cover_600x600_example.jpeg';
+      for (final track in tracksById.values) {
+        track.getElement('Metadata')!.innerText = wrapDidlLite(
+            '<item id=""><dc:title>Live title</dc:title><upnp:albumArtURI>$cached</upnp:albumArtURI></item>');
+      }
+      final again = await connect();
+      list.calls.clear();
+      expect(await again.attach(saved), isTrue);
+      expect(list.calls, everyElement(isIn(reads)));
+      expect(again.index, 1);
+      expect(again.queue.first.item.albumArt.toString(), cached, reason: 'no saved cover');
+      final current = again.queue[again.index].item;
+      expect(current.title, 'Live title');
+      expect(current.albumArt, second.item.albumArt);
+      expect(current.additionalAlbumArt, second.item.additionalAlbumArt);
+      expect(current.rawXml, contains('dlna:profileID="JPEG_TN"'));
+      expect(current.rawXml, isNot(contains(cached)));
+      final snapshot = QueueSnapshot(
+          outputId: 'uuid:wiim', entries: again.queue, index: again.index, position: Duration.zero);
+      final restored = QueueSnapshot.decode(snapshot.encode())!;
+      expect(restored.entries[restored.index].item.albumArt.toString(), 'http://server/small.jpg');
+
+      final live = tracksById[list.current]!.getElement('Metadata')!;
+      live.innerText = wrapDidlLite('<item id="2" refID="other"><upnp:albumArtURI>$cached</upnp:albumArtURI></item>');
+      expect(await again.attach(saved), isTrue);
+      expect(again.queue.last.item.albumArt.toString(), cached);
+      live.innerText = wrapDidlLite('<item id="other"><dc:title>Replacement</dc:title></item>');
+      expect(await again.attach(saved), isTrue);
+      expect(again.queue.last.item.albumArt, isNull);
+    });
+
     test('the WiiM can change one duplicate title while keeping the same list of URLs', () async {
       final first = entry(1);
       final reference = queueEntryFromMetadata(first.resource.uri, wrapDidlLite(

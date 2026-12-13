@@ -46,6 +46,12 @@ mixin AppPreferences {
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
 
+  // Use the short side so rotating a phone does not change its default.
+  BoolPreference? _largerMiniPlayer;
+  BoolPreference largerMiniPlayer(BuildContext context) => _largerMiniPlayer ??= BoolPreference(
+        prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
+      );
+
   /// Offer the demo music even with servers of one's own, and keep it: for
   /// trying the app, or testing it, at home. Hidden behind taps on the
   /// version in Settings.
