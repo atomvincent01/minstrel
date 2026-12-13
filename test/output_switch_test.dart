@@ -252,6 +252,25 @@ void main() {
     });
   }
 
+  test('only local playback asks the cache to keep a track, even after following it on a WiiM', () async {
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    createPlayer(updates: updates);
+    final played = <QueueEntry>[];
+    player.onPlayed = played.add;
+    final wiim = _Renderer()
+      ..state = const OutputState(index: 1, playing: true)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    expect(player.playbackState.value.playing, isTrue);
+    expect(played, isEmpty);
+
+    await player.switchOutput(phone);
+    updates.add(phone.state);
+    updates.add(phone.state);
+    expect(played.single.resource.uri, nativeQueue[1].resource.uri);
+  });
+
   for (final native in [true, false]) {
     test('a playing phone hands off to a WiiM playing ${native ? 'its native queue' : 'HDMI'}', () async {
       const position = Duration(seconds: 19);

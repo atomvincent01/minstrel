@@ -248,8 +248,8 @@ class _OfflineCacheState extends State<_OfflineCache> {
           value: on,
           title: const Text('Keep music on this device'),
           subtitle: const Text(
-              'Tracks you play are saved while you are at home, so they play '
-              'away from home and when home can\'t be reached.'),
+              'Tracks you play on this device are saved at home for offline listening. '
+              'Playing on a network speaker does not save tracks here.'),
           onChanged: (v) => v ? _turnOn() : _turnOff(context),
         ),
         if (on && (Platform.isIOS || Platform.isAndroid)) ...[

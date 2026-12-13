@@ -81,8 +81,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// periodically during playback.
   void Function(QueueSnapshot)? onSnapshot;
 
-  /// Receives each track as it starts playing, which is what the offline
-  /// cache keeps: music somebody actually listens to.
+  /// Receives tracks played by this device for the offline cache.
+  /// Following a network player must not start a second download here.
   void Function(QueueEntry)? onPlayed;
 
   /// A copy held on this device, served to a renderer through the relay,
@@ -1103,9 +1103,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// counts tracks in the queue before it.
   void _publish(OutputState s, {int? at, bool refreshItem = false}) {
     final out = _output;
+    final active = s.playing || s.buffering;
     _keepAlive?.update(
       active: out is RendererOutput && s.error == null && s.index >= 0,
-      playing: s.playing || s.buffering,
+      playing: active,
     );
     final index = at ?? _shownIndex ?? (s.index >= 0 ? s.index : _pendingIndex);
     if (at == null && _shownIndex == null && s.index >= 0) _reshuffleIfRoundAgain(index);
@@ -1127,7 +1128,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     // Only once it is really playing: a track skipped past is not one
     // anybody wants kept on the phone.
-    if (hasItem && at == null && (s.playing || s.buffering)) {
+    if (out.isLocal && hasItem && at == null && active) {
       final started = _entries[index];
       final id = started.resource.uri.toString();
       if (_noted != id) {
