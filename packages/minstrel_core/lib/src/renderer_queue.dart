@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
 import 'didl.dart';
 import 'home_proxy.dart';
 import 'services.dart';
+import 'soap.dart';
 import 'xml_util.dart';
 
 /// A queued track with the resource chosen for the current output.
@@ -82,6 +85,12 @@ class QueueEntry {
       (!HomeProxy.isHomeUrl(resource.uri) && item.resources.any((r) => HomeProxy.isHomeUrl(r.uri)));
 }
 
+/// A failed transport, distinct from a renderer answering with a SOAP fault.
+bool isRendererConnectionError(Object error) =>
+    error is IOException || error is http.ClientException || error is TimeoutException ||
+    (error is UpnpActionException && error.code == null &&
+        (error.httpStatus == null || error.httpStatus == 408 || error.httpStatus == 504));
+
 class RendererStatus {
   final TransportState state;
   final int index;
@@ -92,7 +101,7 @@ class RendererStatus {
   /// another control point took over.
   final bool detached;
 
-  /// The current WiiM playback session stopped answering its status polls.
+  /// The current renderer stopped answering its status polls.
   final bool connectionLost;
 
   const RendererStatus({
@@ -136,7 +145,8 @@ abstract interface class RendererQueue {
   /// it: after an app restart, or when another app started playback.
   /// [saved] is the app's last saved queue for this renderer, which is used
   /// where it matches the renderer (it has fuller metadata). Returns false
-  /// when there is nothing to follow.
+  /// when there is nothing to follow. Only continue supplying tracks if
+  /// the active session matches the saved queue.
   Future<bool> attach(List<QueueEntry> saved);
 
   /// Inserts [entries] so the first lands at queue position [at]

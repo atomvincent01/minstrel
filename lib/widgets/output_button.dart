@@ -12,9 +12,17 @@ class OutputButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = AppServices.instance.player;
+    final waiting = AppServices.instance.rendererRecovery.waiting;
     return ListenableBuilder(
-      listenable: player.outputListenable,
+      listenable: Listenable.merge([player.outputListenable, waiting]),
       builder: (context, _) {
+        if (waiting.value case final name?) {
+          return IconButton(
+            tooltip: 'Waiting for $name',
+            icon: const Icon(Icons.hourglass_empty),
+            onPressed: () => showOutputPicker(context),
+          );
+        }
         final out = player.output;
         final icon = Icon(out.isLocal ? Icons.smartphone : Icons.speaker);
         final tooltip = 'Play on: ${out.name}';

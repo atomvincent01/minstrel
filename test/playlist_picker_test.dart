@@ -200,6 +200,8 @@ class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final fixtures.LibraryTestPlayer player = fixtures.LibraryTestPlayer();
   @override
+  final rendererRecovery = fixtures.LibraryTestRecovery();
+  @override
   final SharedPreferences prefs;
   @override
   final DeviceRegistry registry;

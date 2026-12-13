@@ -63,9 +63,13 @@ class RendererOutput implements Output {
 
   bool get nativeShuffle => _session is RendererHeldQueue && (_session as RendererHeldQueue).supportsShuffle;
 
-  /// Confirms this WiiM is responding without attaching to its current input.
+  /// Confirms the renderer is responding without attaching to its current input.
   Future<void> probe() async {
-    await renderer.transport!.transportState();
+    if (renderer.ohPlaylist case final playlist?) {
+      await playlist.transportState();
+    } else {
+      await renderer.transport!.transportState();
+    }
   }
 
   /// Probe before deciding whether to randomise an album on the phone.
@@ -80,7 +84,9 @@ class RendererOutput implements Output {
   Future<RendererQueue> _ensureSession() async {
     if (_session != null) return _session!;
     final s = await renderer.createQueue();
-    await _applyRepeat(s);
+    // OpenHome writes SetRepeat immediately. Defer it until we load our
+    // own queue so reconnecting cannot change another controller's mode.
+    if (renderer.strategy != QueueStrategy.openHome) await _applyRepeat(s);
     if (s is RendererHeldQueue && s.nativeShuffle) {
       s.onOrderChanged = (entries, index) {
         if (identical(_session, s)) onOrderChanged?.call(entries, index);
@@ -129,6 +135,7 @@ class RendererOutput implements Output {
       {Duration position = Duration.zero, bool play = true, bool shuffle = false, Duration Function()? handoffPosition}) async {
     _pendingHandoff = null;
     final s = await _ensureSession();
+    if (renderer.strategy == QueueStrategy.openHome) await _applyRepeat(s);
     try {
       if (s is RendererHeldQueue) {
         await s.playQueue(entries, startIndex: index, shuffle: s.nativeShuffle ? shuffle : null,
@@ -191,8 +198,8 @@ class RendererOutput implements Output {
       {required bool shuffle, bool? includeStopped, WiiMHandoff? handoff}) async {
     final nativeProbe = includeStopped != null || renderer.strategy == QueueStrategy.wiim;
     final s = await _ensureSession();
-    // A selection probe must not adopt a plain AVTransport fallback:
-    // attaching to that strategy can write its next track.
+    // A plain AVTransport fallback cannot confirm a native queue and
+    // must not set the next track during a native selection probe.
     if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
       return null;
     }

@@ -84,14 +84,11 @@ class AvTransportQueue implements RendererQueue {
 
     _queue = List.of(saved);
     _index = i;
-    final active = state == TransportState.playing ||
-        state == TransportState.paused ||
-        state == TransportState.transitioning;
-    _userStopped = !active;
+    _userStopped = !state.isActive;
     _sawPlaying = state == TransportState.playing;
     _unknownUriPolls = 0;
     _resetNext();
-    if (active) await _queueNext();
+    if (!_userStopped) await _queueNext();
     _emit(RendererStatus(
         state: state,
         index: i,
@@ -409,8 +406,10 @@ class AvTransportQueue implements RendererQueue {
       ));
 
       if (state == TransportState.playing && _unknownUriPolls == 0 && _needsNext) unawaited(_queueNext());
-    } on Object {
-      // Network hiccup or renderer busy; the next poll will retry.
+    } on Object catch (error) {
+      if (!_last.connectionLost && isRendererConnectionError(error)) {
+        _emit(_last.copyWith(connectionLost: true));
+      }
     } finally {
       _polling = false;
     }

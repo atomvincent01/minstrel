@@ -474,12 +474,7 @@ Future<void> switchOutputAsking(BuildContext context, Output out) async {
     if (context.mounted) messenger.showSnackBar(SnackBar(content: Text('Could not switch to ${out.name}: $error')));
     return;
   }
-  if (player.pendingRenderer.value?.udn == out.id) {
-    if (context.mounted) {
-      messenger.showSnackBar(SnackBar(content: Text('Waiting for ${out.name}. Playback stays on ${player.output.name}.')));
-    }
-    return;
-  }
+  if (player.pendingRenderer.value?.udn == out.id) return;
   if (player.output.id != out.id) {
     if (offer == RelayOffer.unavailable && context.mounted) {
       messenger.showSnackBar(SnackBar(content: Text('This device has no address on a network that ${out.name} can reach.')));

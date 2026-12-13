@@ -44,6 +44,38 @@ class MiniPlayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final recovery = AppServices.instance.rendererRecovery;
+    return ValueListenableBuilder<String?>(
+      valueListenable: recovery.notice,
+      child: _track(context),
+      builder: (context, name, child) {
+        if (name == null) return child!;
+        // A speaker can be selected before the first track is queued.
+        return Material(
+          color: Theme.of(context).colorScheme.surfaceContainer,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  dense: true,
+                  title: Semantics(
+                    liveRegion: true,
+                    child: Text('Connecting to $name', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                  trailing: TextButton(onPressed: recovery.disconnect, child: const Text('Cancel')),
+                ),
+                child!,
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _track(BuildContext context) {
     final player = AppServices.instance.player;
     void open(Widget page) => pushKeepingScrollPosition(context, page);
     return StreamBuilder<MediaItem?>(

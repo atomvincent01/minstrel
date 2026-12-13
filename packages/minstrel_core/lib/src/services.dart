@@ -514,6 +514,8 @@ enum TransportState {
   noMediaPresent,
   unknown;
 
+  bool get isActive => this == playing || this == paused || this == transitioning;
+
   static TransportState parse(String? s) => switch (s) {
         'STOPPED' => stopped,
         'PLAYING' => playing,

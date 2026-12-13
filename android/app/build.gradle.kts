@@ -57,6 +57,11 @@ kotlin {
     }
 }
 
+dependencies {
+    implementation("androidx.car.app:app:1.7.0")
+    implementation("androidx.lifecycle:lifecycle-livedata-core:2.8.7")
+}
+
 flutter {
     source = "../.."
 }

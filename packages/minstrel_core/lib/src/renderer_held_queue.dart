@@ -1,7 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-
-import 'package:http/http.dart' as http;
 
 import 'openhome.dart';
 import 'queue_snapshot.dart';
@@ -207,7 +204,6 @@ class RendererHeldQueue implements RendererQueue {
         final base = batch && list.length != saved.length
             ? -1
             : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
-        if (batch) _stopped = true; // Let the observed device handle its own repeat mode.
         _needsOrder = false;
         final generation = ++_generation;
         if (handoff != null) {
@@ -231,13 +227,16 @@ class RendererHeldQueue implements RendererQueue {
           ..addAll(list.map((e) => e.id));
 
         final at = _observeTrack(p);
+        // A stored playlist can outlive a change of input. Only continue
+        // a matching slice with an active track. WiiM owns its full list.
+        _stopped = batch || base < 0 || at < 0 || !p.trackConfirmed || !p.state.isActive;
         _index = _base + (at >= 0 ? at : 0);
         _unknownPolls = 0;
         _emit(RendererStatus(
             state: p.state, index: _index, position: p.position, duration: p.duration ?? _queue[_index].item.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
-        if (!batch && base >= 0) unawaited(_fill(generation));
+        if (!_stopped) unawaited(_fill(generation));
         return true;
       });
 
@@ -571,8 +570,7 @@ class RendererHeldQueue implements RendererQueue {
     } on Object catch (error) {
       // The playlist can change while the renderer is still reachable.
       // Signal loss of the device only for an unanswered network request.
-      if (backend is BatchPlaylistBackend && !_last.connectionLost &&
-          (error is TimeoutException || error is http.ClientException || error is SocketException)) {
+      if (!_last.connectionLost && isRendererConnectionError(error)) {
         _emit(_last.copyWith(connectionLost: true));
       }
     } finally {

@@ -158,7 +158,6 @@ class AppServices with AppPreferences {
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;
-    if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
       // iOS may have taken back the sockets while the app was suspended.
@@ -177,9 +176,18 @@ class AppServices with AppPreferences {
     await instance._startModes();
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
-    await instance._restoreQueue();
+    final snapshot = await instance._restoreQueue();
     instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
-    instance.rendererRecovery.start();
+    final mobile = Platform.isIOS || Platform.isAndroid;
+    instance.rendererRecovery.start(
+      prefs,
+      snapshot: snapshot,
+      useProfiles: mobile,
+      carConnection: mobile
+          ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
+          : null,
+    );
+    if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     await instance._startDiscovery();
   }
 
@@ -403,24 +411,20 @@ class AppServices with AppPreferences {
     unawaited(cacheFetcher.pump());
   }
 
-  /// Brings back the queue from the last run. On a renderer, it reconnects
-  /// once the renderer is found and follows whatever it's playing.
-  Future<void> _restoreQueue() async {
+  /// A missing or unreadable queue must not prevent restoring the output.
+  Future<QueueSnapshot?> _restoreQueue() async {
     final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
     player.onSnapshot = (snap) {
       file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value)).catchError((Object _) => file);
     };
-    final QueueSnapshot? snap;
-    try {
-      snap = await file.exists() ? QueueSnapshot.decode(await file.readAsString()) : null;
-    } on Object {
-      return;
-    }
     // iOS may kill a suspended app without warning, so save on the way out.
     AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);
-    if (snap == null || snap.entries.isEmpty) return;
-    player.restore(_rehomed(snap));
-    if (snap.outputId != 'local') unawaited(_reconnect(snap.outputId));
+    try {
+      final snap = await file.exists() ? QueueSnapshot.decode(await file.readAsString()) : null;
+      return snap == null ? null : _rehomed(snap);
+    } on Object {
+      return null;
+    }
   }
 
   /// Tracks from a paired home go through the local proxy, whose port may
@@ -435,24 +439,6 @@ class AppServices with AppPreferences {
           for (final e in snap.entries) QueueEntry(e.item, e.resource.withUri(homes.proxy.rehome(e.resource.uri))),
         ],
       );
-
-  Future<void> _reconnect(String udn, {Duration within = const Duration(minutes: 1)}) async {
-    var renderer = registry.renderer(udn);
-    if (renderer == null) {
-      final found = Completer<void>();
-      final sub = registry.changes.listen((_) {
-        if (registry.renderer(udn) != null && !found.isCompleted) found.complete();
-      });
-      await found.future.timeout(within, onTimeout: () {});
-      await sub.cancel();
-      renderer = registry.renderer(udn);
-    }
-    // Give up quietly if the renderer isn't around, or if the user has
-    // started something else meanwhile.
-    if (renderer == null || !player.output.isLocal || !player.hasPendingQueue) return;
-    final out = outputFor(udn);
-    if (out != null) await player.adopt(out);
-  }
 
   Future<void> _startDiscovery() async {
     if (Platform.isAndroid) {

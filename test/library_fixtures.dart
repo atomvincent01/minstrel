@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/output.dart';
+import 'package:minstrel/playback/renderer_recovery.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -11,6 +12,20 @@ class _Output extends Fake implements Output {
   String get name => 'This device';
   @override
   bool get isLocal => true;
+}
+
+class LibraryTestRecovery extends Fake implements RendererRecovery {
+  @override
+  final waiting = ValueNotifier<String?>(null);
+  @override
+  final notice = ValueNotifier<String?>(null);
+
+  int disconnects = 0;
+  @override
+  Future<void> disconnect() async {
+    disconnects++;
+    notice.value = null;
+  }
 }
 
 class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {

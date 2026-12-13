@@ -86,8 +86,10 @@ String b64(List<int> ids) {
 class FakeOpenHome {
   final list = FakeList();
   int sourceIndex = 0; // starts on Radio
+  bool offline = false;
 
   late final client = MockClient((req) async {
+    if (offline) throw http.ClientException('offline');
     final (:type, :action, :arg) = list.request(req);
     var out = '';
     switch (action) {
@@ -224,6 +226,7 @@ void main() {
   group('OpenHome', () {
     late FakeOpenHome r;
     late RendererHeldQueue q;
+    const reads = ['IdArray', 'ReadList', 'TransportState', 'Id', 'Time'];
 
     setUp(() {
       r = FakeOpenHome();
@@ -325,6 +328,49 @@ void main() {
       expect(again.queue[2].item, same(saved[2].item), reason: 'the saved copy, not a re-parse');
       expect(r.list.calls.where((c) => c == 'DeleteAll'), hasLength(1), reason: 'not reloaded');
     });
+
+    test('reconnecting fills the missing tail of an active OpenHome queue without restarting', () async {
+      final saved = [entry(1), entry(2), entry(3)];
+      r.list.current = r.list.insert(0, saved[1].resource.uri.toString(), saved[1].didl);
+      r.list.state = 'Playing';
+      expect(await q.attach(saved), isTrue);
+      await settle();
+      expect(q.index, 1);
+      expect(r.list.order, ['track2.flac', 'track3.flac']);
+      expect(r.list.calls.where((c) => c == 'Insert'), hasLength(1));
+      expect(r.list.calls, everyElement(isIn([...reads, 'Insert'])));
+      r.list.finishTrack();
+      await settle();
+      expect(q.index, 2);
+    });
+
+    test('a different OpenHome list stays read-only through network loss', () async {
+      final other = entry(1);
+      r.list.current = r.list.insert(0, other.resource.uri.toString(), other.didl);
+      r.list.state = 'Playing';
+      expect(await q.attach([entry(2), entry(3)]), isTrue);
+      final lost = q.status.firstWhere((status) => status.connectionLost);
+      r.offline = true;
+      expect((await lost).index, 0);
+      final recovered = q.status.firstWhere((status) => !status.connectionLost);
+      r.offline = false;
+      expect((await recovered).state, TransportState.playing);
+      expect(r.list.order, ['track1.flac']);
+      expect(r.list.calls, everyElement(isIn(reads)));
+    });
+
+    for (final stopped in [true, false]) {
+      test('a saved OpenHome slice stays read-only with ${stopped ? 'a stopped track' : 'no current match'}', () async {
+        final saved = [entry(1), entry(2)];
+        final id = r.list.insert(0, saved.first.resource.uri.toString(), saved.first.didl);
+        r.list.current = stopped ? id : 0;
+        r.list.state = stopped ? 'Stopped' : 'Playing';
+        expect(await q.attach(saved), isTrue);
+        await settle();
+        expect(r.list.order, ['track1.flac']);
+        expect(r.list.calls, everyElement(isIn(reads)));
+      });
+    }
 
     test('without a saved queue, the renderer list is used as is', () async {
       await q.playQueue([entry(1), entry(2)]);
