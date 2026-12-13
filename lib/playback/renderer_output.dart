@@ -46,6 +46,13 @@ class RendererOutput implements Output {
   /// Whether the renderer keeps playing the queue without the phone.
   bool get holdsQueue => renderer.holdsQueue;
 
+  RendererHeldQueue? get _heldQueue => switch (_session) {
+        RendererHeldQueue queue => queue,
+        _ => null,
+      };
+
+  bool get importedQueue => _heldQueue?.importedQueue ?? false;
+
   /// How many tracks the renderer has been given beyond the current one:
   /// all of them when it holds the queue, one with SetNext, else none.
   int get tracksAhead => switch (_session) {
@@ -61,7 +68,7 @@ class RendererOutput implements Output {
 
   void Function(List<QueueEntry>, int)? onOrderChanged;
 
-  bool get nativeShuffle => _session is RendererHeldQueue && (_session as RendererHeldQueue).supportsShuffle;
+  bool get nativeShuffle => _heldQueue?.supportsShuffle ?? false;
 
   /// Confirms the renderer is responding without attaching to its current input.
   Future<void> probe() async {

@@ -21,6 +21,9 @@ class QueueSnapshot {
   /// This queue is waiting for Play on the chosen renderer.
   final bool awaitingPlay;
 
+  /// A queue observed on a renderer remains external after a restart.
+  final bool followingRendererQueue;
+
   /// While shuffled, the order to go back to: positions in [entries].
   final List<int>? unshuffled;
 
@@ -30,6 +33,7 @@ class QueueSnapshot {
     required this.index,
     required this.position,
     this.awaitingPlay = false,
+    this.followingRendererQueue = false,
     this.unshuffled,
   });
 
@@ -39,6 +43,7 @@ class QueueSnapshot {
         'index': index,
         'positionMs': position.inMilliseconds,
         if (awaitingPlay) 'awaitingPlay': true,
+        if (followingRendererQueue) 'followingRendererQueue': true,
         'unshuffled': ?unshuffled,
         'entries': [
           for (final e in entries)
@@ -70,6 +75,7 @@ class QueueSnapshot {
         index: (m['index'] as int).clamp(-1, entries.length - 1),
         position: Duration(milliseconds: m['positionMs'] as int),
         awaitingPlay: m['awaitingPlay'] == true,
+        followingRendererQueue: m['followingRendererQueue'] == true,
       );
     } on Object {
       return null;

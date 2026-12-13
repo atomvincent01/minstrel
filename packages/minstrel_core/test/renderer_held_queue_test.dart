@@ -323,6 +323,7 @@ void main() {
       final again = RendererHeldQueue(q.backend, pollInterval: const Duration(milliseconds: 10));
       addTearDown(again.dispose);
       expect(await again.attach(saved), isTrue);
+      expect(again.importedQueue, isFalse);
       expect(again.queue.map((e) => e.item.id), ['1', '2', '3'], reason: 'saved copy, all of it');
       expect(again.index, 2);
       expect(again.queue[2].item, same(saved[2].item), reason: 'the saved copy, not a re-parse');
@@ -389,8 +390,11 @@ void main() {
       final again = RendererHeldQueue(q.backend, pollInterval: const Duration(milliseconds: 10));
       addTearDown(again.dispose);
       expect(await again.attach([entry(1), entry(2)]), isTrue);
+      expect(again.importedQueue, isTrue);
       expect(again.queue, hasLength(3));
       expect(again.queue.last.item.title, 'other', reason: 'title from the URL');
+      await again.playQueue([entry(1)]);
+      expect(again.importedQueue, isFalse);
     });
 
     test('reorder keeps the current track playing and puts the rest in the new order', () async {
@@ -968,10 +972,11 @@ void main() {
       }
       list.current = list.ids.last;
       list.calls.clear();
-      final again = await connect();
+      final again = await connect() as RendererHeldQueue;
       await again.setRepeat(QueueRepeat.all);
       for (final local in [<QueueEntry>[], [entry(9)], [...saved, entry(4)]]) {
         expect(await again.attach(local), isTrue);
+        expect(again.importedQueue, isTrue);
         expect(again.queue.map((e) => e.item.title), ['Track 1', 'Track 2', 'Track 1']);
         expect(again.current.index, 2);
         expect(again.current.state, TransportState.playing);
@@ -981,6 +986,7 @@ void main() {
       expect(await again.attach(saved), isFalse);
       list.uris[list.current] = saved.last.resource.uri.toString();
       expect(await again.attach(saved), isTrue);
+      expect(again.importedQueue, isFalse);
       expect(again.index, 2);
       expect(again.queue, saved);
       expect(list.calls, everyElement(isIn(reads)));

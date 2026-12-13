@@ -140,6 +140,8 @@ class _Renderer extends _Output implements RendererOutput {
   final bool unreachable;
   final bool stoppedQueue;
   @override
+  bool importedQueue = false;
+  @override
   final Stream<OutputState> states;
   @override
   final MediaRenderer renderer;
@@ -251,6 +253,75 @@ void main() {
       expect(player.positions.value, const Duration(seconds: 42));
     });
   }
+
+  for (final strategy in QueueStrategy.values) {
+    test('$strategy only requests caching for playback from the Minstrel queue', () async {
+      final updates = StreamController<OutputState>.broadcast(sync: true);
+      addTearDown(updates.close);
+      final played = <QueueEntry>[];
+      player.onPlayed = played.add;
+      final renderer = _Renderer(strategy: strategy, states: updates.stream);
+      if (strategy != QueueStrategy.avTransport) {
+        renderer
+          ..importedQueue = true
+          ..state = const OutputState(index: 1, playing: true)
+          ..answer.complete(nativeQueue);
+      } else {
+        renderer.answer.complete(null);
+      }
+      await player.switchOutput(renderer);
+      updates.add(renderer.state);
+      expect(player.playbackState.value.playing, renderer.importedQueue);
+      expect(played, isEmpty);
+
+      // Start the same track from Minstrel on the very same output.
+      await player.playItems(items, 0);
+      updates.add(renderer.state);
+      updates.add(renderer.state);
+      expect(played.single.resource.uri, carQueue.first.resource.uri);
+    });
+  }
+
+  for (final imported in [true, false]) {
+    test('a matching queue retains its cache policy after restart (imported: $imported)', () async {
+      final first = _Renderer()
+        ..importedQueue = imported
+        ..state = const OutputState(index: 1, playing: true)
+        ..answer.complete(nativeQueue);
+      await player.switchOutput(first);
+      final saved = QueueSnapshot.decode(player.snapshot().encode())!;
+      player.saveNow();
+      createPlayer();
+      player.restore(saved);
+      final played = <QueueEntry>[];
+      player.onPlayed = played.add;
+      final next = _Renderer()
+        ..state = first.state
+        ..answer.complete(saved.entries);
+      expect(await player.adopt(next), isTrue);
+      expect(played, imported ? isEmpty : hasLength(1));
+    });
+  }
+
+  test('moving a followed queue to the phone enables caching', () async {
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    createPlayer(updates: updates);
+    final played = <QueueEntry>[];
+    player.onPlayed = played.add;
+    final wiim = _Renderer()
+      ..importedQueue = true
+      ..state = const OutputState(index: 1, playing: true)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    expect(player.playbackState.value.playing, isTrue);
+    expect(played, isEmpty);
+
+    await player.switchOutput(phone);
+    updates.add(phone.state);
+    updates.add(phone.state);
+    expect(played.single.resource.uri, nativeQueue[1].resource.uri);
+  });
 
   for (final native in [true, false]) {
     test('a playing phone hands off to a WiiM playing ${native ? 'its native queue' : 'HDMI'}', () async {
