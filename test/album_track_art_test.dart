@@ -485,12 +485,13 @@ void main() {
       ));
 
       final surface = find.descendant(of: find.byType(MiniPlayer), matching: find.byType(Material)).first;
-      final bar = tester.getRect(surface);
-      expect(bar.bottom, (view.physicalSize.height - view.padding.bottom) / view.devicePixelRatio);
-      expect(bar.height, lessThanOrEqualTo(56));
+      final content = tester.getRect(find.byKey(const ValueKey('mini-player')));
+      expect(tester.getRect(surface).bottom, view.physicalSize.height / view.devicePixelRatio);
+      expect(content.bottom, (view.physicalSize.height - view.padding.bottom) / view.devicePixelRatio);
+      expect(content.height, lessThanOrEqualTo(56));
       expect(tester.widget<CoverArt>(find.byType(CoverArt)).uri, art);
-      expect(tester.getTopLeft(find.text('First')).dy - bar.top,
-          closeTo(bar.bottom - tester.getBottomLeft(find.text('Album')).dy, 0.1));
+      expect(tester.getTopLeft(find.text('First')).dy - content.top,
+          closeTo(content.bottom - tester.getBottomLeft(find.text('Album')).dy, 0.1));
       for (final control in [
         find.byType(CoverArt),
         find.byIcon(Icons.skip_previous),
@@ -500,7 +501,7 @@ void main() {
         find.byTooltip('Play on: This device'),
         find.byType(QueueButton),
       ]) {
-        expect(tester.getCenter(control).dy, closeTo(bar.center.dy, 0.1), reason: control.toString());
+        expect(tester.getCenter(control).dy, closeTo(content.center.dy, 0.1), reason: control.toString());
       }
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }

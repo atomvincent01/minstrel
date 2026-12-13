@@ -51,10 +51,10 @@ class MiniPlayer extends StatelessWidget {
       builder: (context, name, child) {
         if (name == null) return child!;
         // A speaker can be selected before the first track is queued.
-        return SafeArea(
-          top: false,
-          child: Material(
-            color: Theme.of(context).colorScheme.surfaceContainer,
+        return Material(
+          color: Theme.of(context).colorScheme.surfaceContainer,
+          child: SafeArea(
+            top: false,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -86,10 +86,10 @@ class MiniPlayer extends StatelessWidget {
         final credits = (item.displaySubtitle ?? item.artist)?.trim();
         final album = item.album?.trim();
         final text = Theme.of(context).textTheme;
-        return SafeArea(
-          top: false,
-          child: Material(
-            color: Theme.of(context).colorScheme.surfaceContainer,
+        return Material(
+          color: Theme.of(context).colorScheme.surfaceContainer,
+          child: SafeArea(
+            top: false,
             child: InkWell(
               key: const ValueKey('mini-player'),
               onTap: () => (onOpen ?? open)(const NowPlayingPage()),
