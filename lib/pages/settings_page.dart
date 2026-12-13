@@ -119,6 +119,11 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: 'Buttons on the player, the lock screen and in the car',
           ),
           PreferenceSwitch(
+            preference: _app.largerMiniPlayer(context),
+            title: 'Larger mini player',
+            subtitle: 'Show the album and output separately, with extra controls when space allows.',
+          ),
+          PreferenceSwitch(
             preference: _app.trackArtwork,
             title: 'Show track artwork',
             subtitle: 'Show thumbnails in albums, folders, search results, the queue and the playlist editor',

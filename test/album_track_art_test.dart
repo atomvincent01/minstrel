@@ -410,6 +410,32 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
+  testWidgets('compact mini player uses one row and reacts to a saved size change', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const item = MediaItem(id: '1', title: 'First', artist: 'Artist', album: 'Album');
+    await showMiniPlayer(tester, item);
+    final bar = find.byType(MiniPlayer);
+    final size = services.largerMiniPlayer(tester.element(bar));
+    final previous = size.value;
+    addTearDown(() => size.setEnabled(previous));
+    await size.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Queue'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await tester.pumpAndSettle();
+    final height = tester.getSize(bar).height;
+    expect(height, lessThanOrEqualTo(64));
+    expect(find.text('Artist · This device'), findsOneWidget);
+    expect(find.text('Album'), findsNothing);
+    expect(find.byTooltip('Previous track'), findsOneWidget);
+    expect(find.byTooltip('Next track'), findsOneWidget);
+    await size.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(bar).height, greaterThan(height));
+    expect(find.text('Album'), findsOneWidget);
+    expect(find.text('This device'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('mini player keeps album, credits and output visible at different widths', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1194, 834));
@@ -417,7 +443,7 @@ void main() {
     const album = 'A long album title that needs the full width of a phone';
     await showMiniPlayer(tester, const MediaItem(
         id: '1', title: 'First', artist: 'Artist', displaySubtitle: credits, album: album));
-    final output = find.text('on This device');
+    final output = find.text('This device');
     expect(tester.getTopLeft(find.text('First')).dy, lessThan(tester.getTopLeft(find.text(credits)).dy));
     expect(tester.getTopLeft(find.text(credits)).dy, lessThan(tester.getTopLeft(find.text(album)).dy));
     expect(tester.getTopLeft(output).dx, greaterThan(tester.getTopRight(find.text(album)).dx));
@@ -480,7 +506,7 @@ void main() {
     player.outputListenable.value = output;
     await tester.pump();
     await tester.pump();
-    final name = find.text('on ${speaker.name}');
+    final name = find.text(speaker.name);
     final start = tester.getTopLeft(name);
     await tester.pump(const Duration(seconds: 6));
     expect(tester.getTopLeft(name).dx, lessThan(start.dx));
@@ -501,7 +527,7 @@ void main() {
     expect(find.byType(NowPlayingPage), findsNothing);
     player.outputListenable.value = phone;
     await tester.pumpAndSettle();
-    expect(find.text('on This device'), findsOneWidget);
+    expect(find.text('This device'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);
   });
 

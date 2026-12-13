@@ -26,7 +26,7 @@ class OutputButton extends StatelessWidget {
           child: PlayerShortcut(
             onPressed: pick,
             icon: icon,
-            label: _OutputName('on ${out.name}', local: out.isLocal),
+            label: _OutputName(out.name, local: out.isLocal),
           ),
         );
       },

@@ -61,90 +61,102 @@ class MiniPlayer extends StatelessWidget {
             child: InkWell(
               key: const ValueKey('mini-player'),
               onTap: () => (onOpen ?? open)(const NowPlayingPage()),
-              child: LayoutBuilder(builder: (context, constraints) {
-                final width = constraints.maxWidth - 24;
-                final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-                final narrow = width < 480;
-                final shortcuts = width >= 640 && scale <= 1.5;
-                final seek = shortcuts && width >= 900 * scale.clamp(1, 1.5) && (item.duration?.inMilliseconds ?? 0) > 0;
-                final details = Row(
-                  children: [
-                    CoverArt(item.artUri, size: 48),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DefaultTextStyle.merge(
-                        style: text.bodySmall,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(item.title, style: text.bodyMedium),
-                            if (credits != null && credits.isNotEmpty) Text(credits),
-                            if (album != null && album.isNotEmpty) Text(album),
-                          ],
+              child: ValueListenableBuilder<bool>(
+                valueListenable: AppServices.instance.largerMiniPlayer(context),
+                builder: (context, larger, _) => LayoutBuilder(builder: (context, constraints) {
+                  final width = constraints.maxWidth - 24;
+                  final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+                  final narrow = larger && width < 480;
+                  final shortcuts = larger && width >= 640 && scale <= 1.5;
+                  final seek = shortcuts && width >= 900 * scale.clamp(1, 1.5) && (item.duration?.inMilliseconds ?? 0) > 0;
+                  final details = Row(
+                    children: [
+                      CoverArt(item.artUri, size: larger ? 48 : 44),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DefaultTextStyle.merge(
+                          style: text.bodySmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.title, style: text.bodyMedium),
+                              if (larger) ...[
+                                if (credits != null && credits.isNotEmpty) Text(credits),
+                                if (album != null && album.isNotEmpty) Text(album),
+                              ] else
+                                ListenableBuilder(
+                                  listenable: player.outputListenable,
+                                  builder: (context, _) => Text([
+                                    if (credits != null && credits.isNotEmpty) credits,
+                                    player.output.name,
+                                  ].join(' · ')),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                );
-                const output = OutputButton(showName: true);
-                const controls = PlaybackControls(compact: true);
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!seek)
-                      StreamBuilder<Duration>(
-                        stream: player.positions,
-                        builder: (context, s) {
-                          final pos = s.data ?? Duration.zero;
-                          final dur = item.duration;
-                          final v = dur == null || dur.inMilliseconds == 0
-                              ? 0.0
-                              : (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
-                          return LinearProgressIndicator(value: v, minHeight: 2);
-                        },
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      child: narrow
-                          ? Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                details,
-                                Row(children: [Expanded(child: output), controls]),
-                              ],
-                            )
-                          : Row(
-                              children: [
-                                Expanded(child: details),
-                                controls,
-                                if (seek)
-                                  Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                                      child: PlaybackProgress(
-                                        key: ValueKey(item.id),
-                                        duration: item.duration,
-                                        compact: true,
+                    ],
+                  );
+                  const output = OutputButton(showName: true);
+                  const controls = PlaybackControls(compact: true);
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!seek)
+                        StreamBuilder<Duration>(
+                          stream: player.positions,
+                          builder: (context, s) {
+                            final pos = s.data ?? Duration.zero;
+                            final dur = item.duration;
+                            final v = dur == null || dur.inMilliseconds == 0
+                                ? 0.0
+                                : (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
+                            return LinearProgressIndicator(value: v, minHeight: 2);
+                          },
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        child: narrow
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  details,
+                                  Row(children: [Expanded(child: output), controls]),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Expanded(child: details),
+                                  controls,
+                                  if (seek)
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                                        child: PlaybackProgress(
+                                          key: ValueKey(item.id),
+                                          duration: item.duration,
+                                          compact: true,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                const SizedBox(width: 132, child: output),
-                                if (shortcuts) ...[
-                                  const QueueButton(showLabel: true),
-                                  ListenableBuilder(
-                                    listenable: player.outputListenable,
-                                    builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
-                                  ),
+                                  if (larger) const SizedBox(width: 132, child: output),
+                                  if (shortcuts) ...[
+                                    const QueueButton(showLabel: true),
+                                    ListenableBuilder(
+                                      listenable: player.outputListenable,
+                                      builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
-                    ),
-                  ],
-                );
-              }),
+                              ),
+                      ),
+                    ],
+                  );
+                }),
+              ),
             ),
           ),
         );
