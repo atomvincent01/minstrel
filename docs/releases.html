@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release notes — Minstrel Player</title>
+<meta name="description" content="What changed in each version of the Minstrel app, minstrel-launchpad and minstrel-satellite, and which versions work together.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases" aria-current="page">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Release notes</p>
+  <h1>What's new</h1>
+  <p class="meta">The Minstrel app, minstrel-launchpad and minstrel-satellite, newest first. Dates are when each version was built; store releases can follow a few days later.</p>
+
+  <p>Some features need more than one component. Where a version depends on another, it says so under <strong>Requires</strong>, and <a href="#compatibility">the table below</a> lists the minimum versions for each feature.</p>
+
+  <div class="tabs" role="tablist" aria-label="Components">
+    <a role="tab" href="#app" aria-controls="app">The app</a>
+    <a role="tab" href="#launchpad" aria-controls="launchpad">Launchpad</a>
+    <a role="tab" href="#satellite" aria-controls="satellite">Satellite</a>
+  </div>
+
+  <div class="tab-panel" id="app" role="tabpanel">
+    <h3 id="app-1-2-30-60">1.2.30 (60) <span class="date">2026-12-13</span></h3>
+    <ul>
+      <li>Minstrel remembers which speaker you use at home and which you use on the go, and picks the right one when you open the app.</li>
+      <li>If a speaker drops off the network, Minstrel reconnects in the background without holding up playback or browsing. A short status line with a Cancel button replaces the old pop-up. While you're in CarPlay or Android Auto, it doesn't try to reconnect to speakers at home.</li>
+      <li>New option: a larger mini player with album, skip buttons and shortcuts for output, queue and volume. It's on by default on tablets. On wide screens it also shows a seek bar.</li>
+      <li>The queue can show track artwork, and it highlights the track that's playing.</li>
+      <li>Lists keep their scroll position when you close Now Playing.</li>
+      <li>New option to preload the next one to three tracks when playing on the phone (Settings → Offline cache). It's off by default, and using mobile data for it needs a separate opt-in.</li>
+    </ul>
+    <h3 id="app-1-2-29-59">1.2.29 (59) <span class="date">2026-12-12</span></h3>
+    <ul>
+      <li>You can now select a WiiM as the output while it's on another input, such as HDMI.</li>
+      <li>When you move playback to a WiiM, the phone keeps playing until the WiiM has picked up the track, which then carries on from the same point. A paused queue waits, ready for you to press Play.</li>
+      <li>If the connection hiccups during a handoff, Minstrel recovers without restarting the track.</li>
+    </ul>
+    <h3 id="app-1-2-28-58">1.2.28 (58) <span class="date">2026-12-10</span></h3>
+    <ul>
+      <li>Server playlists (optional): add tracks to a playlist on Gerbera, or on a Subsonic server through a launchpad. You can also rename, reorder, move and delete playlists and remove tracks from them. Minstrel asks before removing several tracks or overwriting a playlist.</li>
+      <li>The playing track is highlighted in browse, search and offline lists.</li>
+      <li>New option: tapping a track queues the rest of the album or playlist after it.</li>
+      <li>More choices for what track and album lists show. When you come back from an album or folder, the list is where you left it.</li>
+      <li>Gerbera search returns whole albums, with artwork.</li>
+      <li>WiiM: follows the WiiM's own shuffle and repeat. After a brief loss of connection it reconnects to the queue the WiiM is playing.</li>
+      <li>Track info shows the full description embedded in FLAC files.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> Subsonic playlists need launchpad 0.5.0, with write access to that account ticked for your device. Gerbera playlists need no launchpad at home; away from home, launchpad 0.5.0 or later needs the device's write (W) permission.</p>
+    <h3 id="app-1-2-21-50">1.2.21 (50) <span class="date">2026-12-06</span></h3>
+    <ul>
+      <li>WiiM players get the whole queue, so they keep playing through it even if the phone isn't around.</li>
+      <li>Fixed network players sometimes not moving on to the next track while Minstrel was in the background.</li>
+      <li>Album covers now show on network players, including when the phone passes the music on to them.</li>
+    </ul>
+    <h3 id="app-1-2-18-47">1.2.18 (47) <span class="date">2026-12-03</span></h3>
+    <ul>
+      <li>No media server yet? You can try Minstrel with a few public-domain piano pieces, downloaded on request. The offer disappears once you have music of your own.</li>
+    </ul>
+    <h3 id="app-1-2-16-45">1.2.16 (45) <span class="date">2026-12-02</span></h3>
+    <ul>
+      <li>Shuffle and repeat (turn on under "Shuffle and repeat" in Settings). Repeat cycles through off, all and one, and turning shuffle off restores the original order. Works on the phone and on network players. Controls are on Now Playing, the lock screen, the Android notification, Android Auto and CarPlay.</li>
+      <li>Fixed CarPlay closing the app when browsing deep folder trees, and Play from the car not working after a restored queue.</li>
+      <li>On Apple silicon Macs the app now shows as "Minstrel".</li>
+    </ul>
+    <h3 id="app-1-2-14-42">1.2.14 (42) <span class="date">2026-12-01</span></h3>
+    <ul>
+      <li>At home, speakers fetch music from servers known only through your launchpad (such as Subsonic accounts) directly, rather than through the phone.</li>
+      <li>If switching to another speaker mid-track would need the phone to pass the music on, Minstrel now asks you first. Before, playback just stopped.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> a paired launchpad (any version). Subsonic accounts need launchpad 0.5.0.</p>
+    <h3 id="app-1-2-12-40">1.2.12 (40) <span class="date">2026-12-01</span></h3>
+    <ul>
+      <li>Artwork that didn't load the first time (often on Gerbera) now fills in without reopening the list.</li>
+    </ul>
+    <h3 id="app-1-2-10-38">1.2.10 (38) <span class="date">2026-11-30</span></h3>
+    <ul>
+      <li>New option: a second line under each track showing your choice of artist, album and composer.</li>
+      <li>New option: show each track's own artwork in album lists, which helps with box sets.</li>
+    </ul>
+    <h3 id="app-1-2-8-36">1.2.8 (36) <span class="date">2026-11-24</span></h3>
+    <ul>
+      <li>In the car, "Try again" really asks again, and a folder that failed to load reloads by itself once the signal comes back.</li>
+    </ul>
+    <h3 id="app-1-2-7-35">1.2.7 (35) <span class="date">2026-11-23</span></h3>
+    <ul>
+      <li>If a server offers a track in more than one format, Track info lists the other formats, and so does a tap on the format shown in Now Playing.</li>
+    </ul>
+    <h3 id="app-1-2-6-34">1.2.6 (34) <span class="date">2026-11-22</span></h3>
+    <ul>
+      <li>Android Auto: fixed the car's clock running on while a track from home was still loading, with no sound playing.</li>
+      <li>First public release on Google Play.</li>
+    </ul>
+    <h3 id="app-1-2-5-33">1.2.5 (33) <span class="date">2026-11-17</span></h3>
+    <ul>
+      <li>Fixed the car's queue jumping back to the top, which made it impossible to scroll on some head units.</li>
+      <li>Long menus no longer fill the whole screen, and you can close them by pulling down.</li>
+    </ul>
+    <h3 id="app-1-2-4-32">1.2.4 (32) <span class="date">2026-11-17</span></h3>
+    <ul>
+      <li>Long menus are no longer cut off at the bottom of the screen or hidden under Android's gesture bar.</li>
+      <li>Films now offer only "Save a copy" and "Track info".</li>
+    </ul>
+    <h3 id="app-1-2-3-31">1.2.3 (31) <span class="date">2026-11-15</span></h3>
+    <ul>
+      <li>New Network diagnostics page in Settings, with a report you can copy or share when a home or search won't work.</li>
+      <li>Minstrel tries harder to reconnect to a home after the app comes back to the foreground. Error messages are no longer cut short.</li>
+    </ul>
+    <h3 id="app-1-2-2-30">1.2.2 (30) <span class="date">2026-11-15</span></h3>
+    <ul>
+      <li>Music kept on your phone is now available in CarPlay and Android Auto too, as "On this device".</li>
+      <li>A list that fails to load now says so and offers "Try again", on the phone and in the car. It no longer looks like an empty folder.</li>
+    </ul>
+    <h3 id="app-1-2-1-29">1.2.1 (29) <span class="date">2026-11-12</span></h3>
+    <ul>
+      <li>Tapping a track plays that track. The track menu now offers Play, Play from here, Enqueue and Enqueue from here. In the car, tapping a track still plays on through the album.</li>
+      <li>Android Auto: the queue follows the playing track and no longer jumps back to the top.</li>
+      <li>When a home is connected but shows no servers, Minstrel now says why.</li>
+    </ul>
+    <h3 id="app-1-2-0-28">1.2.0 (28) <span class="date">2026-11-11</span></h3>
+    <ul>
+      <li>Offline music: Minstrel keeps tracks you play at home on the phone, so they still play away from home or with no connection at all. Keep an album on purpose, or pin it so it stays until you unpin it. Find it all under "On this device", and change the space it uses in Settings → Offline.</li>
+      <li>Your network speaker can play from music kept on the phone when your home can't be reached.</li>
+      <li>You can save films and pictures to the device: to Downloads on Android, or wherever you choose on iOS.</li>
+      <li>Fixed a phone at home on IPv6 being treated as away from home, which compressed music unnecessarily.</li>
+      <li>A launch screen with the Minstrel logo instead of a white flash.</li>
+      <li>Better handling when the phone passes music to a speaker on another network: more speakers accept it, and Minstrel tells you when a speaker never starts fetching.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> the launchpad's per-device video setting, which limits film downloads, needs launchpad 0.4.0. With older launchpads, films are only available at home.</p>
+    <h3 id="app-1-0-5-17">1.0.5 (17) <span class="date">2026-11-06</span></h3>
+    <ul>
+      <li>Play your home music on a network speaker while you're away from home, for example at a friend's house. The phone passes the music on, with your permission.</li>
+      <li>The homes list shows how each home is reached (IPv4, IPv6 or the satellite).</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> reaching a home over IPv6 needs launchpad 0.3.2 or later.</p>
+    <h3 id="app-1-0-4-16">1.0.4 (16) <span class="date">2026-11-02</span></h3>
+    <ul>
+      <li>Album artwork at the top of album listings, more compact track lists, and a breadcrumb menu to jump back several levels at once.</li>
+      <li>Voice requests in the car understand phrases like "play … on Minstrel".</li>
+    </ul>
+    <h3 id="app-1-0-3-15">1.0.3 (15) <span class="date">2026-11-01</span></h3>
+    <ul>
+      <li>Search the whole library on your server, ignoring accents and forgiving small typos.</li>
+      <li>Android Auto uses the same search, including for voice requests, and lists matching artists as well.</li>
+      <li>Android: car, lock screen and headphone buttons keep working after Android restarts the player in the background.</li>
+    </ul>
+    <h3 id="app-1-0-1-12-1-0-2-on-ios">1.0.1 (12), 1.0.2 on iOS <span class="date">2026-10-30</span></h3>
+    <ul>
+      <li>Volume slider on Now Playing. While a speaker plays, the phone's volume buttons control it, and the lock screen shows playback controls.</li>
+      <li>Filter long lists as you type.</li>
+      <li>Invite people to your home from the app with a QR code or a link (needs a launchpad with sharing).</li>
+      <li>Track info shows everything the server says about a track.</li>
+      <li>Fixes for Cambridge Audio streamers (after Spotify took over the input, and resuming mid-track), for Play after a broken stream, and for a freeze on Play while a big folder was loading.</li>
+      <li>More reliable discovery of servers and players, including on iOS.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> inviting from the app needs launchpad 0.3.0 or later, and your device must be allowed to invite (I).</p>
+    <h3 id="app-1-0-0-5">1.0.0 (5) <span class="date">2026-10-25</span></h3>
+    <ul>
+      <li>First test builds. Browse and play your UPnP/DLNA media servers, on the phone or on network players.</li>
+      <li>Listen away from home through a paired launchpad, with a satellite relay as a fallback.</li>
+      <li>Optional compression away from home (AAC 128–320 kbps).</li>
+      <li>Android Auto and CarPlay.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> away-from-home listening needs launchpad 0.3.0 or later. The satellite fallback also needs a satellite (0.1.0). Compression needs ffmpeg on the launchpad.</p>
+  </div>
+
+  <div class="tab-panel" id="launchpad" role="tabpanel">
+    <h3 id="launchpad-0-5-0">0.5.0 <span class="date">2026-12-10</span></h3>
+    <ul>
+      <li>Subsonic servers (Navidrome, Gonic, Airsonic and others): add them under Media servers → Subsonic, and the Minstrel app sees each one as an ordinary media server, at home and away. The password stays on the launchpad.</li>
+      <li>Choose who sees each Subsonic account: the devices you tick, every device at home, or every device anywhere. A read-only account can also be announced on your home network as a plain DLNA server.</li>
+      <li>Playlists and favorites on Subsonic servers: devices you allow can create, edit and delete playlists and star songs. Editing needs an app version with playlist support.</li>
+      <li>New per-device write permission: changes to media servers through the launchpad, such as playlist edits, need it, and no device has it until you tick it.</li>
+      <li>The console is split into General, Media servers and Paired devices tabs. Tap a device to see its details, rename it, change its permissions or video setting, or revoke it.</li>
+      <li>The Subsonic bridge uses port 7445, which you can change on the console.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> any app version can browse and play bridged Subsonic accounts, since they appear as ordinary media servers. App 1.2.14 lets speakers at home fetch from them directly. Playlist editing needs app 1.2.28.</p>
+    <h3 id="launchpad-0-4-1">0.4.1 <span class="date">2026-11-11</span></h3>
+    <ul>
+      <li>The console now says that the video setting governs downloads. Minor layout fix.</li>
+      <li>Ready-made binaries for macOS, Windows, Linux (including Raspberry Pi and routers) and FreeBSD, alongside the Docker image.</li>
+    </ul>
+    <h3 id="launchpad-0-4-0">0.4.0 <span class="date">2026-11-08</span></h3>
+    <ul>
+      <li>Per-device video setting: home network only, direct connections too, or through the satellite as well. All devices start at home only.</li>
+      <li>Set it on the console or in an invitation. Devices that may invite others can pass it on, but never more than they have.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> the launchpad enforces the setting with any app. App 1.2.0 or later shows which films are allowed and lets you pass the setting on in invitations.</p>
+    <h3 id="launchpad-0-3-3">0.3.3 <span class="date">2026-11-06</span></h3>
+    <ul>
+      <li>The console's "Copy link" button works again.</li>
+      <li>Groundwork for installing on Unraid through Community Applications.</li>
+    </ul>
+    <h3 id="launchpad-0-3-2">0.3.2 <span class="date">2026-11-06</span></h3>
+    <ul>
+      <li>The launchpad now offers its global IPv6 addresses. Over IPv6 you allow the port through your firewall instead of forwarding it, which also works where the provider shares one IPv4 address between homes. The console shows these addresses.</li>
+      <li>Give paired devices a name, so you can tell several phones of the same model apart.</li>
+      <li>The console now shows the ffmpeg version reliably right after a NAS reboot.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> app 1.0.5 or later shows the IPv6 route. App 1.2.0 fixed telling home from away on IPv6.</p>
+    <h3 id="launchpad-0-3-1">0.3.1 <span class="date">2026-11-04</span></h3>
+    <ul>
+      <li>Pairing links no longer include Docker's internal network addresses, which the app could never reach.</li>
+    </ul>
+    <h3 id="launchpad-0-3-0">0.3.0 <span class="date">2026-11-04</span></h3>
+    <ul>
+      <li>First tagged release. Reach your home media servers from the Minstrel app away from home, with secure pairing and a web console on your home network.</li>
+      <li>Satellite relay for homes that can't open a port.</li>
+      <li>Compression for mobile data: with ffmpeg installed, lossless tracks are converted to AAC on request. Conversion carries on if the phone drops out, so tracks are never cut short.</li>
+      <li>Invite others from the app. Devices that may share can create listen-only invitations and remove the devices they invited.</li>
+      <li>The console shows the compression status and the launchpad's version, with a new look matching the website.</li>
+      <li>Docker image for amd64 and arm64 with ffmpeg included, plus a compose file for NAS boxes. On FreeBSD, the service now finds ffmpeg.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> app 1.0.0. Inviting from the app needs app 1.0.1. The satellite relay needs satellite 0.1.0.</p>
+  </div>
+
+  <div class="tab-panel" id="satellite" role="tabpanel">
+    <h3 id="satellite-0-1-0">0.1.0 <span class="date">2026-11-04</span></h3>
+    <ul>
+      <li>First release: a relay for homes the app can't reach directly. Your launchpad connects out to it, so no port forwarding is needed.</li>
+      <li>Music stays encrypted end to end. The satellite passes it through without being able to read it.</li>
+      <li>One-time invitation links for launchpads, and per-home limits on speed, monthly data and connections.</li>
+      <li>Docker image for amd64 and arm64, plus a FreeBSD service.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> launchpad 0.3.0 and app 1.0.0 or later.</p>
+  </div>
+
+  <h2 id="compatibility">Which versions work together</h2>
+  <p>Minimum versions by feature. "Any" means the feature doesn't depend on that component's version. "—" means that component isn't involved.</p>
+  <table class="ports compat">
+    <tr><th>Feature</th><th>App</th><th>Launchpad</th><th>Satellite</th></tr>
+    <tr><td>Listening away from home (pairing by QR code or link)</td><td>1.0.0</td><td>0.3.0</td><td>—</td></tr>
+    <tr><td>Satellite relay (no port forwarding)</td><td>1.0.0</td><td>0.3.0</td><td>0.1.0</td></tr>
+    <tr><td>Compression on mobile data (AAC 128–320)</td><td>1.0.0</td><td>0.3.0, with ffmpeg</td><td>—</td></tr>
+    <tr><td>Inviting people from the app (I permission)</td><td>1.0.1</td><td>0.3.0</td><td>—</td></tr>
+    <tr><td>Reaching home over IPv6</td><td>1.0.5 (route shown); 1.2.0 (home/away fix)</td><td>0.3.2</td><td>—</td></tr>
+    <tr><td>Per-device video setting (limits film downloads)</td><td>1.2.0 to show and pass it on; enforced for any app</td><td>0.4.0</td><td>—</td></tr>
+    <tr><td>Speakers at home fetch launchpad-only servers directly</td><td>1.2.14</td><td>Any (0.3.0)</td><td>—</td></tr>
+    <tr><td>Subsonic servers (Navidrome, Gonic, Airsonic…)</td><td>Any</td><td>0.5.0</td><td>—</td></tr>
+    <tr><td>Subsonic playlists and favorites (S permission plus the account's write access)</td><td>1.2.28</td><td>0.5.0</td><td>—</td></tr>
+    <tr><td>Gerbera playlist editing</td><td>1.2.28</td><td>Not needed at home; with 0.5.0 or later away from home, needs the W permission</td><td>—</td></tr>
+  </table>
+
+  <p>Older notes and announcements: <a href="https://github.com/imush/minstrel/discussions/categories/announcements">Discussions</a>. Launchpad downloads: <a href="https://github.com/imush/minstrel-launchpad/releases">GitHub releases</a>.</p>
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  root.classList.add('js');
+  var tabs = [].slice.call(document.querySelectorAll('.tabs [role=tab]'));
+  var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
+  function show(id, scrollTo) {
+    var target = id && document.getElementById(id);
+    var panel = target && target.closest('.tab-panel');
+    if (!target) panel = panels[0];
+    if (!panel) {           // a heading below the tabs: leave the panels alone
+      target.scrollIntoView();
+      return;
+    }
+    panels.forEach(function (p, i) {
+      var on = p === panel;
+      p.hidden = !on;
+      tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if (scrollTo && target && target !== panel) target.scrollIntoView();
+    else if (scrollTo) document.querySelector('.tabs').scrollIntoView();
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function (e) {
+      e.preventDefault();
+      var id = t.getAttribute('aria-controls');
+      history.pushState(null, '', '#' + id);
+      show(id, window.scrollY > document.querySelector('.tabs').offsetTop);
+    });
+  });
+  window.addEventListener('hashchange', function () { show(location.hash.slice(1), true); });
+  window.addEventListener('popstate', function () { show(location.hash.slice(1), false); });
+  show(location.hash.slice(1), !!location.hash);
+})();
+</script>
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

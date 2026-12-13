@@ -149,3 +149,10 @@ h3 .soon { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #
 .shots.wide { grid-template-columns: 1fr; }
 .shots.wide img { max-height: 520px; width: auto; }
 .page h2[id], .page h3[id] { scroll-margin-top: 64px; }
+
+/* Release notes */
+.page h3 .date { font-family: var(--mono); font-size: 13px; font-weight: 400; color: var(--ink-soft); margin-left: 8px; }
+.page .req { font-size: 15px; color: var(--ink-soft); border-left: 3px solid #E8A84A; padding-left: 12px; margin: 4px 0 16px; }
+.page table.compat { font-size: 14px; }
+.compat td:first-child { font-family: inherit; font-weight: 500; white-space: normal; width: 34%; }
+.compat td + td, .compat th + th { width: 22%; }
