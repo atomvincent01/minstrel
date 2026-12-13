@@ -4,11 +4,15 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
+import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/homes.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/now_playing_page.dart';
+import 'package:minstrel/pages/offline_page.dart';
 import 'package:minstrel/pages/search_page.dart';
+import 'package:minstrel/pages/servers_page.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/mini_player.dart';
@@ -44,6 +48,8 @@ class _Directory extends Fake implements ContentDirectory {
   }
 
   bool searchable = false;
+  @override
+  Future<Set<String>> playlistActions() async => {ContentDirectory.createReferenceAction};
   @override
   Future<String> searchCapabilities() async => searchable ? 'dc:title' : '';
   @override
@@ -112,9 +118,40 @@ class _Car extends Fake implements CarLibrary {
   Future<void> remember(String udn, String containerId, String title, Uri? art) async {}
 }
 
+class _Registry extends Fake implements DeviceRegistry {
+  @override
+  final servers = <MediaServer>[];
+  @override
+  List<MediaRenderer> get renderers => const [];
+  @override
+  Stream<void> get changes => const Stream.empty();
+}
+
+class _Homes extends Fake with ChangeNotifier implements Homes {
+  @override
+  List<Home> get homes => const [];
+}
+
+class _Cache extends CacheStore {
+  _Cache() : super(Directory.systemTemp);
+
+  @override
+  final entries = <CacheEntry>[];
+}
+
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
-  final cache = CacheStore(Directory.systemTemp)..enabled = false;
+  final registry = _Registry();
+  @override
+  final homes = _Homes();
+  @override
+  bool get offersDemo => false;
+  @override
+  List<String> get manualDevices => const [];
+  @override
+  final cache = _Cache()..enabled = false;
+  @override
+  late final cacheFetcher = CacheFetcher(cache, HomeProxy());
   @override
   final _Player player = _Player();
   @override
@@ -136,6 +173,10 @@ void main() {
     services = _Services(await SharedPreferences.getInstance());
     AppServices.instance = services;
     addTearDown(services.player.dispose);
+    addTearDown(services.homes.dispose);
+    addTearDown(services.cache.dispose);
+    addTearDown(services.cacheFetcher.proxy.close);
+    addTearDown(services.cacheFetcher.dispose);
   });
   setUp(() {
     services.player.requests.clear();
@@ -397,15 +438,42 @@ void main() {
   Future<void> showMiniPlayer(WidgetTester tester, MediaItem item) async {
     queueItem(item);
     await tester.pumpWidget(const MaterialApp(home: Scaffold(bottomNavigationBar: MiniPlayer())));
-    await tester.pumpAndSettle();
+    // The position stream is subscribed after the media item arrives.
+    // A scrolling line keeps animating, so do not wait for it to settle.
+    await tester.pump();
+    await tester.pump();
   }
 
-  for (final view in ['album', 'search']) {
+  Future<void> startBackTransition(WidgetTester tester) async {
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  for (final view in ['album', 'search', 'servers', 'on this device']) {
     testWidgets('returning from Now Playing restores $view after a resize and track change', (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      directory.tracks.addAll(didl([for (var i = 1; i <= 25; i++) track('song-$i', 'Song $i')]));
+      final songs = [for (var i = 1; i <= 25; i++) track('song-$i', 'Song $i')];
+      final tracks = didl(songs).cast<DidlItem>();
+      directory.tracks.addAll(tracks);
       queueItem(const MediaItem(id: 'one', title: 'First'));
-      if (view == 'search') {
+      if (view == 'servers') {
+        services.registry.servers.addAll(List.filled(25, server));
+        addTearDown(services.registry.servers.clear);
+        await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+        await tester.pumpAndSettle();
+      } else if (view == 'on this device') {
+        addTearDown(services.cache.entries.clear);
+        for (final (index, item) in tracks.indexed) {
+          services.cache.entries.add(CacheEntry(
+            key: item.id, file: item.id, bytes: 1, resource: item.resources.first,
+            didl: wrapDidlLite(songs[index]), lastPlayed: DateTime.utc(2026),
+          ));
+        }
+        await tester.pumpWidget(const MaterialApp(home: OfflinePage()));
+        await tester.pumpAndSettle();
+        await tap(tester, 'Album');
+      } else if (view == 'search') {
         directory.searchable = true;
         await tester.pumpWidget(MaterialApp(home: SearchPage(server: server)));
         await tester.pumpAndSettle();
@@ -416,7 +484,7 @@ void main() {
         await browse(tester);
         await tap(tester, 'The album');
       }
-      final last = find.text('Song 25');
+      final last = find.text(view == 'servers' ? 'Play on' : 'Song 25');
       final scroll = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
       await tester.scrollUntilVisible(last, 350, scrollable: scroll);
       await tester.pumpAndSettle();
@@ -435,15 +503,53 @@ void main() {
       services.player.mediaItem.add(const MediaItem(id: 'two', title: 'Second'));
       await tester.pumpAndSettle();
       expect(find.text('Second'), findsOneWidget);
+      // The old viewport can still be in use when the pop starts.
+      await startBackTransition(tester);
       await tester.binding.setSurfaceSize(null);
       await tester.pumpAndSettle();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(Scrollable.of(tester.element(last)).position.pixels, closeTo(offset, 0.1));
+      expect(list.position.pixels, closeTo(offset, 0.1));
+      expect(Scrollable.of(tester.element(last)), same(list));
       expect(tester.getTopLeft(last).dy, closeTo(top, 0.1));
-      expect(directory.starts, view == 'search' ? isEmpty : [0, 0]);
+      expect(directory.starts, view == 'album' ? [0, 0] : isEmpty);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
+
+  testWidgets('returning from Now Playing keeps a short album in place across a mini player gap', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    for (final pref in [services.serverPlaylists, services.trackArtwork, services.trackDetails.enabled]) {
+      final previous = pref.value;
+      addTearDown(() => pref.setEnabled(previous));
+      await pref.setEnabled(true);
+    }
+    directory.tracks
+      ..clear()
+      ..addAll(didl([for (var i = 1; i <= 9; i++) track('$i', 'Song $i')], serverUdn: server.udn));
+    final player = services.player;
+    player.loadTracks(directory.tracks.cast<DidlItem>());
+    addTearDown(() => player.loadTracks(const []));
+    queueItem(player.queue.value.first);
+    await browse(tester);
+    await tap(tester, 'The album');
+    expect(find.text('Select tracks'), findsOneWidget);
+    final list = Scrollable.of(tester.element(find.text('Song 9')));
+    await tester.drag(find.byType(ListView), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    final offset = list.position.pixels;
+    expect(offset, greaterThan(0));
+    await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('Song 1')));
+    await tester.pumpAndSettle();
+    await startBackTransition(tester);
+    player.mediaItem.add(null);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(list.position.pixels, 0);
+    player.report(1, playing: false);
+    player.mediaItem.add(player.queue.value[1]);
+    await tester.pumpAndSettle();
+    expect(list.position.pixels, closeTo(offset, 0.1));
+    expect(directory.starts, [0, 0]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('compact mini player uses one row and reacts to a saved size change', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -457,7 +563,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Queue'), findsNothing);
     await tester.binding.setSurfaceSize(const Size(320, 568));
-    await tester.pumpAndSettle();
+    await tester.pump();
     final height = tester.getSize(bar).height;
     expect(height, lessThanOrEqualTo(64));
     expect(find.text('Artist · This device'), findsOneWidget);
@@ -484,7 +590,7 @@ void main() {
     expect(tester.getTopLeft(output).dx, greaterThan(tester.getTopRight(find.text(album)).dx));
 
     await tester.binding.setSurfaceSize(const Size(320, 568));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(tester.getTopLeft(output).dy, greaterThanOrEqualTo(tester.getBottomLeft(find.text(album)).dy));
     expect(tester.getTopRight(output).dx, lessThanOrEqualTo(tester.getTopLeft(find.byTooltip('Previous track')).dx));
     services.player.mediaItem.add(const MediaItem(id: '2', title: 'Second', artist: 'Artist'));
@@ -528,6 +634,50 @@ void main() {
     expect(find.byTooltip('Next track'), findsOneWidget);
   });
 
+  Future<void> checkScrollingText(WidgetTester tester, List<Finder> lines) async {
+    await tester.pump();
+    final starts = {for (final line in lines) line: tester.getTopLeft(line).dx};
+    await tester.pump(const Duration(seconds: 9));
+    for (final line in lines) {
+      expect(tester.getTopLeft(line).dx, lessThan(starts[line]!), reason: line.toString());
+    }
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pumpAndSettle();
+    for (final line in lines) {
+      expect(find.ancestor(of: line, matching: find.byType(FittedBox)), findsNothing);
+    }
+  }
+
+  for (final (width, larger) in [(320.0, false), (390.0, true), (720.0, true), (1194.0, true)]) {
+    testWidgets('overflowing mini player lines move at width $width (larger: $larger)', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(Size(width, 834));
+      await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
+      final size = services.largerMiniPlayer(tester.element(find.byType(MiniPlayer)));
+      final previous = size.value;
+      addTearDown(() => size.setEnabled(previous));
+      await size.setEnabled(larger);
+      await tester.pump();
+      final first = tester.getTopLeft(find.text('First'));
+      await tester.pump(const Duration(seconds: 9));
+      expect(tester.getTopLeft(find.text('First')), first);
+      const title = 'A recording with a very long title and a remix credit';
+      const artist = 'The full name of the orchestra and the conductor';
+      const album = 'A collection of the best live recordings, volume one';
+      services.player.mediaItem.add(const MediaItem(
+          id: '2', title: title, artist: artist, album: album, duration: Duration(minutes: 7)));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getTopLeft(find.text(title)).dx, closeTo(first.dx, 0.1));
+      await checkScrollingText(tester, [
+        find.text(title),
+        if (larger) ...[find.text(artist), find.text(album)] else find.text('$artist · This device'),
+      ]);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   testWidgets('long output names move unless motion is reduced and the speaker opens its volume', (tester) async {
     final player = services.player;
     final phone = player.output;
@@ -542,14 +692,8 @@ void main() {
     await tester.pump();
     await tester.pump();
     final name = find.text(speaker.name);
-    final start = tester.getTopLeft(name);
-    await tester.pump(const Duration(seconds: 6));
-    expect(tester.getTopLeft(name).dx, lessThan(start.dx));
+    await checkScrollingText(tester, [name]);
     expect(find.byTooltip('Play on: ${speaker.name}'), findsOneWidget);
-    final platform = tester.binding.platformDispatcher;
-    addTearDown(platform.clearAccessibilityFeaturesTestValue);
-    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
-    await tester.pumpAndSettle();
     expect(find.descendant(of: find.byTooltip('Play on: ${speaker.name}'), matching: find.byType(FittedBox)), findsNothing);
     expect(find.text('15'), findsOneWidget);
     expect(find.byType(Slider), findsNothing);

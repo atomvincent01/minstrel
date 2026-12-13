@@ -5,6 +5,7 @@ import '../app_services.dart';
 import '../pages/now_playing_page.dart';
 import 'cover_art.dart';
 import 'output_button.dart';
+import 'scrolling_text.dart';
 
 /// Keep the current list in place even if its viewport grows while covered.
 Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
@@ -12,7 +13,8 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
   final controller = PrimaryScrollController.maybeOf(context);
   final original = controller?.positions.singleOrNull;
   final offset = original?.pixels;
-  await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+  final route = MaterialPageRoute<void>(builder: (_) => page);
+  await Navigator.push(context, route);
   if (controller == null || offset == null) return;
 
   // A breadcrumb can pop several pages and a new search can replace the list.
@@ -26,8 +28,11 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
     return offset <= position.maxScrollExtent;
   }
 
-  // Wait for the returning page to lay out with the current window size.
+  // Restore as soon as the list is visible. A pop starts the reverse
+  // transition, but the viewport can still change and clamp the offset.
   await WidgetsBinding.instance.endOfFrame;
+  if (current()) restore();
+  await route.completed;
   if (!current() || restore() || reloadPages == null) return;
   // A refresh can leave only the first page. Move to its end before loading
   // the missing rows so the lazy list can update its estimated scroll range.
@@ -114,14 +119,14 @@ class MiniPlayer extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(item.title, style: text.bodyMedium),
+                              ScrollingText(item.title, style: text.bodyMedium),
                               if (larger) ...[
-                                if (credits != null && credits.isNotEmpty) Text(credits),
-                                if (album != null && album.isNotEmpty) Text(album),
+                                if (credits != null && credits.isNotEmpty) ScrollingText(credits),
+                                if (album != null && album.isNotEmpty) ScrollingText(album),
                               ] else
                                 ListenableBuilder(
                                   listenable: player.outputListenable,
-                                  builder: (context, _) => Text([
+                                  builder: (context, _) => ScrollingText([
                                     if (credits != null && credits.isNotEmpty) credits,
                                     player.output.name,
                                   ].join(' · ')),

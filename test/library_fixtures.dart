@@ -9,6 +9,8 @@ import 'package:rxdart/rxdart.dart';
 
 class _Output extends Fake implements Output {
   @override
+  String get id => 'local';
+  @override
   String get name => 'This device';
   @override
   bool get isLocal => true;
