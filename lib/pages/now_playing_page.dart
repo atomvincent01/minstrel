@@ -84,7 +84,7 @@ class NowPlayingPage extends StatelessWidget {
                   ),
                 const SizedBox(height: 8),
                 _Progress(duration: item.duration),
-                const _Controls(),
+                const PlaybackControls(),
                 ListenableBuilder(
                   listenable: player.outputListenable,
                   builder: (context, _) => Column(
@@ -170,18 +170,53 @@ class _ProgressState extends State<_Progress> {
   }
 }
 
-class _Controls extends StatelessWidget {
-  const _Controls();
+/// The mini player shares the transport buttons but leaves playback modes here.
+class PlaybackControls extends StatelessWidget {
+  final bool compact;
+
+  const PlaybackControls({super.key, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
     final player = AppServices.instance.player;
     return StreamBuilder<PlaybackState>(
       stream: player.playbackState,
+      initialData: player.playbackState.value,
       builder: (context, snap) {
         final s = snap.data;
         final playing = s?.playing ?? false;
         final buffering = s?.processingState == AudioProcessingState.buffering;
+        final icon = Icon(playing ? Icons.pause : Icons.play_arrow);
+        final toggle = playing ? player.pause : player.play;
+        final label = playing ? 'Pause' : 'Play';
+        final buttons = [
+          IconButton(
+            tooltip: 'Previous track',
+            iconSize: compact ? 24 : 40,
+            icon: const Icon(Icons.skip_previous),
+            onPressed: player.skipToPrevious,
+          ),
+          if (!compact) const SizedBox(width: 16),
+          if (buffering)
+            compact
+                ? const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
+                  )
+                : const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
+          else if (compact)
+            IconButton(tooltip: label, icon: icon, onPressed: toggle)
+          else
+            IconButton.filled(tooltip: label, iconSize: 56, icon: icon, onPressed: toggle),
+          if (!compact) const SizedBox(width: 16),
+          IconButton(
+            tooltip: 'Next track',
+            iconSize: compact ? 24 : 40,
+            icon: const Icon(Icons.skip_next),
+            onPressed: player.skipToNext,
+          ),
+        ];
+        if (compact) return Row(mainAxisSize: MainAxisSize.min, children: buttons);
         return ValueListenableBuilder<bool>(
           valueListenable: AppServices.instance.shuffleAndRepeat,
           builder: (context, offered, _) => Row(
@@ -196,17 +231,7 @@ class _Controls extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
               ],
-              IconButton(iconSize: 40, icon: const Icon(Icons.skip_previous), onPressed: player.skipToPrevious),
-              const SizedBox(width: 16),
-              buffering
-                  ? const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
-                  : IconButton.filled(
-                      iconSize: 56,
-                      icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                      onPressed: playing ? player.pause : player.play,
-                    ),
-              const SizedBox(width: 16),
-              IconButton(iconSize: 40, icon: const Icon(Icons.skip_next), onPressed: player.skipToNext),
+              ...buttons,
               if (offered) ...[
                 const SizedBox(width: 4),
                 _ModeButton(

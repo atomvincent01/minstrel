@@ -17,6 +17,9 @@ class MiniPlayer extends StatelessWidget {
       builder: (context, snap) {
         final item = snap.data;
         if (item == null) return const SizedBox.shrink();
+        final credits = (item.displaySubtitle ?? item.artist)?.trim();
+        final album = item.album?.trim();
+        final text = Theme.of(context).textTheme;
         return Material(
           color: Theme.of(context).colorScheme.surfaceContainer,
           child: SafeArea(
@@ -41,49 +44,54 @@ class MiniPlayer extends StatelessWidget {
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Row(
-                      children: [
-                        CoverArt(item.artUri, size: 44),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              ListenableBuilder(
-                                listenable: player.outputListenable,
-                                builder: (context, _) => Text(
-                                  [item.displaySubtitle ?? item.artist ?? '', 'on ${player.output.name}']
-                                      .where((s) => s.isNotEmpty)
-                                      .join('  ·  '),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
+                    child: LayoutBuilder(builder: (context, constraints) {
+                      final details = Row(
+                        children: [
+                          CoverArt(item.artUri, size: 48),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: DefaultTextStyle.merge(
+                              style: text.bodySmall,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(item.title, style: text.bodyMedium),
+                                  if (credits != null && credits.isNotEmpty) Text(credits),
+                                  if (album != null && album.isNotEmpty) Text(album),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
+                        ],
+                      );
+                      final output = ListenableBuilder(
+                        listenable: player.outputListenable,
+                        builder: (context, _) => Text('on ${player.output.name}',
+                            maxLines: 2, overflow: TextOverflow.ellipsis, style: text.bodySmall),
+                      );
+                      const controls = PlaybackControls(compact: true);
+                      if (constraints.maxWidth < 480) {
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            details,
+                            Row(children: [Expanded(child: output), controls]),
+                          ],
+                        );
+                      }
+                      return Row(children: [
+                        Expanded(child: details),
+                        const SizedBox(width: 12),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: constraints.maxWidth / 3),
+                          child: output,
                         ),
-                        StreamBuilder<PlaybackState>(
-                          stream: player.playbackState,
-                          builder: (context, s) {
-                            final playing = s.data?.playing ?? false;
-                            final buffering = s.data?.processingState == AudioProcessingState.buffering;
-                            if (buffering) {
-                              return const Padding(
-                                padding: EdgeInsets.all(12),
-                                child: SizedBox.square(
-                                    dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
-                              );
-                            }
-                            return IconButton(
-                              icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                              onPressed: playing ? player.pause : player.play,
-                            );
-                          },
-                        ),
-                      ],
-                    ),
+                        controls,
+                      ]);
+                    }),
                   ),
                 ],
               ),

@@ -17,6 +17,8 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   @override
   final mediaItem = BehaviorSubject<MediaItem?>.seeded(null);
   @override
+  final positions = BehaviorSubject<Duration>.seeded(Duration.zero);
+  @override
   final playbackState = BehaviorSubject<PlaybackState>.seeded(PlaybackState());
   @override
   final queue = BehaviorSubject<List<MediaItem>>.seeded([]);
@@ -41,6 +43,7 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
 
   Future<void> dispose() async {
     outputListenable.dispose();
+    await positions.close();
     await mediaItem.close();
     await playbackState.close();
     await queue.close();
