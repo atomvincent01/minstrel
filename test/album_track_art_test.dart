@@ -460,6 +460,7 @@ void main() {
     await tester.pumpAndSettle();
     final height = tester.getSize(bar).height;
     expect(height, lessThanOrEqualTo(64));
+    expect(tester.getCenter(find.byIcon(Icons.play_arrow)).dy, tester.getCenter(bar).dy);
     expect(find.text('Artist · This device'), findsOneWidget);
     expect(find.text('Album'), findsNothing);
     expect(find.byTooltip('Previous track'), findsOneWidget);
@@ -470,6 +471,39 @@ void main() {
     expect(find.text('Album'), findsOneWidget);
     expect(find.text('This device'), findsOneWidget);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  for (final artwork in [false, true]) {
+    testWidgets('mini player centers the track and controls above the gesture area (artwork: $artwork)', (tester) async {
+      final view = tester.view;
+      addTearDown(view.reset);
+      view.devicePixelRatio = 2;
+      view.physicalSize = const Size(2388, 1668);
+      view.padding = view.viewPadding = const FakeViewPadding(bottom: 40);
+      final art = artwork ? directory.tracks.first.albumArt! : null;
+      await showMiniPlayer(tester, MediaItem(
+        id: '1', title: 'First', artist: 'Artist', album: 'Album', artUri: art, duration: const Duration(minutes: 7),
+      ));
+
+      final surface = find.descendant(of: find.byType(MiniPlayer), matching: find.byType(Material)).first;
+      final bar = tester.getRect(surface);
+      expect(bar.bottom, (view.physicalSize.height - view.padding.bottom) / view.devicePixelRatio);
+      expect(bar.height, lessThanOrEqualTo(56));
+      expect(tester.widget<CoverArt>(find.byType(CoverArt)).uri, art);
+      expect(tester.getTopLeft(find.text('First')).dy - bar.top,
+          closeTo(bar.bottom - tester.getBottomLeft(find.text('Album')).dy, 0.1));
+      for (final control in [
+        find.byType(CoverArt),
+        find.byIcon(Icons.skip_previous),
+        find.byIcon(Icons.play_arrow),
+        find.byIcon(Icons.skip_next),
+        find.byType(Slider),
+        find.byTooltip('Play on: This device'),
+        find.byType(QueueButton),
+      ]) {
+        expect(tester.getCenter(control).dy, closeTo(bar.center.dy, 0.1), reason: control.toString());
+      }
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
 
   testWidgets('mini player keeps album, credits and output visible at different widths', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -541,6 +575,9 @@ void main() {
     player.outputListenable.value = output;
     await tester.pump();
     await tester.pump();
+    final center = tester.getCenter(find.byKey(const ValueKey('mini-player'))).dy;
+    expect(tester.getCenter(find.byType(PlaybackVolume)).dy, center);
+    expect(tester.getCenter(find.byTooltip('Play on: ${speaker.name}')).dy, center);
     final name = find.text(speaker.name);
     final start = tester.getTopLeft(name);
     await tester.pump(const Duration(seconds: 6));
