@@ -430,6 +430,25 @@ void main() {
     await again.dispose();
   });
 
+  test('read-only recovery follows AVTransport through network loss without writing a next track', () async {
+    final saved = [entry(1), entry(2)];
+    r.current = saved.first.resource.uri.toString();
+    r.state = 'PLAYING';
+    final s = session(setNext: true);
+    addTearDown(s.dispose);
+    expect(await s.attach(saved, readOnly: true), isTrue);
+    final lost = s.status.firstWhere((status) => status.connectionLost);
+    r.beforeAction = (_) async => http.Response('', 504);
+    expect((await lost).index, 0);
+    final recovered = s.status.firstWhere((status) => !status.connectionLost);
+    r.beforeAction = null;
+    expect((await recovered).state, TransportState.playing);
+    r.finishTrack();
+    await settle();
+    expect(s.current.state, TransportState.stopped);
+    expect(r.calls, everyElement(isIn(['GetTransportInfo', 'GetPositionInfo'])));
+  });
+
   test('does not take over a renderer playing something else', () async {
     r.current = 'http://elsewhere/other.mp3';
     r.state = 'PLAYING';

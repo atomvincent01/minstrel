@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import 'app_services.dart';
 import 'pages/servers_page.dart';
-import 'widgets/connection_loss_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,11 +21,7 @@ class MinstrelApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: seed, useMaterial3: true),
       darkTheme: ThemeData(
           colorSchemeSeed: seed, brightness: Brightness.dark, useMaterial3: true),
-      home: ConnectionLossDialog(
-        notice: AppServices.instance.rendererRecovery.notice,
-        disconnect: AppServices.instance.rendererRecovery.disconnect,
-        child: const ServersPage(),
-      ),
+      home: const ServersPage(),
     );
   }
 }

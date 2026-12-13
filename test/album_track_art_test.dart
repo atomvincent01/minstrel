@@ -67,6 +67,8 @@ class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final _Player player = _Player();
   @override
+  final LibraryTestRecovery rendererRecovery = LibraryTestRecovery();
+  @override
   final car = _Car();
   @override
   final SharedPreferences prefs;
@@ -108,6 +110,39 @@ void main() {
     await services.playFromHereOnTap.setEnabled(true);
     addTearDown(() => services.playFromHereOnTap.setEnabled(false));
   }
+
+  testWidgets('waiting is quiet and a retry allows browsing and Cancel with an empty queue', (tester) async {
+    tester.platformDispatcher.localeTestValue = const Locale('de');
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
+    final recovery = services.rendererRecovery;
+    final before = recovery.disconnects;
+    recovery.waiting.value = 'WiiM Ultra';
+    await browse(tester);
+    expect(find.byTooltip('Waiting for WiiM Ultra'), findsOneWidget);
+    expect(find.text('Cancel'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    recovery.waiting.value = null;
+    recovery.notice.value = 'WiiM Ultra';
+    await tester.pumpAndSettle();
+    expect(find.text('Connecting to WiiM Ultra'), findsOneWidget);
+    expect(find.byTooltip('Play on: This device'), findsOneWidget);
+    await tap(tester, 'The album');
+    expect(find.text('First'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    recovery.notice.value = null;
+    await tester.pumpAndSettle();
+    expect(find.text('Cancel'), findsNothing);
+    expect(find.text('First'), findsOneWidget);
+    expect(recovery.disconnects, before);
+
+    recovery.notice.value = 'WiiM Ultra';
+    await tester.pumpAndSettle();
+    await tap(tester, 'Cancel');
+    expect(recovery.disconnects, before + 1);
+    expect(find.text('Cancel'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('direct tap follows the saved preference and explicit Play still plays one', (tester) async {
     await browse(tester);

@@ -86,8 +86,10 @@ String b64(List<int> ids) {
 class FakeOpenHome {
   final list = FakeList();
   int sourceIndex = 0; // starts on Radio
+  bool offline = false;
 
   late final client = MockClient((req) async {
+    if (offline) throw http.ClientException('offline');
     final (:type, :action, :arg) = list.request(req);
     var out = '';
     switch (action) {
@@ -324,6 +326,21 @@ void main() {
       expect(again.index, 2);
       expect(again.queue[2].item, same(saved[2].item), reason: 'the saved copy, not a re-parse');
       expect(r.list.calls.where((c) => c == 'DeleteAll'), hasLength(1), reason: 'not reloaded');
+    });
+
+    test('read-only recovery follows OpenHome through network loss without filling a partial list', () async {
+      final saved = [entry(1), entry(2)];
+      r.list.current = r.list.insert(0, saved.first.resource.uri.toString(), saved.first.didl);
+      r.list.state = 'Playing';
+      expect(await q.attach(saved, readOnly: true), isTrue);
+      final lost = q.status.firstWhere((status) => status.connectionLost);
+      r.offline = true;
+      expect((await lost).index, 0);
+      final recovered = q.status.firstWhere((status) => !status.connectionLost);
+      r.offline = false;
+      expect((await recovered).state, TransportState.playing);
+      expect(r.list.order, ['track1.flac']);
+      expect(r.list.calls, everyElement(isIn(['IdArray', 'ReadList', 'TransportState', 'Id', 'Time'])));
     });
 
     test('without a saved queue, the renderer list is used as is', () async {

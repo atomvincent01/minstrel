@@ -73,7 +73,7 @@ class AvTransportQueue implements RendererQueue {
   /// The renderer only knows its current (and next) track, so this can only
   /// follow a saved queue that contains what it's playing.
   @override
-  Future<bool> attach(List<QueueEntry> saved) async {
+  Future<bool> attach(List<QueueEntry> saved, {bool readOnly = false}) async {
     final state = await transport.transportState();
     final pos = await transport.positionInfo();
     final uri = pos.trackUri;
@@ -87,11 +87,12 @@ class AvTransportQueue implements RendererQueue {
     final active = state == TransportState.playing ||
         state == TransportState.paused ||
         state == TransportState.transitioning;
-    _userStopped = !active;
+    // Neither SetNext nor the STOPPED fallback may drive an observed queue.
+    _userStopped = readOnly || !active;
     _sawPlaying = state == TransportState.playing;
     _unknownUriPolls = 0;
     _resetNext();
-    if (active) await _queueNext();
+    if (!_userStopped) await _queueNext();
     _emit(RendererStatus(
         state: state,
         index: i,
@@ -409,8 +410,10 @@ class AvTransportQueue implements RendererQueue {
       ));
 
       if (state == TransportState.playing && _unknownUriPolls == 0 && _needsNext) unawaited(_queueNext());
-    } on Object {
-      // Network hiccup or renderer busy; the next poll will retry.
+    } on Object catch (error) {
+      if (!_last.connectionLost && isRendererConnectionError(error)) {
+        _emit(_last.copyWith(connectionLost: true));
+      }
     } finally {
       _polling = false;
     }

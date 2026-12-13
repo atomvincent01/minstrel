@@ -1,7 +1,4 @@
 import 'dart:async';
-import 'dart:io';
-
-import 'package:http/http.dart' as http;
 
 import 'openhome.dart';
 import 'queue_snapshot.dart';
@@ -179,7 +176,7 @@ class RendererHeldQueue implements RendererQueue {
 
   @override
   Future<bool> attach(List<QueueEntry> saved,
-      {bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
+      {bool readOnly = false, bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
         final list = await backend.readList();
         final batch = backend is BatchPlaylistBackend;
         if (list.isEmpty) return false;
@@ -207,7 +204,7 @@ class RendererHeldQueue implements RendererQueue {
         final base = batch && list.length != saved.length
             ? -1
             : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
-        if (batch) _stopped = true; // Let the observed device handle its own repeat mode.
+        if (batch || readOnly) _stopped = true; // Let the observed device handle its own repeat mode.
         _needsOrder = false;
         final generation = ++_generation;
         if (handoff != null) {
@@ -237,7 +234,7 @@ class RendererHeldQueue implements RendererQueue {
             state: p.state, index: _index, position: p.position, duration: p.duration ?? _queue[_index].item.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
-        if (!batch && base >= 0) unawaited(_fill(generation));
+        if (!readOnly && !batch && base >= 0) unawaited(_fill(generation));
         return true;
       });
 
@@ -571,8 +568,7 @@ class RendererHeldQueue implements RendererQueue {
     } on Object catch (error) {
       // The playlist can change while the renderer is still reachable.
       // Signal loss of the device only for an unanswered network request.
-      if (backend is BatchPlaylistBackend && !_last.connectionLost &&
-          (error is TimeoutException || error is http.ClientException || error is SocketException)) {
+      if (!_last.connectionLost && isRendererConnectionError(error)) {
         _emit(_last.copyWith(connectionLost: true));
       }
     } finally {
