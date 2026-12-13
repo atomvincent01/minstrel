@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'boolean_preference.dart';
@@ -45,6 +46,7 @@ mixin AppPreferences {
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
+  late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
 
   // Use the short side so rotating a phone does not change its default.
   BoolPreference? _largerMiniPlayer;
@@ -116,6 +118,8 @@ class AppServices with AppPreferences {
   static const _compressionKey = 'awayCompression';
   static const _cacheOnKey = 'cacheEnabled';
   static const _cacheBudgetKey = 'cacheBudget';
+  static const _preloadKey = 'preloadTracks';
+  static const _preloadNetwork = EventChannel('org.minstrelplayer/preloadNetwork');
   static const _multicast = MethodChannel('org.minstrelplayer/multicast');
 
   static Future<void> init() async {
@@ -232,6 +236,13 @@ class AppServices with AppPreferences {
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
+    cache.playingKey = () {
+      final uri = player.localOutput.cachedOrigin;
+      return uri == null ? null : CacheStore.keyFor(uri);
+    };
+    player.outputListenable.addListener(_configurePreload);
+    preloadCellular.addListener(_configurePreload);
+    _configurePreload();
     player.copyForRenderer = _copyForRenderer;
     homes.proxy.localCopies = (name) {
       final held = cache.byFile(name);
@@ -292,24 +303,59 @@ class AppServices with AppPreferences {
 
   /// Where to fetch a queued track's bytes on this device.
   ///
-  /// The server's own copy whenever it can be reached on this network: that
-  /// is the full-quality one, and the fetcher replaces anything lesser the
-  /// cache is holding. Away from it, a cached copy stands in when it is at
-  /// least as good as what the server would send, and whatever its quality
-  /// when the server can't be reached at all.
-  Uri _playFrom(QueueEntry e) {
+  /// Prefer the server on this network unless preloading is enabled.
+  /// Otherwise, a cached copy stands in when at least as good as what the
+  /// server would send, or at any quality if the server is unreachable.
+  DidlResource _playFrom(QueueEntry e) {
     final uri = e.resource.uri;
     final key = CacheStore.keyFor(uri);
-    if (key == null) return uri; // a relay URL, or already a cached file
+    if (key == null) return e.resource; // a relay URL, or already a cached file
     final (onThisNetwork: near, reachable: up) = _sourceState(uri);
-    if (near && up) return uri;
-    final hit = cache.standIn(key, e.resource,
+    if (near && up && player.localOutput.preloadClient == null) return e.resource;
+    final hit = cache.standIn(key, cacheFetcher.playbackQuality(e.resource),
         homeReachable: up,
         sinks: Platform.isAndroid ? LocalSinks.android : LocalSinks.apple);
-    if (hit == null) return uri;
+    if (hit == null) return e.resource;
     cache.touch(key);
-    return cache.fileOf(hit).uri;
+    return hit.resource.withUri(cache.fileOf(hit).uri);
   }
+
+  int get preloadTracks => (prefs.getInt(_preloadKey) ?? 0).clamp(0, 3);
+
+  Future<void> setPreloadTracks(int count) async {
+    await prefs.setInt(_preloadKey, count.clamp(0, 3));
+    _configurePreload();
+  }
+
+  StreamSubscription<List<QueueEntry>>? _preloading;
+
+  /// Follow the actual device network. A direct URL, a reachable home
+  /// or a VPN alone cannot tell us whether this transfer uses mobile data.
+  void _configurePreload() {
+    unawaited(_preloading?.cancel());
+    _preloading = null;
+    cacheFetcher.preload(const []);
+    final local = player.localOutput;
+    final count = preloadTracks;
+    final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
+    local.preloadClient = enabled ? http_ : null;
+    if (!enabled || !player.output.isLocal) return;
+    _preloading = preloadOnNetwork(
+      local.upcoming(count),
+      _preloadNetwork.receiveBroadcastStream(),
+      cellular: preloadCellular.value,
+    ).listen(cacheFetcher.preload, onError: (Object _) => cacheFetcher.preload(const []));
+  }
+
+  @visibleForTesting
+  static Stream<List<QueueEntry>> preloadOnNetwork(
+    Stream<List<QueueEntry>> upcoming,
+    Stream<dynamic> network, {
+    required bool cellular,
+  }) => Rx.combineLatest2(upcoming, network.onErrorReturn('offline'), (List<QueueEntry> entries, dynamic connection) {
+    if (connection == 'wifi' || (cellular && connection == 'cellular')) return entries;
+    return const <QueueEntry>[];
+  });
 
   /// Where a track's server is: on this network, and answering at all.
   ///
@@ -395,6 +441,7 @@ class AppServices with AppPreferences {
   /// the cache, so the switch asks first.
   Future<void> setCacheEnabled(bool on) async {
     cache.enabled = on;
+    _configurePreload();
     await prefs.setBool(_cacheOnKey, on);
     if (on) {
       unawaited(cacheFetcher.pump());
@@ -406,6 +453,7 @@ class AppServices with AppPreferences {
 
   Future<void> setCacheBudget(int bytes) async {
     cache.budget = bytes;
+    _configurePreload();
     await prefs.setInt(_cacheBudgetKey, bytes);
     await cache.trim();
     unawaited(cacheFetcher.pump());

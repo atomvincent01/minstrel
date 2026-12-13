@@ -164,6 +164,9 @@ class CacheStore extends ChangeNotifier {
   /// lying, and freeing the space is usually the reason for turning it off.
   bool enabled = true;
 
+  /// Protect a local file between range requests, including while paused.
+  String? Function()? playingKey;
+
   /// What the cache may hold, in bytes. Zero means nothing can be kept.
   int budget = 0;
 
@@ -311,7 +314,7 @@ class CacheStore extends ChangeNotifier {
   bool wants(String key, DidlResource wanted) {
     if (!enabled || budget <= 0) return false;
     final held = entry(key);
-    return held == null || wanted.isBetterThan(held.resource);
+    return held == null || (key != playingKey?.call() && wanted.isBetterThan(held.resource));
   }
 
   /// Takes [tmp] into the cache, evicting as needed, and returns the entry.
@@ -325,6 +328,7 @@ class CacheStore extends ChangeNotifier {
     required String key,
     required DidlResource resource,
     required String didl,
+    Set<String> preserve = const {},
   }) async {
     Future<CacheEntry?> refuse() async {
       await _delete(tmp);
@@ -337,10 +341,19 @@ class CacheStore extends ChangeNotifier {
     if (size <= 0 || size > budget) return refuse();
 
     final held = entry(key);
-    if (held != null && !resource.isBetterThan(held.resource)) return refuse();
+    final playing = playingKey?.call();
+    if (held != null && (key == playing || !resource.isBetterThan(held.resource))) return refuse();
+    if (playing != null) preserve = {...preserve, playing};
+    // A speculative download must never displace a nearer track.
+    if (preserve.isNotEmpty) {
+      final reserved = _entries.values
+          .where((e) => e.key != key && (e.pinned || preserve.contains(e.key)))
+          .fold<int>(0, (n, e) => n + e.bytes);
+      if (size + reserved > budget) return refuse();
+    }
     if (held != null) await _remove(held);
 
-    if (!_evictFor(size)) return refuse();
+    if (!_evictFor(size, preserve: preserve)) return refuse();
 
     await dir.create(recursive: true);
     final name = '${_nextFile++}${_extensionFor(resource)}';
@@ -357,6 +370,7 @@ class CacheStore extends ChangeNotifier {
       bytes: size,
       resource: resource,
       didl: didl,
+      pinned: held?.pinned ?? false,
       lastPlayed: DateTime.now(),
     );
     _entries[key] = e;
@@ -374,9 +388,9 @@ class CacheStore extends ChangeNotifier {
 
   /// Evicts least-recently-played unpinned entries until [size] more bytes
   /// fit. False when they never will.
-  bool _evictFor(int size) {
+  bool _evictFor(int size, {Set<String> preserve = const {}}) {
     if (bytes + size <= budget) return true;
-    final candidates = _entries.values.where((e) => !e.pinned).toList()
+    final candidates = _entries.values.where((e) => !e.pinned && !preserve.contains(e.key)).toList()
       ..sort((a, b) => a.lastPlayed.compareTo(b.lastPlayed));
     for (final e in candidates) {
       if (bytes + size <= budget) return true;
@@ -388,7 +402,7 @@ class CacheStore extends ChangeNotifier {
 
   /// Brings the cache back under the budget, for when the owner lowers it.
   Future<void> trim() async {
-    _evictFor(0);
+    _evictFor(0, preserve: {?playingKey?.call()});
     await _save();
     notifyListeners();
   }
@@ -440,6 +454,8 @@ class CacheStore extends ChangeNotifier {
   }
 
   static String _extensionFor(DidlResource r) {
+    // The away proxy can convert a .flac URL to an AAC stream.
+    if (r.mimeType == 'audio/aac') return '.aac';
     final name = r.uri.pathSegments.lastOrNull ?? '';
     final dot = name.lastIndexOf('.');
     if (dot > 0 && dot >= name.length - 5) return name.substring(dot);

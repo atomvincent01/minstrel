@@ -71,6 +71,8 @@ class MinstrelApplication : Application() {
         carConnectionChannel(engine.dartExecutor.binaryMessenger)
         volumeChannels(engine.dartExecutor.binaryMessenger)
         storageChannel(engine.dartExecutor.binaryMessenger)
+        EventChannel(engine.dartExecutor.binaryMessenger, "org.minstrelplayer/preloadNetwork")
+            .setStreamHandler(PreloadNetwork(this))
         // Channels first, then Dart: main() asks for the lock straight away.
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(AudioServicePlugin.getFlutterEngineId(), engine)

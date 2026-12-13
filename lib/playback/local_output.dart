@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'output.dart';
+import 'queued_audio_source.dart';
 
 /// Plays on this device with just_audio. The whole queue is handed to the
 /// player as one playlist, which ExoPlayer and AVQueuePlayer play gaplessly.
@@ -52,10 +55,55 @@ class LocalOutput implements Output {
   /// metadata and the saved snapshot stay expressed as home URLs: a cached
   /// file can be evicted between runs, and a saved queue that named one
   /// would come back broken.
-  Uri Function(QueueEntry)? sourceFor;
+  DidlResource Function(QueueEntry)? sourceFor;
 
-  AudioSource _source(QueueEntry e) =>
-      AudioSource.uri(sourceFor?.call(e) ?? e.resource.uri);
+  /// Only new progressive tracks need late binding. Leave playlist URLs
+  /// and the default (preloading off) on the native player's normal path.
+  http.Client? preloadClient;
+
+  Uri? get cachedOrigin {
+    final source = _player.sequenceState.currentSource;
+    return source is QueuedAudioSource ? source.cachedOrigin : null;
+  }
+
+  AudioSource _source(QueueEntry e) {
+    final client = preloadClient;
+    final resolve = sourceFor;
+    if (client != null && resolve != null && e.resource.isHttp &&
+        e.resource.playlistExtension == null && !e.resource.uri.path.endsWith('.mpd')) {
+      return QueuedAudioSource(e, resolve, client);
+    }
+    return AudioSource.uri(resolve?.call(e).uri ?? e.resource.uri);
+  }
+
+  Stream<List<QueueEntry>> upcoming(int count) => Rx.combineLatest3(
+        _player.sequenceStateStream,
+        states,
+        _player.bufferedPositionStream,
+        (SequenceState q, OutputState s, Duration b) => preloadWindow(q, s, b, count),
+      ).distinct(listEquals);
+
+  /// The audio handler physically reorders the sequence for shuffle. A
+  /// seek, pause or thin buffer gives playback the entire connection.
+  @visibleForTesting
+  static List<QueueEntry> preloadWindow(SequenceState queue, OutputState state, Duration buffered, int count) {
+    final at = queue.currentIndex;
+    if (at == null || at != state.index || !state.playing || state.buffering ||
+        state.completed || state.error != null || queue.loopMode == LoopMode.one) {
+      return const [];
+    }
+    final duration = state.duration;
+    final complete = duration != null && duration > Duration.zero && buffered >= duration;
+    if (!complete && buffered - state.position < const Duration(seconds: 12)) return const [];
+    final result = <QueueEntry>[];
+    final sources = queue.sequence;
+    for (var offset = 1; offset <= count && offset < sources.length; offset++) {
+      if (at + offset >= sources.length && queue.loopMode != LoopMode.all) break;
+      final source = sources[(at + offset) % sources.length];
+      if (source is QueuedAudioSource) result.add(source.entry);
+    }
+    return result;
+  }
 
   @override
   Stream<OutputState> get states => _states.stream;

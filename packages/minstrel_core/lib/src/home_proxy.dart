@@ -445,6 +445,14 @@ class HomeProxy {
   /// Whether home [id]'s launchpad can compress, as of its last answer.
   bool canCompress(String id) => _links[id]?.transcode.isNotEmpty ?? false;
 
+  /// Profile a local GET for music from this home would actually request.
+  String? compressionFor(String id) {
+    final link = _links[id];
+    final profile = compression;
+    if (link == null || link.status.atHome || !link.transcode.contains(profile)) return null;
+    return profile;
+  }
+
   /// How far from home this device may fetch video from home [id], as that
   /// launchpad last said. Its owner decides; this is only so the app can
   /// grey out what it would be refused.
@@ -578,16 +586,11 @@ class HomeProxy {
       });
 
       final base = this.base(seg[1]);
-      final profile = compression;
+      final profile = compressionFor(seg[1]);
       // Not for a renderer: the metadata it was given names the original
       // format, and a player handed AAC under an audio/flac label rejects
       // it. Compression is for this device's own playback.
-      if (profile != null &&
-          !onRelay &&
-          req.method == 'GET' &&
-          path.startsWith('/u/') &&
-          !link.status.atHome &&
-          link.transcode.contains(profile)) {
+      if (profile != null && !onRelay && req.method == 'GET' && path.startsWith('/u/')) {
         headers['x-minstrel-transcode'] = [profile];
       }
       final up = await link.send(req.method, path, headers, body, base);
