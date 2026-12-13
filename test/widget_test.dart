@@ -35,6 +35,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('track number, duration and menu line up with the first line of a wrapped title', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'showTrackDetails': true});
+    final details = TrackDetailsPreference(await SharedPreferences.getInstance());
+    addTearDown(details.dispose);
+    const long = 'Phantasien, Op. 116: II. Intermezzo in A minor, Andante — a title long enough to wrap';
+    final items = [
+      for (final (index, title) in [long, 'Short'].indexed)
+        '<item id="$index" parentID="0"><dc:title>$title</dc:title>'
+            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+            '<upnp:originalTrackNumber>${index + 7}</upnp:originalTrackNumber>'
+            '<upnp:artist>Soloist</upnp:artist>'
+            '<res duration="0:04:05" protocolInfo="http-get:*:audio/flac:*">http://h/$index.flac</res></item>',
+    ];
+    final tracks = parseDidlLite(wrapDidlLite(items.join())).whereType<DidlItem>().toList();
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(platform: TargetPlatform.iOS),
+      home: Scaffold(body: Column(children: [
+        for (final track in tracks)
+          ItemTile(item: track, trackDetails: details, onTap: () {}, onMore: () {}),
+      ])),
+    ));
+
+    for (final (index, title) in [long, 'Short'].indexed) {
+      final row = find.widgetWithText(ItemTile, title);
+      final text = find.text(title);
+      final lines = (tester.getSize(text).height / tester.getSize(find.text('Short')).height).round();
+      expect(lines, index == 0 ? 2 : 1, reason: 'the long title should wrap');
+      final firstLine = tester.getTopLeft(text).dy + tester.getSize(find.text('Short')).height / 2;
+      double centre(Finder f) => tester.getCenter(find.descendant(of: row, matching: f)).dy;
+      expect(centre(find.text('${index + 7}')), closeTo(firstLine, 2), reason: 'number');
+      expect(centre(find.text('4:05')), closeTo(firstLine, 2), reason: 'duration');
+      expect(centre(find.byTooltip('More')), closeTo(firstLine, 2), reason: 'menu');
+    }
+  });
+
   testWidgets('track rows show only the selected, available details on a phone', (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
@@ -67,7 +105,7 @@ void main() {
     ));
     final rows = find.descendant(of: find.byType(ItemTile), matching: find.byType(ListTile));
     Iterable<String?> subtitles() =>
-        tester.widgetList<ListTile>(rows).map((row) => (row.subtitle as Text?)?.data);
+        tester.widgetList<ListTile>(rows).map((row) => ((row.subtitle as Padding?)?.child as Text?)?.data);
 
     expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isFalse);
     expect(subtitles(), List.filled(tags.length, null));

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -150,9 +151,12 @@ class TrackTile extends StatelessWidget {
     this.enabled = true,
   });
 
+  static const _numberGap = 8.0;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final numberWidth = dense ? 24.0 : 32.0;
     return ListTile(
       dense: dense,
       visualDensity: dense ? VisualDensity.compact : null,
@@ -162,36 +166,104 @@ class TrackTile extends StatelessWidget {
           : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
-      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (showArtwork)
-          Stack(children: [
-            CoverArt(artUri, size: 32),
-            if (playing) const Positioned.fill(child: PlayingBars()),
-          ]),
-        ConstrainedBox(
-          constraints: BoxConstraints(minWidth: dense ? 24 : 32),
-          child: Text(
-            number?.toString() ?? '',
-            maxLines: 1,
-            textAlign: TextAlign.right,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ),
-      ]),
-      title: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
-          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
-      subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (playing && !showArtwork)
-          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
-        Text(formatDuration(duration), style: theme.textTheme.bodySmall),
-        action,
-      ]),
+      leading: showArtwork
+          ? Stack(children: [
+              CoverArt(artUri, size: 32),
+              if (playing) const Positioned.fill(child: PlayingBars()),
+            ])
+          : null,
+      // The number, duration and menu share the first line of a wrapped
+      // title instead of centring against the whole row.
+      minVerticalPadding: 4,
+      title: Builder(builder: (context) {
+        final line = _lineCentre(context);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            SizedBox(
+              width: numberWidth,
+              child: Text(
+                number?.toString() ?? '',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.visible,
+                textAlign: TextAlign.right,
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ),
+            const SizedBox(width: _numberGap),
+            Expanded(
+              child: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
+                  style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
+            ),
+            if (playing && !showArtwork)
+              _OnFirstLine(line, child: const Padding(
+                  padding: EdgeInsetsDirectional.only(start: 8),
+                  child: SizedBox.square(dimension: 24, child: PlayingBars()))),
+            const SizedBox(width: 8),
+            Text(formatDuration(duration), style: theme.textTheme.bodySmall),
+            _OnFirstLine(line, child: action),
+          ],
+        );
+      }),
+      subtitle: subtitle == null
+          ? null
+          : Padding(
+              padding: EdgeInsetsDirectional.only(start: numberWidth + _numberGap, bottom: 4),
+              child: Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
       enabled: enabled,
       onTap: onTap,
       onLongPress: onLongPress,
     );
   }
+}
+
+/// How far the alphabetic baseline sits below the middle of a line in the
+/// ambient text style.
+double _lineCentre(BuildContext context) {
+  final painter = TextPainter(
+    text: TextSpan(text: '0', style: DefaultTextStyle.of(context).style),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final centre = painter.computeDistanceToActualBaseline(TextBaseline.alphabetic) - painter.height / 2;
+  painter.dispose();
+  return centre;
+}
+
+/// Centres a control on a text line when placed in a baseline-aligned row.
+class _OnFirstLine extends SingleChildRenderObjectWidget {
+  final double centre;
+
+  const _OnFirstLine(this.centre, {required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderOnFirstLine(centre);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderOnFirstLine renderObject) {
+    renderObject.centre = centre;
+  }
+}
+
+class _RenderOnFirstLine extends RenderProxyBox {
+  _RenderOnFirstLine(this._centre);
+
+  double _centre;
+  set centre(double value) {
+    if (value == _centre) return;
+    _centre = value;
+    markNeedsLayout();
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) => size.height / 2 + _centre;
+
+  @override
+  double? computeDryBaseline(BoxConstraints constraints, TextBaseline baseline) =>
+      getDryLayout(constraints).height / 2 + _centre;
 }
 
 /// A visual playback indicator, independent of the audio signal.
