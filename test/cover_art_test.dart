@@ -5,6 +5,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minstrel/cache/artwork_cache.dart';
+import 'package:minstrel/pages/settings_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 
 import 'http_binding.dart';
@@ -20,11 +22,16 @@ void main() {
   HttpBinding();
   late HttpServer server;
   final requests = <String>[];
+  final methods = <String>[];
+  final conditions = <String?>[];
+  final headers = <String, String>{};
+  List<int> image = _png;
   // A null response simulates a socket closing before the HTTP status arrives.
   final replies = <String, List<int?>>{};
   final active = <int, int>{};
   final peak = <int, int>{};
   Completer<void>? release;
+  Completer<void>? received;
   final decoded = find.byWidgetPredicate((w) => w is RawImage && w.image != null);
 
   Future<HttpServer> startServer() async {
@@ -35,6 +42,9 @@ void main() {
     origin.listen((request) async {
       final path = request.uri.path;
       requests.add(path);
+      if (received?.isCompleted == false) received!.complete();
+      methods.add(request.method);
+      conditions.add(request.headers.value(HttpHeaders.ifNoneMatchHeader));
       active[port] = active[port]! + 1;
       peak[port] = math.max(peak[port]!, active[port]!);
       try {
@@ -48,9 +58,11 @@ void main() {
           return;
         }
         response.statusCode = status;
+        headers.forEach((name, value) => response.headers.set(name, value));
         if (status == 200) {
           response.headers.contentType = ContentType('image', 'png');
-          response.add(_png);
+          response.contentLength = image.length;
+          if (request.method != 'HEAD') response.add(image);
         }
         await response.close();
       } finally {
@@ -63,6 +75,11 @@ void main() {
 
   setUp(() async {
     requests.clear();
+    received = null;
+    methods.clear();
+    conditions.clear();
+    headers.clear();
+    image = _png;
     replies.clear();
     active.clear();
     peak.clear();
@@ -104,6 +121,200 @@ void main() {
     }
     await until(tester, () => decoded.evaluate().length == urls.length);
   }
+
+  group('persistent artwork', () {
+    late Directory root;
+    late Directory folder;
+    const changed = 'Tue, 01 Dec 2026 10:00:00 GMT';
+    const original = 'Mon, 30 Nov 2026 10:00:00 GMT';
+    final other = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+
+    ArtworkCache restart({int budget = 1024 * 1024}) => artworkCache = ArtworkCache(
+          directory: () async => root,
+          budget: budget,
+          resolveHome: (uri) => uri.pathSegments[1] == 'removed' ? null : uri.replace(port: server.port),
+        );
+
+    Future<List<int>> read(Uri uri) async {
+      final data = await artworkCache.load(artworkCache.imageKey(uri));
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    }
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('minstrel-art-');
+      folder = Directory('${root.path}/artwork-cache');
+      final previous = artworkCache;
+      addTearDown(() async {
+        artworkCache = previous;
+        await root.delete(recursive: true);
+      });
+      restart();
+    });
+
+    test('reuses one download across sizes, restarts and proxy ports, keeping homes and queries separate', () async {
+      final uri = url('/h/first/u/server/icon').replace(query: 'key=secret');
+      expect(await Future.wait([read(uri), read(uri)]), [_png, _png]);
+      restart();
+      expect(await read(uri.replace(port: 1)), _png);
+      expect(methods, ['GET']);
+      final file = await folder.list().single;
+      expect(file.path, isNot(contains('secret')));
+      expect(latin1.decode(await File(file.path).readAsBytes()), isNot(contains('secret')));
+      await read(uri.replace(path: '/h/second/u/server/icon', port: 1));
+      await read(uri.replace(query: 'key=other'));
+      await expectLater(read(uri.replace(path: '/h/removed/u/server/icon')), throwsA(isA<NetworkImageLoadException>()));
+      expect(methods, ['GET', 'GET', 'GET']);
+    });
+
+    test('ETag validates with one conditional GET and retains the body on 304', () async {
+      headers[HttpHeaders.etagHeader] = '"v1"';
+      headers[HttpHeaders.cacheControlHeader] = 'no-cache';
+      replies['/album'] = [200, 304, 200];
+      final uri = url('/album');
+      await read(uri);
+      restart();
+      expect(await read(uri), _png);
+      image = other;
+      headers[HttpHeaders.etagHeader] = '"v2"';
+      expect(await read(uri), other);
+      expect(methods, ['GET', 'GET', 'GET']);
+      expect(conditions, [null, '"v1"', '"v1"']);
+    });
+
+    test('HEAD compares time and size, accepts a digest, and falls back when unsupported', () async {
+      headers[HttpHeaders.cacheControlHeader] = 'max-age=0';
+      headers[HttpHeaders.lastModifiedHeader] = original;
+      final uri = url('/cover');
+      await read(uri);
+      expect(await read(uri), _png);
+      image = other; // Same timestamp but different length.
+      expect(await read(uri), other);
+      headers[HttpHeaders.lastModifiedHeader] = changed;
+      headers['repr-digest'] = 'sha-256=:one:';
+      expect(await read(uri), other);
+      headers['repr-digest'] = 'sha-256=:two:';
+      expect(await read(uri), other);
+      replies['/cover'] = [405, 200];
+      expect(await read(uri), other);
+      expect(methods, ['GET', 'HEAD', 'HEAD', 'GET', 'HEAD', 'GET', 'HEAD', 'GET', 'HEAD', 'GET']);
+    });
+
+    test('does not save relay URLs, no-store responses or malformed images', () async {
+      await read(url('/r/token/h/server/image'));
+      headers[HttpHeaders.cacheControlHeader] = 'no-store';
+      await read(url('/private'));
+      headers.clear();
+      image = utf8.encode('<html>Login</html>');
+      await read(url('/broken'));
+      expect(await folder.exists() ? await folder.list().length : 0, 0);
+    });
+
+    test('bounds disk use across restarts and refetches an evicted or damaged image', () async {
+      final first = url('/first');
+      final last = url('/last');
+      await read(first);
+      final file = File((await folder.list().single).path);
+      restart(budget: await file.length());
+      await read(last);
+      expect(await file.exists(), isFalse);
+      expect(await read(first), _png);
+      await file.writeAsBytes([0]);
+      expect(await read(first), _png);
+      expect(requests, ['/first', '/last', '/first', '/first']);
+      expect(await folder.list().length, 1);
+    });
+
+    test('a broken replacement does not displace a valid image and 404 retires it', () async {
+      headers[HttpHeaders.cacheControlHeader] = 'no-cache';
+      headers[HttpHeaders.lastModifiedHeader] = original;
+      final uri = url('/cover');
+      await read(uri);
+      headers[HttpHeaders.lastModifiedHeader] = changed;
+      image = utf8.encode('<html>Login</html>');
+      expect(await read(uri), _png);
+      replies['/cover'] = [404];
+      await expectLater(read(uri), throwsA(isA<NetworkImageLoadException>()));
+      expect(await folder.list().length, 0);
+    });
+
+    test('clearing while a download is in flight prevents late disk writes', () async {
+      final uri = url('/in-flight');
+      release = Completer<void>();
+      received = Completer<void>();
+      final result = read(uri);
+      try {
+        await received!.future.timeout(const Duration(seconds: 5));
+        expect(await artworkCache.clearArtwork(), isTrue);
+      } finally {
+        release!.complete();
+        release = null;
+      }
+      await result;
+      expect(await folder.exists(), isFalse);
+      await read(uri);
+      expect(requests, ['/in-flight', '/in-flight']);
+    });
+
+    Future<Uri> staleCover(WidgetTester tester) async {
+      final uri = url('/track');
+      headers[HttpHeaders.lastModifiedHeader] = original;
+      await tester.runAsync(() async {
+        await read(uri);
+        final file = File((await folder.list().single).path);
+        await file.setLastModified(DateTime.now().subtract(const Duration(days: 2)));
+      });
+      restart();
+      return uri;
+    }
+
+    testWidgets('an unavailable home leaves the last good artwork on screen and on disk', (tester) async {
+      final uri = await staleCover(tester);
+      replies[uri.path] = [503];
+      await show(tester, CoverArt(uri));
+      await waitForResponse(tester, 2);
+      await until(tester, () => decoded.evaluate().isNotEmpty);
+      expect(methods, ['GET', 'HEAD']);
+      expect(await tester.runAsync(() => folder.list().length), 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('stale artwork appears immediately and refreshes both sizes in place', (tester) async {
+      final uri = await staleCover(tester);
+      image = other;
+      headers[HttpHeaders.lastModifiedHeader] = changed;
+      final before = artworkCache.imageKey(uri);
+      release = Completer<void>();
+      try {
+        await show(tester, Row(children: [CoverArt(uri), CoverArt(uri, size: 96)]));
+        await until(tester, () => decoded.evaluate().length == 2 && methods.length == 2);
+        expect(methods, ['GET', 'HEAD']);
+      } finally {
+        release!.complete();
+        release = null;
+      }
+      await until(tester, () => artworkCache.imageKey(uri) != before && decoded.evaluate().length == 2);
+      expect(await tester.runAsync(() => read(uri)), other);
+      expect(methods, ['GET', 'HEAD', 'GET']);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+    testWidgets('Settings clears artwork independently and the next visit fetches a fresh frame', (tester) async {
+      final uri = url('/icon');
+      final music = File('${root.path}/pinned.flac');
+      await tester.runAsync(() => music.writeAsString('music'));
+      await show(tester, CoverArt(uri));
+      await until(tester, () => decoded.evaluate().isNotEmpty);
+      await show(tester, const Scaffold(body: ClearArtworkCache()));
+      await tester.tap(find.text('Clear artwork cache'));
+      await until(tester, () => find.text('Artwork cache cleared').evaluate().isNotEmpty);
+      expect(await tester.runAsync(folder.exists), isFalse);
+      expect(await tester.runAsync(() => music.readAsString()), 'music');
+      await show(tester, CoverArt(uri));
+      await until(tester, () => decoded.evaluate().isNotEmpty);
+      expect(requests, ['/icon', '/icon']);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  });
 
   for (final status in <int?>[503, null]) {
     testWidgets('a stationary cover recovers after ${status ?? "a dropped connection"}', (tester) async {

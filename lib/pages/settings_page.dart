@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_services.dart';
 import '../boolean_preference.dart';
+import '../cache/artwork_cache.dart';
 import '../cache/cache_store.dart';
 import '../cache/device_storage.dart';
 import 'diagnostics_page.dart';
@@ -106,6 +107,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           const Divider(),
           const _OfflineCache(),
+          const ClearArtworkCache(),
           const Divider(),
           SecondLineSettings(albums: _app.albumDetails, tracks: _app.trackDetails),
           const Divider(),
@@ -149,6 +151,24 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+class ClearArtworkCache extends StatelessWidget {
+  const ClearArtworkCache({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        title: const Text('Clear artwork cache'),
+        subtitle: const Text('Remove saved server icons and covers. Downloaded music stays on this device.'),
+        trailing: const Icon(Icons.delete_outline),
+        onTap: () async {
+          final cleared = await artworkCache.clearArtwork();
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(cleared ? 'Artwork cache cleared' : 'Could not clear the artwork cache'),
+          ));
+        },
+      );
 }
 
 class SecondLineSettings extends StatelessWidget {

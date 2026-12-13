@@ -12,6 +12,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'boolean_preference.dart';
+import 'cache/artwork_cache.dart';
 import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
@@ -161,6 +162,14 @@ class AppServices with AppPreferences {
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
+    artworkCache = ArtworkCache(
+      directory: getApplicationCacheDirectory,
+      resolveHome: (uri) {
+        final id = uri.pathSegments.elementAtOrNull(1);
+        final homes = instance.homes;
+        return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
+      },
+    );
     player.relay = instance.relay;
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
