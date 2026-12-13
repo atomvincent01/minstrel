@@ -15,21 +15,25 @@ class RendererRecovery {
   final MinstrelAudioHandler player;
   final RendererOutput Function(MediaRenderer) open;
   static const _outputKey = 'lastOutput';
+  String? _savedId;
   String _savedName = 'your last output';
+  bool _inCar = false;
+  StreamSubscription<void>? _waitingForPause;
   final notice = ValueNotifier<String?>(null);
   RendererOutput? _selected;
   Timer? _retry;
   Timer? _warn;
 
-  void start(SharedPreferences prefs, {QueueSnapshot? snapshot}) {
+  void start(SharedPreferences prefs, {QueueSnapshot? snapshot, Stream<bool>? carConnection}) {
     // Keep the stable UDN and a label for the dialog. Only discovery knows
     // the current address. An explicit local choice overrides old snapshots.
-    String? savedId;
     if (prefs.get(_outputKey) case [final String id, final String name] when id.isNotEmpty) {
-      savedId = id;
+      _savedId = id;
       if (name.isNotEmpty) _savedName = name;
     }
     Future<void> remember(String id, String name) async {
+      _savedId = id;
+      _savedName = name;
       try {
         if (!await prefs.setStringList(_outputKey, [id, name])) {
           debugPrint('Could not remember the selected output.');
@@ -39,13 +43,13 @@ class RendererRecovery {
       }
     }
 
-    player.restore(snapshot, outputId: savedId);
+    player.restore(snapshot, outputId: _savedId);
     final restoring = player.restoredOutputId;
-    if (savedId == null && restoring != null) unawaited(remember(restoring, _savedName));
+    if (_savedId == null && restoring != null) unawaited(remember(restoring, _savedName));
 
     void changed() {
       final out = player.output;
-      unawaited(remember(out.id, out.name));
+      if (!_inCar) unawaited(remember(out.id, out.name));
       _select();
     }
 
@@ -57,7 +61,23 @@ class RendererRecovery {
       if (player.output.isLocal && player.restoredOutputId == null) changed();
     });
     player.pendingRenderer.addListener(_select);
+    carConnection?.asyncMap(_carChanged).listen(null,
+        onError: (Object error) => debugPrint('Could not read the car connection: $error'));
     _select();
+  }
+
+  Future<void> _carChanged(bool connected) async {
+    if (_inCar == connected) return;
+    _inCar = connected;
+    _reset();
+    if (connected) {
+      // Detach without sending Stop to the home renderer. This also invalidates
+      // an outstanding read, even when the phone is still the current output.
+      await player.dropOutput();
+    } else if (player.output.isLocal && player.pendingRenderer.value == null) {
+      player.restoreOutput(_savedId);
+      _check();
+    }
   }
 
   void _select() {
@@ -70,6 +90,7 @@ class RendererRecovery {
   }
 
   void _check() {
+    if (_inCar) return;
     final pending = player.pendingRenderer.value;
     if (pending != null) {
       _schedule(pending.udn, pending.name);
@@ -77,6 +98,13 @@ class RendererRecovery {
     }
     final restoring = player.restoredOutputId;
     if (restoring != null) {
+      // The phone may still be playing as the car disconnects.
+      if (player.localPlaybackActive) {
+        _waitingForPause ??= player.playbackState.listen((_) {
+          if (!player.localPlaybackActive) _select();
+        });
+        return;
+      }
       _schedule(restoring, _savedName);
       return;
     }
@@ -105,7 +133,7 @@ class RendererRecovery {
   /// another controller edited its queue. Read the device again on return.
   void resumed() {
     final out = _selected;
-    if (out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
+    if (_inCar || out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
     final found = registry.renderer(out.id);
     if (found != null) unawaited(player.adopt(open(found)));
   }
@@ -156,6 +184,8 @@ class RendererRecovery {
   }
 
   void _reset() {
+    unawaited(_waitingForPause?.cancel());
+    _waitingForPause = null;
     _retry?.cancel();
     _retry = null;
     _warn?.cancel();

@@ -152,7 +152,6 @@ class AppServices with AppPreferences {
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;
-    if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
       // iOS may have taken back the sockets while the app was suspended.
@@ -173,7 +172,11 @@ class AppServices with AppPreferences {
     // on servers that are out of reach.
     final snapshot = await instance._restoreQueue();
     instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
-    instance.rendererRecovery.start(prefs, snapshot: snapshot);
+    final mobile = Platform.isIOS || Platform.isAndroid;
+    instance.rendererRecovery.start(prefs, snapshot: snapshot, carConnection: mobile
+        ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
+        : null);
+    if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     await instance._startDiscovery();
   }
 

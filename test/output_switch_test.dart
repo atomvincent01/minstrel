@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show ClientException;
+import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
@@ -72,11 +73,16 @@ class _Output extends Fake implements Output {
 }
 
 class _Phone extends _Output implements LocalOutput {
-  _Phone() : super('local');
+  _Phone({this.updates}) : super('local');
+
+  final StreamController<OutputState>? updates;
+  @override
+  Stream<OutputState> get states => updates?.stream ?? super.states;
 
   @override
   Future<void> pause() async {
     state = OutputState(index: state.index, position: state.position);
+    updates?.add(state);
   }
 }
 
@@ -168,8 +174,8 @@ void main() {
   late MinstrelAudioHandler player;
   late SharedPreferences prefs;
 
-  void createPlayer() {
-    phone = _Phone();
+  void createPlayer({StreamController<OutputState>? updates}) {
+    phone = _Phone(updates: updates);
     player = MinstrelAudioHandler(localOutput: phone);
   }
 
@@ -659,6 +665,117 @@ void main() {
     expect(player.output, same(first));
     expect(player.snapshot().index, 1);
     expect(fresh.releases, 1);
+  });
+
+  group('CarPlay and Android Auto', () {
+    late StreamController<bool> car;
+    late _Registry registry;
+    late _Renderer home;
+    late RendererRecovery recovery;
+
+    // Create the streams and renderer completers inside the widget clock.
+    void prepareCar() {
+      car = StreamController<bool>();
+      registry = _Registry();
+      home = _Renderer();
+      recovery = RendererRecovery(registry, player, open: (_) => home);
+    }
+
+    testWidgets('a car launch keeps the home choice across playback and a restart', (tester) async {
+      prepareCar();
+      final saved = QueueSnapshot(outputId: home.id, entries: carQueue, index: 1, position: Duration.zero);
+      registry.device = home.renderer;
+      car.add(true);
+      recovery.start(prefs, snapshot: saved, carConnection: car.stream);
+      await tester.pump();
+      await PhonePlayer(player).playItems(items, 1);
+      car.add(true);
+      registry.updates.add(null);
+      recovery.resumed();
+      await tester.pump(const Duration(minutes: 2));
+      expect(recovery.notice.value, isNull);
+      expect(home.reading.isCompleted, isFalse);
+      expect(phone.state.playing, isTrue);
+      final inCar = player.snapshot();
+      expect(inCar.outputId, phone.id);
+      await car.close();
+      await restart(registry);
+      final fresh = _Registry()..device = home.renderer;
+      home.answer.complete(nativeQueue);
+      RendererRecovery(fresh, player, open: (_) => home).start(prefs, snapshot: inCar);
+      await tester.pump(const Duration(seconds: 4));
+      expectCarQueueReady(home, Duration.zero);
+      await fresh.updates.close();
+      player.saveNow();
+    });
+
+    testWidgets('connecting closes an existing dialog and ignores the outstanding WiiM read', (tester) async {
+      prepareCar();
+      registry.device = home.renderer;
+      final saved = QueueSnapshot(outputId: home.id, entries: carQueue, index: 1, position: Duration.zero);
+      recovery.start(prefs, snapshot: saved, carConnection: car.stream);
+      await tester.pump(const Duration(seconds: 8));
+      expect(home.reading.isCompleted, isTrue);
+      expect(recovery.notice.value, home.name);
+      car.add(true);
+      await tester.pump();
+      expect(recovery.notice.value, isNull);
+      home.answer.complete(nativeQueue);
+      await tester.pump(const Duration(seconds: 15));
+      expect(player.output, same(phone));
+      expect(home.releases, 1);
+      expectNoTransfer(home);
+      car.add(false);
+      registry.device = null;
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 8));
+      expect(recovery.notice.value, isNotNull);
+      await recovery.disconnect();
+      expect(prefs.getStringList('lastOutput')?.first, phone.id);
+      registry.refreshing.complete();
+      await car.close();
+      await registry.updates.close();
+      player.saveNow();
+    });
+
+    testWidgets('leaving a playing WiiM alone and returning with a paused phone queue', (tester) async {
+      final updates = StreamController<OutputState>.broadcast();
+      createPlayer(updates: updates);
+      prepareCar();
+      const position = Duration(seconds: 23);
+      final first = _Renderer()
+        ..state = const OutputState(index: 1, playing: true, position: position)
+        ..answer.complete(carQueue);
+      registry.device = first.renderer;
+      recovery.start(prefs, carConnection: car.stream);
+      await player.switchOutput(first);
+      car.add(true);
+      await tester.pump();
+      expect(player.output, same(phone));
+      expectNoTransfer(first);
+      expect(first.releases, 1);
+      expect(phone.loads, 0);
+      expect(await PhonePlayer(player).resume(), isTrue);
+      updates.add(phone.state);
+      expect(phone.state.position, position);
+      expect(prefs.getStringList('lastOutput')?.first, first.id);
+      car.add(false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      expect(phone.state.playing, isTrue);
+      expect(home.reading.isCompleted, isFalse);
+      expect(recovery.notice.value, isNull);
+      home.answer.complete(nativeQueue);
+      await player.pause();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      expectCarQueueReady(home, position);
+      expect(player.snapshot().awaitingPlay, isTrue);
+      await updates.close();
+      await car.close();
+      await registry.updates.close();
+      player.saveNow();
+    });
   });
 
   testWidgets('a saved output survives a missing queue and late discovery, then follows the live WiiM', (tester) async {

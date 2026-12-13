@@ -336,12 +336,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Stream<OutputState> get outputStates => _output.states;
 
   bool get _loaded => _output.state.index >= 0;
+  bool get localPlaybackActive => _output.isLocal && (_output.state.playing || _output.state.buffering);
   int get _currentIndex => _loaded ? _output.state.index : _pendingIndex;
   String? get restoredOutputId => restoringOutput.value;
 
   QueueSnapshot snapshot() => QueueSnapshot(
         outputId: restoredOutputId ?? _output.id,
-        awaitingPlay: hasPendingQueue && _stagedFor == (restoredOutputId ?? _output.id),
+        awaitingPlay: _entries.isNotEmpty && _stagedFor == (restoredOutputId ?? _output.id),
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
@@ -375,11 +376,18 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     });
   }
 
+  /// After a drive the phone may still have the car queue loaded. Keep its
+  /// place for Play on the home output without starting a handoff.
+  void restoreOutput(String? id) {
+    restoringOutput.value = id == localOutput.id || id == '' ? null : id;
+    if (_output.isLocal && _loaded) _stagedFor = restoringOutput.value;
+  }
+
   /// Shows a saved queue without playing it. Older versions only recorded
   /// the output in the queue, which can lag behind a more recent choice.
   void restore(QueueSnapshot? snap, {String? outputId}) {
     final id = outputId ?? snap?.outputId;
-    restoringOutput.value = id == localOutput.id || id == '' ? null : id;
+    restoreOutput(id);
     if (snap == null || snap.entries.isEmpty) return;
     if (_shuffled) {
       _unshuffled = snap.unshuffled == null
@@ -389,7 +397,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _setEntries(snap.entries);
     _pendingIndex = snap.index;
     _pendingPosition = snap.position;
-    _stagedFor = snap.awaitingPlay && snap.outputId == id ? id : null;
+    // A drive can end with the app suspended. A phone queue saved while
+    // keeping a separate home choice should still wait for Play there.
+    final fromPhone = snap.outputId == localOutput.id && restoredOutputId != null;
+    _stagedFor = fromPhone || (snap.awaitingPlay && snap.outputId == id) ? id : null;
     _publish(_output.state);
   }
 
@@ -421,7 +432,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<bool> adopt(Output out, {bool userSelected = false}) async {
     final previous = _output;
     final pending = pendingRenderer.value;
-    if ((!userSelected && connectingRenderer) || (pending?.udn ?? restoredOutputId ?? previous.id) != out.id ||
+    if ((!userSelected && connectingRenderer) || (pending == null && localPlaybackActive) ||
+        (pending?.udn ?? restoredOutputId ?? previous.id) != out.id ||
         (pending != null && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) ||
         identical(out, previous)) {
       if (!identical(out, previous)) _release(out);
@@ -440,7 +452,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       final before = _entries;
       final selecting = userSelected || pending != null;
       final attached = await _prepareOutput(out, follow: !native, userSelected: selecting,
-          probeOnly: hasPendingQueue && _stagedFor == out.id);
+          probeOnly: _entries.isNotEmpty && _stagedFor == out.id);
       if (_outputRequest != request || (previous.isLocal && restoredOutputId != out.id)) return false;
       if (!identical(before, _entries)) return false;
       if (selecting && _deferSwitch(out)) return false;
@@ -448,9 +460,15 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         throw StateError('The native queue on ${previous.name} is unavailable.');
       }
       final position = _loaded ? previous.state.position : _pendingPosition;
+      final index = _currentIndex;
+      if (previous.isLocal && _loaded) {
+        if (localPlaybackActive) return false;
+        await previous.clear();
+        if (_outputRequest != request || !identical(before, _entries)) return false;
+      }
       _leftOutSwitch = null;
       skipped = needRelay = const [];
-      _showQueue(out, attached ?? _entries, attached == null ? _currentIndex : -1, position);
+      _showQueue(out, attached ?? _entries, attached == null ? index : -1, position);
       return true;
     } catch (error) {
       if (userSelected || (error is! Exception && error is! StateError)) rethrow;
@@ -733,7 +751,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
           .whenComplete(() => _release(cleanup)));
     }
     if (next.isLocal) restoringOutput.value = null;
-    if (next.id == restoredOutputId) {
+    if (next.id == restoredOutputId && !localPlaybackActive) {
       if (selected != null) _outputRequest = null;
       await adopt(next);
       return;
@@ -1221,6 +1239,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (!_loaded && _entries.isNotEmpty) return _loadPending();
+    if (_loaded && restoredOutputId != null) {
+      _outputRequest = null;
+      restoringOutput.value = null;
+    }
     await _output.play();
   }
 

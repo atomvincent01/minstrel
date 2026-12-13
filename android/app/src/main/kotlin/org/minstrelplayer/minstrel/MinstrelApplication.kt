@@ -12,6 +12,8 @@ import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.car.app.connection.CarConnection
+import androidx.lifecycle.Observer
 import com.ryanheise.audioservice.AudioServicePlugin
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -56,11 +58,31 @@ class MinstrelApplication : Application() {
                     else -> result.notImplemented()
                 }
             }
+        carConnectionChannel(engine.dartExecutor.binaryMessenger)
         volumeChannels(engine.dartExecutor.binaryMessenger)
         storageChannel(engine.dartExecutor.binaryMessenger)
         // Channels first, then Dart: main() asks for the lock straight away.
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(AudioServicePlugin.getFlutterEngineId(), engine)
+    }
+
+    /** Android Auto can connect while only the playback service is running. */
+    private fun carConnectionChannel(messenger: BinaryMessenger) {
+        val type = CarConnection(this).type
+        EventChannel(messenger, "org.minstrelplayer/carConnection").setStreamHandler(object : EventChannel.StreamHandler {
+            private var observer: Observer<Int>? = null
+
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
+                val listener = Observer<Int> { events.success(it == CarConnection.CONNECTION_TYPE_PROJECTION) }
+                observer = listener
+                type.observeForever(listener)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                observer?.let { type.removeObserver(it) }
+                observer = null
+            }
+        })
     }
 
     /**
