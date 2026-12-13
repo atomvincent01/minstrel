@@ -132,6 +132,7 @@ class MiniPlayer extends StatelessWidget {
                       ),
                     ],
                   );
+                  const edge = 2.0;
                   const output = OutputButton(showName: true);
                   const controls = PlaybackControls(compact: true);
                   return Column(
@@ -146,11 +147,12 @@ class MiniPlayer extends StatelessWidget {
                             final v = dur == null || dur.inMilliseconds == 0
                                 ? 0.0
                                 : (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0);
-                            return LinearProgressIndicator(value: v, minHeight: 2);
+                            return LinearProgressIndicator(value: v, minHeight: edge);
                           },
                         ),
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        // Count the progress line as the top inset.
+                        padding: EdgeInsets.fromLTRB(12, seek ? edge : 0, 12, edge),
                         child: narrow
                             ? Column(
                                 mainAxisSize: MainAxisSize.min,

@@ -52,6 +52,8 @@ class PlayerShortcut extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TextButton(
+    // Let the mini player set the vertical spacing, even for a two-line name.
+    style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
     onPressed: onPressed,
     child: Column(
       mainAxisSize: MainAxisSize.min,
