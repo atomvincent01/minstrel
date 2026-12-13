@@ -1,5 +1,4 @@
 import AVFoundation
-import Darwin
 import Flutter
 import MediaPlayer
 import UIKit
@@ -19,44 +18,7 @@ import UIKit
     CarPlayBridge.shared.attach(engine.binaryMessenger)
     SystemVolume.shared.attach(engine.binaryMessenger)
     DeviceStorage.shared.attach(engine.binaryMessenger)
-    FlutterMethodChannel(name: "org.minstrelplayer/lan", binaryMessenger: engine.binaryMessenger)
-      .setMethodCallHandler { call, result in
-        guard call.method == "prefixes" else { result(FlutterMethodNotImplemented); return }
-        result(Self.lanPrefixes())
-      }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
-  }
-
-  /// IPv4 addresses and prefix lengths on active Wi-Fi and Ethernet interfaces.
-  private static func lanPrefixes() -> [String: Int] {
-    var interfaces: UnsafeMutablePointer<ifaddrs>?
-    guard getifaddrs(&interfaces) == 0, let head = interfaces else { return [:] }
-    defer { freeifaddrs(head) }
-
-    var prefixes: [String: Int] = [:]
-    let active = UInt32(IFF_UP | IFF_RUNNING)
-    var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-    for entry in sequence(first: head, next: { $0.pointee.ifa_next }) {
-      let interface = entry.pointee
-      guard interface.ifa_flags & active == active,
-        interface.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
-        String(cString: interface.ifa_name).hasPrefix("en"),
-        let address = interface.ifa_addr, Int32(address.pointee.sa_family) == AF_INET,
-        let mask = interface.ifa_netmask
-      else { continue }
-
-      let bits = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
-        UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
-      }
-      let prefix = bits.nonzeroBitCount
-      guard (~bits).leadingZeroBitCount == prefix else { continue }
-      guard getnameinfo(
-        address, socklen_t(address.pointee.sa_len), &host, socklen_t(INET_ADDRSTRLEN),
-        nil, 0, NI_NUMERICHOST
-      ) == 0 else { continue }
-      prefixes[String(cString: host)] = prefix
-    }
-    return prefixes
   }
 }
 

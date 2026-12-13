@@ -46,10 +46,6 @@ void main() {
     await registry.start();
     await waitUntilListed();
     expect(listed(), isTrue);
-    final library = registry.lanServers.singleWhere((s) => s.device.location == description);
-    expect(await registry.confirmServer(library), isTrue);
-    await registry.addManual(description);
-    expect(registry.lanServers.any((s) => s.udn == library.udn), isFalse);
   });
 
   test('keeps devices it finds for the next start', () async {

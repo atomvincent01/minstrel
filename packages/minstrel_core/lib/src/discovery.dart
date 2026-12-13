@@ -116,22 +116,6 @@ class DeviceRegistry {
   List<MediaRenderer> get renderers =>
       _renderers.values.toList()..sort((a, b) => a.name.compareTo(b.name));
 
-  /// Only devices discovered directly, excluding launchpads and manual VPN URLs.
-  Iterable<MediaServer> get lanServers => _servers.values.where((s) => !_manual.contains(s.device.location));
-
-  static UpnpService? _directory(UpnpDevice device) => device.isMediaServer ? device.service('ContentDirectory') : null;
-
-  /// A different network can reuse the same address. A HEAD response alone
-  /// cannot establish that the saved library is still there.
-  Future<bool> confirmServer(MediaServer server) async {
-    try {
-      final devices = await UpnpDevice.fetch(_http, server.device.location);
-      return devices.any((d) => d.udn == server.udn && _directory(d) != null);
-    } on Exception {
-      return false;
-    }
-  }
-
   /// The OS blocked discovery; on Apple platforms the user must allow
   /// Local Network access in Settings.
   bool get localNetworkDenied => _ssdp.localNetworkDenied;
@@ -168,7 +152,7 @@ class DeviceRegistry {
       try {
         var isServer = false;
         for (final d in await UpnpDevice.fetch(_http, location)) {
-          final cd = _directory(d);
+          final cd = d.isMediaServer ? d.service('ContentDirectory') : null;
           if (cd != null) {
             isServer = true;
             found[d.udn] = MediaServer(d, ContentDirectory(_soap, cd), via: homeName, homeId: homeId);
@@ -352,10 +336,12 @@ class DeviceRegistry {
       final devices = await UpnpDevice.fetch(_http, location);
       var changed = false;
       for (final d in devices) {
-        final cd = _directory(d);
-        if (cd != null) {
-          _servers[d.udn] = MediaServer(d, ContentDirectory(_soap, cd));
-          changed = true;
+        if (d.isMediaServer) {
+          final cd = d.service('ContentDirectory');
+          if (cd != null) {
+            _servers[d.udn] = MediaServer(d, ContentDirectory(_soap, cd));
+            changed = true;
+          }
         }
       }
       // A renderer's AVTransport and OpenHome services may sit on separate

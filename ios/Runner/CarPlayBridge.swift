@@ -22,18 +22,12 @@ struct CarNode {
 }
 
 /// The channel to the Dart car library (lib/car/carplay.dart).
-final class CarPlayBridge: NSObject, FlutterStreamHandler {
+final class CarPlayBridge {
   static let shared = CarPlayBridge()
 
   private var channel: FlutterMethodChannel?
   private var ready = false
   private var waiting: [() -> Void] = []
-  private var connectionEvents: FlutterEventSink?
-  var connected = false {
-    didSet {
-      if connected != oldValue { connectionEvents?(connected) }
-    }
-  }
 
   /// Called with the id of a list whose contents changed: "" for the tabs.
   var onChanged: ((String) -> Void)?
@@ -43,8 +37,6 @@ final class CarPlayBridge: NSObject, FlutterStreamHandler {
   var onModes: (() -> Void)?
 
   func attach(_ messenger: FlutterBinaryMessenger) {
-    FlutterEventChannel(name: "org.minstrelplayer/carConnection", binaryMessenger: messenger)
-      .setStreamHandler(self)
     let channel = FlutterMethodChannel(name: "org.minstrelplayer/carplay", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self else { return }
@@ -68,18 +60,6 @@ final class CarPlayBridge: NSObject, FlutterStreamHandler {
       }
     }
     self.channel = channel
-  }
-
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-    connectionEvents = events
-    // The car scene can precede Dart, including a launch without the phone screen.
-    events(connected)
-    return nil
-  }
-
-  func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    connectionEvents = nil
-    return nil
   }
 
   func call(_ method: String, _ arguments: Any? = nil, done: @escaping (Any?) -> Void) {

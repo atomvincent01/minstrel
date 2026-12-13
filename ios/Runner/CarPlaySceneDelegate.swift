@@ -15,7 +15,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     _ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController
   ) {
     interface = interfaceController
-    bridge.connected = true
     bridge.onChanged = { [weak self] id in self?.changed(id) }
     bridge.onModes = { [weak self] in self?.showModes() }
     showModes()
@@ -28,7 +27,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController
   ) {
-    bridge.connected = false
     bridge.onChanged = nil
     bridge.onModes = nil
     interface = nil
