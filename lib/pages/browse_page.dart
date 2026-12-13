@@ -687,52 +687,27 @@ class ItemTile extends StatelessWidget {
       );
 
   Widget _buildRow(BuildContext context, Widget? _) {
-    final theme = Theme.of(context);
     final choice = playlistChoice;
     // Title only by default: listeners asked to fit more tracks on a phone screen.
     final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
-    final tile = ListTile(
+    final tile = TrackTile(
       dense: true,
-      visualDensity: VisualDensity.compact,
-      // Tint only the background so track details retain their normal contrast.
-      tileColor: choice?.checked == true
-          ? theme.colorScheme.primary.withValues(alpha: 0.14)
-          : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
-      minLeadingWidth: 0,
-      horizontalTitleGap: 8,
-      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (showArtwork && item.isAudio)
-          Stack(children: [
-            CoverArt(item.albumArt, size: 32),
-            if (playing) const Positioned.fill(child: PlayingBars()),
-          ]),
-        SizedBox(
-          width: 24,
-          child: Text(
-            item.trackNumber?.toString() ?? '',
-            textAlign: TextAlign.right,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-          ),
-        ),
-      ]),
-      title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
-      subtitle: details.isEmpty
-          ? null
-          : Text(details, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (playing && !showArtwork)
-          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
-        Text(formatDuration(item.duration), style: theme.textTheme.bodySmall),
-        if (choice != null)
-          Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
-        else IconButton(
-          tooltip: 'More',
-          icon: const Icon(Icons.more_vert),
-          visualDensity: VisualDensity.compact,
-          onPressed: onMore,
-        ),
-      ]),
+      title: item.title,
+      subtitle: details.isEmpty ? null : details,
+      number: item.trackNumber,
+      artUri: item.albumArt,
+      duration: item.duration,
+      showArtwork: showArtwork && item.isAudio,
+      playing: playing,
+      checked: choice?.checked == true,
+      action: choice != null
+          ? Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
+          : IconButton(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert),
+              visualDensity: VisualDensity.compact,
+              onPressed: onMore,
+            ),
       enabled: choice == null ? enabled : choice.toggle != null,
       onTap: choice == null ? onTap : choice.toggle,
       onLongPress: choice == null ? onMore : null,

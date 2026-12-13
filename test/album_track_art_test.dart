@@ -7,6 +7,7 @@ import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/pages/browse_page.dart';
+import 'package:minstrel/pages/now_playing_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -45,6 +46,22 @@ class _Directory extends Fake implements ContentDirectory {
 
 class _Player extends LibraryTestPlayer {
   final requests = <(List<String>, int)>[];
+  (int, int)? moved;
+  int? removed;
+
+  @override
+  Future<void> moveQueueItem(int from, int to) async {
+    moved = (from, to);
+  }
+
+  @override
+  Future<void> removeQueueItemAt(int index) async {
+    removed = index;
+    loadTracks((entries.toList()..removeAt(index)).map((e) => e.item));
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async => report(index);
 
   @override
   List<DidlItem> get needRelay => const [];
@@ -293,6 +310,68 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, 'Kürzlich. gehört');
     expect(find.text('First'), findsOneWidget);
+  });
+
+  testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
+    final player = services.player;
+    final first = directory.tracks.first as DidlItem;
+    final second = directory.tracks[1] as DidlItem;
+    player.loadTracks([first, second, first]);
+    player.report(2, playing: false);
+    addTearDown(() {
+      player.loadTracks(const []);
+      player.moved = null;
+      player.removed = null;
+    });
+    addTearDown(() => services.trackArtwork.setEnabled(false));
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await tester.tap(find.byTooltip('Queue'));
+    await tester.pumpAndSettle();
+
+    Finder row(int number) => find.widgetWithText(ListTile, '$number');
+    final bars = find.byType(PlayingBars);
+    final active = find.ancestor(of: bars, matching: find.byType(ListTile));
+    expect(find.byType(CoverArt), findsNothing);
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+    expect(tester.element(active), tester.element(row(3)));
+    expect(tester.widget<ListTile>(row(1)).tileColor, isNull);
+    final primary = Theme.of(tester.element(active)).colorScheme.primary;
+    expect(tester.widget<ListTile>(row(3)).tileColor, primary.withValues(alpha: 0.08));
+    expect(find.byIcon(Icons.drag_handle), findsNWidgets(2));
+    expect(find.descendant(of: active, matching: find.byIcon(Icons.drag_handle)), findsNothing);
+
+    await services.trackArtwork.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(CoverArt), findsNWidgets(3));
+    final cover = find.descendant(of: active, matching: find.byType(CoverArt));
+    expect(tester.getRect(bars), tester.getRect(cover));
+    expect(tester.widget<CoverArt>(cover).uri, first.albumArt);
+    await tester.tap(find.text('Second'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.element(active), tester.element(row(2)));
+    expect(tester.widget<CoverArt>(cover).uri, second.albumArt);
+    expect(find.descendant(of: bars, matching: find.byType(CustomPaint)), findsOneWidget);
+    expect(tester.widget<ListTile>(row(3)).tileColor, isNull);
+
+    player.report(1, state: AudioProcessingState.buffering);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.hourglass_empty_rounded), findsOneWidget);
+    player.report(1, state: AudioProcessingState.completed);
+    await tester.pumpAndSettle();
+    expect(bars, findsNothing);
+    expect(tester.widget<ListTile>(row(2)).tileColor, isNull);
+    expect(find.descendant(of: row(2), matching: find.byIcon(Icons.drag_handle)), findsNothing);
+
+    final list = tester.widget<ReorderableListView>(find.byType(ReorderableListView));
+    list.onReorderItem!(0, 2);
+    expect(player.moved, (0, 2));
+    await tester.drag(row(3), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(player.removed, 2);
+    expect(row(3), findsNothing);
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.byType(CoverArt), findsNWidgets(2));
   });
 
   testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {

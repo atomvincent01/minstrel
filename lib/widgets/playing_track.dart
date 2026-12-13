@@ -7,6 +7,7 @@ import 'package:rxdart/rxdart.dart';
 
 import '../app_services.dart';
 import '../cache/cache_store.dart';
+import 'cover_art.dart';
 
 /// One subscription per list, independent of the output and of position ticks.
 class PlayingTrackList extends StatefulWidget {
@@ -31,11 +32,7 @@ class _PlayingTrackListState extends State<PlayingTrackList> {
       final index = state.queueIndex;
       final entries = _player.entries;
       if (index == null || index < 0 || index >= entries.length) return null;
-      final phase = switch (state.processingState) {
-        AudioProcessingState.ready => state.playing ? _Phase.playing : _Phase.paused,
-        AudioProcessingState.loading || AudioProcessingState.buffering => _Phase.buffering,
-        _ => null,
-      };
+      final phase = _phaseOf(state);
       return phase == null ? null : (entries[index].item, phase);
     },
   ).distinct();
@@ -45,13 +42,19 @@ class _PlayingTrackListState extends State<PlayingTrackList> {
     stream: _playing,
     builder: (_, snapshot) {
       final current = snapshot.data;
-      return _TrackStatus(
-        phase: current?.$2,
+      return TrackStatus._(
+        current?.$2,
         child: widget.builder(_playingIndex(widget.tracks, current?.$1)),
       );
     },
   );
 }
+
+_Phase? _phaseOf(PlaybackState state) => switch (state.processingState) {
+  AudioProcessingState.ready => state.playing ? _Phase.playing : _Phase.paused,
+  AudioProcessingState.loading || AudioProcessingState.buffering => _Phase.buffering,
+  _ => null,
+};
 
 enum _Phase {
   playing('Now playing', Icons.play_arrow_rounded),
@@ -65,12 +68,18 @@ enum _Phase {
 
 // The active marker shares the list's subscription, including when its row
 // stays the same but the output pauses, resumes or starts buffering.
-class _TrackStatus extends InheritedWidget {
-  const _TrackStatus({required this.phase, required super.child});
-  final _Phase? phase;
+class TrackStatus extends InheritedWidget {
+  const TrackStatus._(this._phase, {required super.child});
+  final _Phase? _phase;
+
+  // The queue already knows the exact occurrence, even for repeated tracks.
+  factory TrackStatus.queue(PlaybackState? state, {required Widget Function(int? activeIndex) builder}) {
+    final phase = state == null ? null : _phaseOf(state);
+    return TrackStatus._(phase, child: builder(phase == null ? null : state?.queueIndex));
+  }
 
   @override
-  bool updateShouldNotify(_TrackStatus oldWidget) => phase != oldWidget.phase;
+  bool updateShouldNotify(TrackStatus oldWidget) => _phase != oldWidget._phase;
 }
 
 // Prefer the actual row, then its server occurrence. Only fall back to the
@@ -108,6 +117,83 @@ Iterable<String> _audioKeys(DidlItem item) => item.resources
     .where((r) => r.mimeType?.startsWith('audio/') ?? true)
     .map((r) => CacheStore.keyFor(r.uri)).nonNulls;
 
+/// Shared track presentation. Each list owns its actions and numbering.
+class TrackTile extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final int? number;
+  final Uri? artUri;
+  final Duration? duration;
+  final bool showArtwork;
+  final bool playing;
+  final bool checked;
+  final bool dense;
+  final bool enabled;
+  final Widget action;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  const TrackTile({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.number,
+    required this.artUri,
+    required this.duration,
+    required this.showArtwork,
+    required this.playing,
+    required this.action,
+    required this.onTap,
+    required this.onLongPress,
+    this.checked = false,
+    this.dense = false,
+    this.enabled = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      dense: dense,
+      visualDensity: dense ? VisualDensity.compact : null,
+      // Tint only the background so track details retain their normal contrast.
+      tileColor: checked
+          ? theme.colorScheme.primary.withValues(alpha: 0.14)
+          : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
+      minLeadingWidth: 0,
+      horizontalTitleGap: 8,
+      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (showArtwork)
+          Stack(children: [
+            CoverArt(artUri, size: 32),
+            if (playing) const Positioned.fill(child: PlayingBars()),
+          ]),
+        ConstrainedBox(
+          constraints: BoxConstraints(minWidth: dense ? 24 : 32),
+          child: Text(
+            number?.toString() ?? '',
+            maxLines: 1,
+            textAlign: TextAlign.right,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ),
+      ]),
+      title: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
+          style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
+      subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (playing && !showArtwork)
+          const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
+        Text(formatDuration(duration), style: theme.textTheme.bodySmall),
+        action,
+      ]),
+      enabled: enabled,
+      onTap: onTap,
+      onLongPress: onLongPress,
+    );
+  }
+}
+
 /// A visual playback indicator, independent of the audio signal.
 class PlayingBars extends StatefulWidget {
   const PlayingBars({super.key});
@@ -123,7 +209,7 @@ class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStat
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _phase = context.dependOnInheritedWidgetOfExactType<_TrackStatus>()?.phase ?? _Phase.playing;
+    _phase = context.dependOnInheritedWidgetOfExactType<TrackStatus>()?._phase ?? _Phase.playing;
     if (_phase != _Phase.playing || MediaQuery.disableAnimationsOf(context)) {
       _controller.stop();
     } else if (!_controller.isAnimating) {

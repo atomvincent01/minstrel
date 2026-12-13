@@ -10,6 +10,7 @@ import '../playback/system_volume.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/format_chip.dart';
 import '../widgets/output_picker.dart';
+import '../widgets/playing_track.dart';
 import '../widgets/track_info.dart';
 
 class NowPlayingPage extends StatelessWidget {
@@ -366,69 +367,67 @@ class _QueuePage extends StatelessWidget {
           ),
         ],
       ),
-      body: StreamBuilder<PlaybackState>(
-        stream: player.playbackState,
-        builder: (context, s) {
-          final current = s.data?.queueIndex;
-          return StreamBuilder<List<MediaItem>>(
-            stream: player.queue,
-            builder: (context, q) {
-              final items = q.data ?? const [];
-              return ReorderableListView.builder(
-                buildDefaultDragHandles: false,
-                itemCount: items.length,
-                onReorderItem: player.moveQueueItem,
-                itemBuilder: (context, i) {
-                  final item = items[i];
-                  final playing = i == current;
-                  return Dismissible(
-                    key: ObjectKey(item),
-                    direction: DismissDirection.endToStart,
-                    background: Container(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.only(right: 24),
-                      child: const Icon(Icons.delete_outline),
-                    ),
-                    onDismissed: (_) => player.removeQueueItemAt(i),
-                    child: ListTile(
-                      selected: playing,
-                      leading: SizedBox(
-                        width: 32,
-                        child: Center(child: playing ? const Icon(Icons.graphic_eq) : Text('${i + 1}')),
-                      ),
-                      title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: Text(
-                        item.displaySubtitle ?? item.artist ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(formatDuration(item.duration)),
-                          // The playing track stays where it is.
-                          playing
-                              ? const SizedBox(width: 48)
-                              : ReorderableDragStartListener(
-                                  index: i,
-                                  child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
-                                ),
-                        ],
-                      ),
-                      onTap: () => player.skipToQueueItem(i),
-                      onLongPress: () {
-                        final entries = player.entries;
-                        if (i < entries.length) {
-                          showTrackInfo(context, entries[i].item, resource: entries[i].resource);
-                        }
-                      },
-                    ),
-                  );
-                },
-              );
-            },
-          );
+      body: ValueListenableBuilder<bool>(
+        valueListenable: AppServices.instance.trackArtwork,
+        builder: (_, showArtwork, _) => StreamBuilder<PlaybackState>(
+          stream: player.playbackState,
+          initialData: player.playbackState.value,
+          builder: (_, state) => TrackStatus.queue(
+            state.data,
+            builder: (activeIndex) => StreamBuilder<List<MediaItem>>(
+              stream: player.queue,
+              initialData: player.queue.value,
+              builder: (_, snapshot) {
+                final items = snapshot.data ?? const [];
+                return ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  itemCount: items.length,
+                  onReorderItem: player.moveQueueItem,
+                  itemBuilder: (context, i) => _row(context, items[i], i,
+                      showArtwork: showArtwork, current: i == state.data?.queueIndex, playing: i == activeIndex),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, MediaItem item, int index,
+      {required bool showArtwork, required bool current, required bool playing}) {
+    final player = AppServices.instance.player;
+    return Dismissible(
+      key: ObjectKey(item),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        color: Theme.of(context).colorScheme.errorContainer,
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 24),
+        child: const Icon(Icons.delete_outline),
+      ),
+      onDismissed: (_) => player.removeQueueItemAt(index),
+      child: TrackTile(
+        title: item.title,
+        subtitle: item.displaySubtitle ?? item.artist,
+        number: index + 1,
+        artUri: item.artUri,
+        duration: item.duration,
+        showArtwork: showArtwork,
+        playing: playing,
+        // The current entry stays put even while playback is idle.
+        action: current
+            ? const SizedBox(width: 48)
+            : ReorderableDragStartListener(
+                index: index,
+                child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
+              ),
+        onTap: () => player.skipToQueueItem(index),
+        onLongPress: () {
+          final entries = player.entries;
+          if (index < entries.length) {
+            showTrackInfo(context, entries[index].item, resource: entries[index].resource);
+          }
         },
       ),
     );
