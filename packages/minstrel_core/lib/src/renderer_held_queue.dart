@@ -117,6 +117,7 @@ class RendererHeldQueue implements RendererQueue {
   RendererStatus _last = RendererStatus.idle;
 
   List<QueueEntry> _queue = [];
+  bool _importedQueue = false;
   int _base = 0; // queue index of the renderer's first track
   final List<int> _ids = []; // renderer ids for _queue[_base...]
   int _index = -1;
@@ -144,6 +145,11 @@ class RendererHeldQueue implements RendererQueue {
   RendererStatus get current => _last;
   @override
   List<QueueEntry> get queue => List.unmodifiable(_queue);
+
+  /// The last attachment used the renderer's list instead of a saved queue
+  /// or a confirmed handoff.
+  bool get importedQueue => _importedQueue;
+
   @override
   int get index => _index;
   /// Confirms the occurrence a handoff started, including after native shuffle.
@@ -168,6 +174,7 @@ class RendererHeldQueue implements RendererQueue {
     _generation++; // stop any fill in progress before queueing behind it
     return _serial(() async {
       _queue = List.of(entries);
+      _importedQueue = false;
       _shuffle = shuffle ?? _shuffle;
       if (_queue.isEmpty) return backend.stop();
       await _load(startIndex.clamp(0, _queue.length - 1), onPlayRequested: onPlayRequested);
@@ -222,6 +229,7 @@ class RendererHeldQueue implements RendererQueue {
           _queue = [for (final e in list) queueEntryFromMetadata(e.uri, e.metadata)];
           _base = 0;
         }
+        _importedQueue = handoff == null && base < 0;
         _ids
           ..clear()
           ..addAll(list.map((e) => e.id));

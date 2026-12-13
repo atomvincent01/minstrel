@@ -81,8 +81,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// periodically during playback.
   void Function(QueueSnapshot)? onSnapshot;
 
-  /// Receives tracks played by this device for the offline cache.
-  /// Following a network player must not start a second download here.
+  /// Receives tracks played from Minstrel's queue on any output for the offline cache.
   void Function(QueueEntry)? onPlayed;
 
   /// A copy held on this device, served to a renderer through the relay,
@@ -90,6 +89,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Null when there is none, or when the relay is not open.
   DidlResource? Function(DidlResource wanted, List<ProtocolInfo> sinks)? copyForRenderer;
   String? _noted;
+  bool _followingRendererQueue = false;
   Timer? _saveTimer;
   DateTime _savedAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _savedIndex = -1;
@@ -342,6 +342,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   QueueSnapshot snapshot() => QueueSnapshot(
         outputId: restoredOutputId ?? _output.id,
         awaitingPlay: _entries.isNotEmpty && _stagedFor == (restoredOutputId ?? _output.id),
+        followingRendererQueue: _followingRendererQueue,
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
@@ -395,6 +396,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
           ? List.of(snap.entries)
           : [for (final i in snap.unshuffled!) snap.entries[i]];
     }
+    _followingRendererQueue = snap.followingRendererQueue;
     _setEntries(snap.entries);
     _pendingIndex = snap.index;
     _pendingPosition = snap.position;
@@ -469,7 +471,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       }
       _leftOutSwitch = null;
       skipped = needRelay = const [];
-      _showQueue(out, attached ?? _entries, attached == null ? index : -1, position);
+      _showQueue(out, _entries, index, position, attached: attached);
       return true;
     } catch (error) {
       if (userSelected || (error is! Exception && error is! StateError)) rethrow;
@@ -513,6 +515,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> _loadOutput(Output out, List<QueueEntry> entries, int index,
       {Duration position = Duration.zero, bool fresh = false, Duration Function()? handoffPosition}) async {
+    if (identical(out, _output)) _followingRendererQueue = false;
     if (out is! RendererOutput) return out.load(entries, index, position: position);
     final nativeShuffle = _shuffled && (fresh ? out.nativeShuffle : await out.prepareNativeShuffle());
     // A transferred queue may already be shuffled. Upload its original
@@ -668,6 +671,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> clearQueue() async {
     _pendingIndex = -1;
+    _followingRendererQueue = false;
     _stagedFor = null;
     _setEntries(const []);
     await _output.clear();
@@ -840,7 +844,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       _leftOutSwitch = null;
       if (transfer == null) {
         skipped = needRelay = const [];
-        _showQueue(next, attached ?? _entries, attached == null ? index : -1, position);
+        _showQueue(next, _entries, index, position, attached: attached);
       } else {
         final resume = playing && (!wiim || handoff);
         _stagedFor = bringingQueue && !playing ? next.id : null;
@@ -977,7 +981,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     if (play && r.entries.isNotEmpty) await _loadOutput(out, r.entries, r.index, position: position);
   }
 
-  void _showQueue(Output out, List<QueueEntry> entries, int pending, Duration position) {
+  void _showQueue(Output out, List<QueueEntry> entries, int pending, Duration position,
+      {List<QueueEntry>? attached}) {
     final previous = _output;
     final changed = !identical(out, previous);
     if (changed) {
@@ -985,10 +990,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       _output = out;
       _lastIndex = -1;
     }
-    _pendingIndex = pending;
+    // A matching saved queue keeps its origin across reconnections.
+    _followingRendererQueue = attached != null && out is RendererOutput &&
+        (out.importedQueue || _followingRendererQueue);
+    _pendingIndex = attached == null ? pending : -1;
     _pendingPosition = position;
     if (_stagedFor != out.id) _stagedFor = null;
-    _setEntries(entries);
+    _setEntries(attached ?? entries);
     _publish(out.state, refreshItem: true);
     if (!changed) return;
     _listen();
@@ -1128,7 +1136,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     // Only once it is really playing: a track skipped past is not one
     // anybody wants kept on the phone.
-    if (out.isLocal && hasItem && at == null && active) {
+    if (!_followingRendererQueue && hasItem && at == null && active) {
       final started = _entries[index];
       final id = started.resource.uri.toString();
       if (_noted != id) {
