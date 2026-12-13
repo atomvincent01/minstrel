@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -245,6 +247,32 @@ class _OfflineCacheState extends State<_OfflineCache> {
               'away from home and when home can\'t be reached.'),
           onChanged: (v) => v ? _turnOn() : _turnOff(context),
         ),
+        if (on && (Platform.isIOS || Platform.isAndroid)) ...[
+          ListTile(
+            title: const Text('Preload upcoming tracks'),
+            subtitle: const Text('Save the next tracks on Wi-Fi to help with connection gaps. '
+                'Applies to new queues on this device.'),
+            trailing: DropdownButton<int>(
+              value: _app.preloadTracks,
+              items: [
+                const DropdownMenuItem(value: 0, child: Text('Off')),
+                for (var count = 1; count <= 3; count++)
+                  DropdownMenuItem(value: count, child: Text('$count')),
+              ],
+              onChanged: (count) async {
+                if (count == null) return;
+                await _app.setPreloadTracks(count);
+                if (mounted) setState(() {});
+              },
+            ),
+          ),
+          if (_app.preloadTracks > 0)
+            PreferenceSwitch(
+              preference: _app.preloadCellular,
+              title: 'Also preload on cellular',
+              subtitle: 'This can use a lot of mobile data, especially with lossless music.',
+            ),
+        ],
         ListTile(
           title: Text('Room for music', style: dim),
           subtitle: Column(

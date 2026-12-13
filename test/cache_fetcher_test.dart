@@ -73,6 +73,10 @@ void main() {
 
   tearDown(() async {
     fetcher.close();
+    // Let an in-flight transfer and its queued writes finish before
+    // removing the directory. A closed fetcher starts no new work.
+    await fetcher.pump();
+    await fetcher.saved;
     await proxy.close();
     await root.delete(recursive: true);
   });
@@ -362,6 +366,123 @@ void main() {
       final e = fetcher.estimate([item(res('a.flac'))]);
       expect(e.bytes, 0);
       expect(e.unknown, 1);
+    });
+  });
+
+  group('preloading', () {
+    QueueEntry queued(String path) {
+      final r = res(path);
+      return QueueEntry(item(r), r);
+    }
+
+    test('nearest first, transient, at most three, without duplicating held music', () async {
+      home = false;
+      final tracks = ['a', 'b', 'c', 'd'].map(queued).toList();
+      fetcher.preload(tracks);
+      expect(fetcher.pendingRequests, 0);
+      expect(fetcher.wanted, isEmpty);
+      await fetcher.pump();
+      expect(fetched.map((u) => u.pathSegments.last), ['a', 'b', 'c']);
+      expect(await File('${store.dir.path}/wanted.json').exists(), isFalse);
+      fetcher.preload([tracks[1], tracks[3], tracks[3]]);
+      await fetcher.pump();
+      expect(fetched.map((u) => u.pathSegments.last), ['a', 'b', 'c', 'd']);
+    });
+
+    test('shares the worker with explicit requests and played tracks', () async {
+      final played = queued('played');
+      fetcher.notePlayed(played.item, played.resource);
+      fetcher.preload([queued('next'), queued('requested')]);
+      fetcher.request([queued('requested').item], pin: true);
+      await fetcher.pump();
+      expect(fetched.map((u) => u.pathSegments.last), ['requested', 'next', 'played']);
+      expect(store.entry('192.168.1.9:9790/requested')!.pinned, isTrue);
+    });
+
+    test('keeps the active file available for seeks until playback moves on', () async {
+      store.budget = 2 * mb;
+      await play('playing');
+      final key = CacheStore.keyFor(homeUrl('playing'))!;
+      final file = store.fileOf(store.entry(key)!);
+      store.playingKey = () => key;
+      fetcher.preload([queued('next')]);
+      await fetcher.pump();
+      expect(file.existsSync(), isTrue);
+      store.playingKey = null;
+      fetcher.preload([queued('next')]);
+      await fetcher.pump();
+      expect(file.existsSync(), isFalse);
+      expect(store.entry(CacheStore.keyFor(homeUrl('next'))!), isNotNull);
+    });
+
+    test('a distant preload cannot evict the next track or a pin', () async {
+      store.budget = 4 * mb;
+      fetcher.request([queued('pinned').item], pin: true);
+      fetcher.preload([queued('next'), queued('distant')]);
+      await fetcher.pump();
+      expect(store.entry('192.168.1.9:9790/next'), isNotNull);
+      expect(store.entry('192.168.1.9:9790/pinned')!.pinned, isTrue);
+      expect(store.entry('192.168.1.9:9790/distant'), isNull);
+    });
+
+    test('a converted response is stored as AAC even for a FLAC URL', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.set('x-minstrel-transcoded', 'aac-192');
+        request.response.add([1, 2, 3]);
+        await request.response.close();
+      });
+      final uri = Uri.http('127.0.0.1:${server.port}', '/track.flac');
+      final track = res('track.flac').withUri(uri);
+      fetcher = CacheFetcher(store, proxy);
+      fetcher.preload([QueueEntry(item(track), track)]);
+      await fetcher.pump();
+      final hit = store.entry(CacheStore.keyFor(uri)!)!;
+      expect(hit.resource.mimeType, 'audio/aac');
+      expect(hit.resource.bitrate, 24000);
+      expect(hit.file, endsWith('.aac'));
+      expect(hit.resource.atLeast(track), isFalse);
+      fetcher.request([item(track)], pin: true);
+      await fetcher.pump();
+      expect(store.entry(hit.key)!.pinned, isTrue);
+    });
+
+    test('a skip cancels the old window and discards a late result', () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      fetcher = CacheFetcher(store, proxy, download: (from, into) async {
+        fetched.add(from);
+        if (from.path.endsWith('/old')) {
+          started.complete();
+          await release.future;
+        }
+        await into.writeAsBytes([1, 2, 3]);
+        return true;
+      });
+      fetcher.preload([queued('old'), queued('stale')]);
+      await started.future;
+      fetcher.preload([queued('new')]);
+      release.complete();
+      await fetcher.pump();
+      expect(fetched.map((u) => u.pathSegments.last), ['old', 'new']);
+      expect(store.entry('192.168.1.9:9790/old'), isNull);
+      expect(store.entry('192.168.1.9:9790/new'), isNotNull);
+    });
+
+    test('disabled cache, zero budget and cancelled window start no transfer', () async {
+      store.enabled = false;
+      fetcher.preload([queued('a')]);
+      await fetcher.pump();
+      store.enabled = true;
+      store.budget = 0;
+      fetcher.preload([queued('b')]);
+      await fetcher.pump();
+      store.budget = 10 * mb;
+      fetcher.preload([queued('c')]);
+      fetcher.preload(const []);
+      await fetcher.pump();
+      expect(fetched, isEmpty);
     });
   });
 

@@ -317,8 +317,10 @@ void main() {
       expect(await sent(), isNull, reason: 'not before the launchpad has said it can');
       await proxy.info(home.id);
       expect(proxy.canCompress(home.id), isTrue);
+      expect(proxy.compressionFor(home.id), 'aac-192');
       expect(await sent(), 'aac-192');
       proxy.compression = 'aac-320';
+      expect(proxy.compressionFor(home.id), isNull);
       expect(await sent(), isNull, reason: 'a profile the launchpad lacks');
     });
 

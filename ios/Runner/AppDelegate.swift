@@ -1,6 +1,7 @@
 import AVFoundation
 import Flutter
 import MediaPlayer
+import Network
 import UIKit
 
 @main
@@ -17,8 +18,42 @@ import UIKit
     GeneratedPluginRegistrant.register(with: engine)
     CarPlayBridge.shared.attach(engine.binaryMessenger)
     SystemVolume.shared.attach(engine.binaryMessenger)
+    FlutterEventChannel(name: "org.minstrelplayer/preloadNetwork", binaryMessenger: engine.binaryMessenger)
+      .setStreamHandler(PreloadNetwork())
     DeviceStorage.shared.attach(engine.binaryMessenger)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+}
+
+/// Monitor only while preloading is enabled. Personal hotspots need the
+/// same opt-in as cellular data, even when reached over Wi-Fi.
+final class PreloadNetwork: NSObject, FlutterStreamHandler {
+  private var monitor: NWPathMonitor?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    monitor?.cancel()
+    let current = NWPathMonitor()
+    monitor = current
+    current.pathUpdateHandler = { [weak self, weak current] path in
+      guard let current = current, self?.monitor === current else { return }
+      if path.status != .satisfied {
+        events("offline")
+      } else if path.usesInterfaceType(.cellular) {
+        events("cellular")
+      } else if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+        events(path.isExpensive ? "cellular" : "wifi")
+      } else {
+        events("offline")
+      }
+    }
+    current.start(queue: .main)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    monitor?.cancel()
+    monitor = nil
+    return nil
   }
 }
 

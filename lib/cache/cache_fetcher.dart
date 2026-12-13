@@ -108,6 +108,12 @@ class CacheFetcher extends ChangeNotifier {
   CacheFetcher(this.store, this.proxy, {this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
+  // A transient window, in playback order. It must never become a saved
+  // request that could run on another network or with a different queue.
+  final List<WantedTrack> _ahead = [];
+  final Set<String> _window = {};
+  WantedTrack? _preloading;
+  HttpClient? _preloadClient;
   Future<void> _running = Future.value();
   Future<void> _saving = Future.value();
   String? _fetching;
@@ -129,6 +135,33 @@ class CacheFetcher extends ChangeNotifier {
   /// [resource] is the one playback chose, which decides the quality kept.
   void notePlayed(DidlItem item, DidlResource resource) {
     _want(item, resource, requested: false, pin: false);
+  }
+
+  /// Replace speculative work, including a transfer overtaken by a skip
+  /// or by the current track needing the connection again.
+  void preload(Iterable<QueueEntry> entries) {
+    _window.clear();
+    _ahead.clear();
+    for (final entry in entries.take(3)) {
+      final r = entry.resource;
+      final key = CacheStore.keyFor(r.uri);
+      if (key == null || !_window.add(key) || !store.wants(key, playbackQuality(r))) continue;
+      _ahead.add(WantedTrack(key, r, entry.item.toDidlLite()));
+    }
+    final active = _preloading;
+    if (active != null) {
+      if (_ahead.firstOrNull?.resource == active.resource) {
+        _ahead.removeAt(0);
+      } else {
+        _cancelPreload();
+      }
+    }
+    if (_ahead.isNotEmpty) unawaited(pump());
+  }
+
+  void _cancelPreload() {
+    _preloading = null;
+    _preloadClient?.close(force: true);
   }
 
   /// Asks for [items] to be kept on this device, whether or not they are
@@ -179,8 +212,9 @@ class CacheFetcher extends ChangeNotifier {
       final res = ResourceSelector.select(item, _localSinks);
       if (res == null) continue;
       final key = CacheStore.keyFor(res.uri);
-      if (key == null || !store.wants(key, res)) continue; // already held
-      if (res.size case final size? when size > 0) {
+      final quality = playbackQuality(res);
+      if (key == null || !store.wants(key, quality)) continue; // already held
+      if (quality.size case final size? when size > 0) {
         bytes += size;
       } else {
         unknown++;
@@ -193,7 +227,7 @@ class CacheFetcher extends ChangeNotifier {
       {required bool requested, required bool pin}) {
     final key = CacheStore.keyFor(resource.uri);
     if (key == null) return _Wish.unplayable; // a relay URL, or our own copy
-    if (!store.wants(key, resource)) {
+    if (!store.wants(key, requested ? playbackQuality(resource) : resource)) {
       // Already held at this quality or better; pin it if that was asked.
       if (pin) unawaited(store.setPinned(key, true));
       return _Wish.held;
@@ -223,20 +257,29 @@ class CacheFetcher extends ChangeNotifier {
       _running = _running.then((_) => _drain()).catchError((_) {});
 
   Future<void> _drain() async {
-    while (!_closed && _wanted.isNotEmpty) {
+    while (!_closed && (_wanted.isNotEmpty || _ahead.isNotEmpty)) {
       if (!store.enabled || store.budget <= 0) return;
       if (!await store.hasRoomOnDevice) return;
+      if (_closed) return;
       final at = _nextIndex();
-      if (at < 0) return; // nothing eligible here; wait for a better network
-      final want = _wanted.removeAt(at);
+      final ahead = _ahead.isNotEmpty && (at < 0 || !_wanted[at].requested);
+      if (!ahead && at < 0) return;
+      final want = ahead ? _ahead.removeAt(0) : _wanted.removeAt(at);
+      if (ahead) _preloading = want;
       _fetching = want.key;
       notifyListeners();
-      final held = !store.wants(want.key, want.resource) || await _fetch(want);
+      final quality = ahead || want.requested ? playbackQuality(want.resource) : want.resource;
+      final held = !store.wants(want.key, quality) || await _fetch(want, ahead);
       _fetching = null;
-      if (!held && want.attempts + 1 < maxAttempts) {
-        _wanted.add(want.tried); // to the back, to try again later
+      if (ahead) {
+        _preloading = null;
+      } else {
+        if (held && want.pin) await store.setPinned(want.key, true);
+        if (!held && want.attempts + 1 < maxAttempts) {
+          _wanted.add(want.tried); // to the back, to try again later
+        }
+        await _saveQueue();
       }
-      await _saveQueue();
       notifyListeners();
     }
   }
@@ -253,21 +296,46 @@ class CacheFetcher extends ChangeNotifier {
     return -1;
   }
 
-  Future<bool> _fetch(WantedTrack want) async {
+  /// Away, the proxy may deliver AAC even for a URL ending in .flac.
+  /// Compare with the requested quality but store what actually arrived.
+  DidlResource playbackQuality(DidlResource resource) {
+    final uri = resource.uri;
+    if (!HomeProxy.isHomeUrl(uri) || uri.pathSegments.length < 2) return resource;
+    return _converted(resource, proxy.compressionFor(uri.pathSegments[1]));
+  }
+
+  static DidlResource _converted(DidlResource resource, String? profile) {
+    if (profile == null || !profile.startsWith('aac-')) return resource;
+    final rate = int.tryParse(profile.substring(4));
+    return DidlResource(
+      uri: resource.uri,
+      protocolInfo: const ProtocolInfo('http-get', '*', 'audio/aac', '*'),
+      duration: resource.duration,
+      bitrate: rate == null ? null : rate * 125,
+    );
+  }
+
+  Future<bool> _fetch(WantedTrack want, bool ahead) async {
     final tmp = File('${store.dir.path}/fetching-${DateTime.now().microsecondsSinceEpoch}');
     try {
       await store.dir.create(recursive: true);
+      if (ahead && _preloading != want) return false;
       // A saved URL may name a proxy port from an earlier run.
       final from = proxy.rehome(want.resource.uri);
-      if (!await (download ?? _httpDownload)(from, tmp)) {
+      final override = download;
+      final resource = override == null
+          ? await _httpDownload(from, tmp, want.resource, ahead)
+          : (await override(from, tmp) ? want.resource : null);
+      if (resource == null || (ahead && _preloading != want)) {
         await _discard(tmp);
         return false;
       }
       final kept = await store.adopt(tmp,
-          key: want.key, resource: want.resource, didl: want.didl);
-      if (kept == null) return false;
-      if (want.pin) await store.setPinned(want.key, true);
-      return true;
+          key: want.key, resource: resource, didl: want.didl,
+          preserve: want.requested ? const {} : _window.takeWhile((key) => key != want.key).toSet());
+      // Another fetch may have won the race, or the server delivered
+      // the same encoding we already hold. A pending pin still applies.
+      return kept != null || (store.entry(want.key)?.resource.atLeast(resource) ?? false);
     } on Object {
       await _discard(tmp);
       return false;
@@ -276,26 +344,26 @@ class CacheFetcher extends ChangeNotifier {
 
   /// A whole file or nothing: a part of a track would later look like a hit
   /// and play as a track that stops halfway.
-  static Future<bool> _httpDownload(Uri from, File into) async {
+  Future<DidlResource?> _httpDownload(Uri from, File into, DidlResource resource, bool ahead) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    if (ahead) _preloadClient = client;
     try {
       final res = await client.getUrl(from).then((r) => r.close());
-      if (res.statusCode != HttpStatus.ok) {
-        await res.drain<void>();
-        return false;
-      }
+      if (res.statusCode != HttpStatus.ok) return null;
       final expected = res.contentLength;
       final sink = into.openWrite();
       try {
         await res.pipe(sink); // closes the sink, even on error
       } on Object {
-        return false;
+        return null;
       }
       final written = await into.length();
-      return written > 0 && (expected < 0 || written == expected);
+      if (written == 0 || (expected >= 0 && written != expected)) return null;
+      return _converted(resource, res.headers.value('x-minstrel-transcoded'));
     } on Object {
-      return false;
+      return null;
     } finally {
+      if (ahead) _preloadClient = null;
       client.close(force: true);
     }
   }
@@ -367,6 +435,9 @@ class CacheFetcher extends ChangeNotifier {
 
   /// Forgets what is still wanted among [keys], leaving everything else.
   void drop(Set<String> keys) {
+    _window.removeAll(keys);
+    _ahead.removeWhere((w) => keys.contains(w.key));
+    if (keys.contains(_preloading?.key)) _cancelPreload();
     final before = _wanted.length;
     _wanted.removeWhere((w) => keys.contains(w.key));
     if (_wanted.length == before) return;
@@ -376,10 +447,14 @@ class CacheFetcher extends ChangeNotifier {
 
   /// Forgets everything still wanted, for when the cache is turned off.
   Future<void> forget() async {
+    preload(const []);
     _wanted.clear();
     await _discard(_queueFile);
     notifyListeners();
   }
 
-  void close() => _closed = true;
+  void close() {
+    _closed = true;
+    preload(const []);
+  }
 }
