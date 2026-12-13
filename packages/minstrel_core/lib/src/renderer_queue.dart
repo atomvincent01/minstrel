@@ -138,9 +138,9 @@ abstract interface class RendererQueue {
   /// it: after an app restart, or when another app started playback.
   /// [saved] is the app's last saved queue for this renderer, which is used
   /// where it matches the renderer (it has fuller metadata). Returns false
-  /// when there is nothing to follow. With [readOnly], do not send missing
-  /// tracks or start playback as a side effect of resuming observation.
-  Future<bool> attach(List<QueueEntry> saved, {bool readOnly = false});
+  /// when there is nothing to follow. Only continue supplying tracks if
+  /// the active session matches the saved queue.
+  Future<bool> attach(List<QueueEntry> saved);
 
   /// Inserts [entries] so the first lands at queue position [at]
   /// (`queue.length` appends).

@@ -176,7 +176,7 @@ class RendererHeldQueue implements RendererQueue {
 
   @override
   Future<bool> attach(List<QueueEntry> saved,
-      {bool readOnly = false, bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
+      {bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
         final list = await backend.readList();
         final batch = backend is BatchPlaylistBackend;
         if (list.isEmpty) return false;
@@ -204,7 +204,6 @@ class RendererHeldQueue implements RendererQueue {
         final base = batch && list.length != saved.length
             ? -1
             : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
-        if (batch || readOnly) _stopped = true; // Let the observed device handle its own repeat mode.
         _needsOrder = false;
         final generation = ++_generation;
         if (handoff != null) {
@@ -228,13 +227,16 @@ class RendererHeldQueue implements RendererQueue {
           ..addAll(list.map((e) => e.id));
 
         final at = _observeTrack(p);
+        // A stored playlist can outlive a change of input. Only continue
+        // a matching slice with an active track. WiiM owns its full list.
+        _stopped = batch || base < 0 || at < 0 || !p.trackConfirmed || !p.state.isActive;
         _index = _base + (at >= 0 ? at : 0);
         _unknownPolls = 0;
         _emit(RendererStatus(
             state: p.state, index: _index, position: p.position, duration: p.duration ?? _queue[_index].item.duration));
         _timer ??= Timer.periodic(pollInterval, (_) => _poll());
         // The saved queue may run past what the renderer was given.
-        if (!readOnly && !batch && base >= 0) unawaited(_fill(generation));
+        if (!_stopped) unawaited(_fill(generation));
         return true;
       });
 

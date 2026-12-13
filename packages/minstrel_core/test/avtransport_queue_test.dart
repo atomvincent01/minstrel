@@ -430,20 +430,36 @@ void main() {
     await again.dispose();
   });
 
-  test('read-only recovery follows AVTransport through network loss without writing a next track', () async {
+  for (final setNext in [true, false]) {
+    test('a matching AVTransport queue continues through network loss with SetNext=$setNext', () async {
+      final saved = [entry(1), entry(2)];
+      r.current = saved.first.resource.uri.toString();
+      r.state = 'PLAYING';
+      final s = session(setNext: setNext);
+      addTearDown(s.dispose);
+      expect(await s.attach(saved), isTrue);
+      final lost = s.status.firstWhere((status) => status.connectionLost);
+      r.beforeAction = (_) async => http.Response('', 504);
+      expect((await lost).index, 0);
+      final recovered = s.status.firstWhere((status) => !status.connectionLost);
+      r.beforeAction = null;
+      expect((await recovered).state, TransportState.playing);
+      expect(r.calls, isNot(contains('Play')));
+      expect(r.next, setNext ? saved.last.resource.uri.toString() : null);
+      r.finishTrack();
+      await waitForPlaying(s, 1);
+      expect(r.current, saved.last.resource.uri.toString());
+      expect(r.calls.where((c) => c == 'Play'), hasLength(setNext ? 0 : 1));
+    });
+  }
+
+  test('a stopped AVTransport track in the saved queue stays read-only', () async {
     final saved = [entry(1), entry(2)];
     r.current = saved.first.resource.uri.toString();
-    r.state = 'PLAYING';
+    r.state = 'STOPPED';
     final s = session(setNext: true);
     addTearDown(s.dispose);
-    expect(await s.attach(saved, readOnly: true), isTrue);
-    final lost = s.status.firstWhere((status) => status.connectionLost);
-    r.beforeAction = (_) async => http.Response('', 504);
-    expect((await lost).index, 0);
-    final recovered = s.status.firstWhere((status) => !status.connectionLost);
-    r.beforeAction = null;
-    expect((await recovered).state, TransportState.playing);
-    r.finishTrack();
+    expect(await s.attach(saved), isTrue);
     await settle();
     expect(s.current.state, TransportState.stopped);
     expect(r.calls, everyElement(isIn(['GetTransportInfo', 'GetPositionInfo'])));

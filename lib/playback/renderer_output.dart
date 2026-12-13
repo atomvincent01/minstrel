@@ -198,13 +198,14 @@ class RendererOutput implements Output {
       {required bool shuffle, bool? includeStopped, WiiMHandoff? handoff}) async {
     final nativeProbe = includeStopped != null || renderer.strategy == QueueStrategy.wiim;
     final s = await _ensureSession();
-    // A plain AVTransport fallback cannot confirm a native queue.
+    // A plain AVTransport fallback cannot confirm a native queue and
+    // must not set the next track during a native selection probe.
     if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
       return null;
     }
     final attached = s is RendererHeldQueue
-        ? await s.attach(saved, readOnly: true, shuffle: shuffle, includeStopped: includeStopped, handoff: handoff)
-        : await s.attach(saved, readOnly: true);
+        ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped, handoff: handoff)
+        : await s.attach(saved);
     if (!attached) return null;
     _onStatus(s.current);
     return s.queue;
