@@ -8,6 +8,8 @@ import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/now_playing_page.dart';
+import 'package:minstrel/pages/search_page.dart';
+import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/mini_player.dart';
 import 'package:minstrel/widgets/playing_track.dart';
@@ -41,8 +43,14 @@ class _Directory extends Fake implements ContentDirectory {
     return browsePage(objectId == '0' ? root : tracks, start, pageSize ?? count);
   }
 
+  bool searchable = false;
   @override
-  Future<String> searchCapabilities() async => '';
+  Future<String> searchCapabilities() async => searchable ? 'dc:title' : '';
+  @override
+  Future<String?> containerShortcut(String name) async => null;
+  @override
+  Future<BrowseResult> search(String containerId, String criteria, {int start = 0, int count = 200}) async =>
+      browsePage(tracks, start, count);
 }
 
 class _Player extends LibraryTestPlayer {
@@ -50,6 +58,10 @@ class _Player extends LibraryTestPlayer {
   final transport = <String>[];
   (int, int)? moved;
   int? removed;
+  Duration? sought;
+
+  @override
+  Future<void> seek(Duration position) async => sought = position;
 
   @override
   Future<void> skipToPrevious() async => transport.add('previous');
@@ -82,6 +94,17 @@ class _Player extends LibraryTestPlayer {
   Future<void> playItems(List<DidlItem> items, int start) async {
     requests.add(([for (final item in items) item.title], start));
   }
+}
+
+class _Speaker extends Fake implements MediaRenderer {
+  @override
+  final name = 'WiiM Ultra for Stereo in the living room';
+  int? level = 15;
+
+  @override
+  Future<int?> volume() async => level;
+  @override
+  Future<void> setVolume(int v) async => level = v;
 }
 
 class _Car extends Fake implements CarLibrary {
@@ -323,17 +346,68 @@ void main() {
     expect(find.text('First'), findsOneWidget);
   });
 
-  Future<void> showMiniPlayer(WidgetTester tester, MediaItem item) async {
+  void queueItem(MediaItem item) {
     final player = services.player;
     player.mediaItem.add(item);
     player.report(0, playing: false);
     addTearDown(() {
       player.mediaItem.add(null);
       player.playbackState.add(PlaybackState());
+      player.positions.add(Duration.zero);
+      player.sought = null;
       player.transport.clear();
     });
+  }
+
+  Future<void> showMiniPlayer(WidgetTester tester, MediaItem item) async {
+    queueItem(item);
     await tester.pumpWidget(const MaterialApp(home: Scaffold(bottomNavigationBar: MiniPlayer())));
     await tester.pumpAndSettle();
+  }
+
+  for (final view in ['album', 'search']) {
+    testWidgets('returning from Now Playing restores $view after a resize and track change', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      directory.tracks.addAll(didl([for (var i = 1; i <= 25; i++) track('song-$i', 'Song $i')]));
+      queueItem(const MediaItem(id: 'one', title: 'First'));
+      if (view == 'search') {
+        directory.searchable = true;
+        await tester.pumpWidget(MaterialApp(home: SearchPage(server: server)));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Song');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+      } else {
+        await browse(tester);
+        await tap(tester, 'The album');
+      }
+      final last = find.text('Song 25');
+      final scroll = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(last, 350, scrollable: scroll);
+      await tester.pumpAndSettle();
+      final list = Scrollable.of(tester.element(last));
+      final offset = list.position.pixels;
+      final top = tester.getTopLeft(last).dy;
+      expect(offset, greaterThan(0));
+
+      await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('First')));
+      await tester.pump();
+      // A taller viewport during the transition shortens the list's scroll range.
+      await tester.binding.setSurfaceSize(const Size(800, 900));
+      await tester.pumpAndSettle();
+      expect(find.byType(NowPlayingPage), findsOneWidget);
+      expect(list.position.pixels, lessThan(offset));
+      services.player.mediaItem.add(const MediaItem(id: 'two', title: 'Second'));
+      await tester.pumpAndSettle();
+      expect(find.text('Second'), findsOneWidget);
+      await tester.binding.setSurfaceSize(null);
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(Scrollable.of(tester.element(last)).position.pixels, closeTo(offset, 0.1));
+      expect(tester.getTopLeft(last).dy, closeTo(top, 0.1));
+      expect(directory.starts, view == 'search' ? isEmpty : [0, 0]);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
   testWidgets('mini player keeps album, credits and output visible at different widths', (tester) async {
@@ -357,6 +431,78 @@ void main() {
     expect(find.text(album), findsNothing);
     expect(find.text('Artist'), findsOneWidget);
     expect(output, findsOneWidget);
+  });
+
+  testWidgets('wide mini player seeks, opens the queue and adapts to a smaller window', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    final player = services.player;
+    player.positions.add(const Duration(minutes: 2, seconds: 56));
+    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7)));
+    expect(find.text('2:56'), findsOneWidget);
+    expect(find.text('-4:04'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byTooltip('Play on: This device'), findsOneWidget);
+    expect(find.byIcon(Icons.volume_up), findsNothing);
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    expect(player.sought!.inSeconds, closeTo(210, 1));
+    expect(find.byType(NowPlayingPage), findsNothing);
+    player.positions.add(const Duration(minutes: 8));
+    await tester.pumpAndSettle();
+    expect(find.text('-0:00'), findsOneWidget);
+    await tester.tap(find.text('Queue'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Clear queue'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(720, 480));
+    await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('Queue'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await tester.pumpAndSettle();
+    expect(find.text('Queue'), findsNothing);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byTooltip('Next track'), findsOneWidget);
+  });
+
+  testWidgets('long output names move unless motion is reduced and the speaker opens its volume', (tester) async {
+    final player = services.player;
+    final phone = player.output;
+    final speaker = _Speaker();
+    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
+    final output = RendererOutput(speaker);
+    addTearDown(() async {
+      player.outputListenable.value = phone;
+      await output.dispose();
+    });
+    player.outputListenable.value = output;
+    await tester.pump();
+    await tester.pump();
+    final name = find.text('on ${speaker.name}');
+    final start = tester.getTopLeft(name);
+    await tester.pump(const Duration(seconds: 6));
+    expect(tester.getTopLeft(name).dx, lessThan(start.dx));
+    expect(find.byTooltip('Play on: ${speaker.name}'), findsOneWidget);
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byTooltip('Play on: ${speaker.name}'), matching: find.byType(FittedBox)), findsNothing);
+    expect(find.text('15'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
+    await tester.tap(find.byIcon(Icons.volume_up));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    expect(speaker.level, closeTo(RendererOutput.sliderToVolume(0.5), 1));
+    expect(find.text('${speaker.level}'), findsOneWidget);
+    expect(find.byType(NowPlayingPage), findsNothing);
+    player.outputListenable.value = phone;
+    await tester.pumpAndSettle();
+    expect(find.text('on This device'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
   });
 
   testWidgets('mini player keeps previous and next on either side of the playback control', (tester) async {

@@ -385,9 +385,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// Shows a saved queue without playing it. Older versions only recorded
   /// the output in the queue, which can lag behind a more recent choice.
-  void restore(QueueSnapshot? snap, {String? outputId}) {
+  void restore(QueueSnapshot? snap, {String? outputId, bool deferOutput = false}) {
     final id = outputId ?? snap?.outputId;
-    restoreOutput(id);
+    // On mobile the home player must wait for LAN discovery. Keep the
+    // parked queue's destination even when it is not safe to connect yet.
+    restoreOutput(deferOutput ? null : id);
     if (snap == null || snap.entries.isEmpty) return;
     if (_shuffled) {
       _unshuffled = snap.unshuffled == null
@@ -399,7 +401,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _pendingPosition = snap.position;
     // A drive can end with the app suspended. A phone queue saved while
     // keeping a separate home choice should still wait for Play there.
-    final fromPhone = snap.outputId == localOutput.id && restoredOutputId != null;
+    final fromPhone = snap.outputId == localOutput.id && id != localOutput.id;
     _stagedFor = fromPhone || (snap.awaitingPlay && snap.outputId == id) ? id : null;
     _publish(_output.state);
   }

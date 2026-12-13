@@ -103,37 +103,7 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   bool get _isCurrent => mounted && ModalRoute.of(context)?.isCurrent == true;
-
-  Future<void> _openContainer(DidlContainer child, ScrollableState list) async {
-    final offset = list.position.pixels;
-    final loaded = _objects.length;
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => BrowsePage.forContainer(
-          server: widget.server,
-          container: child,
-          path: [...widget.path, (id: widget.containerId, title: _title)],
-        ),
-      ),
-    );
-    // A breadcrumb can pop several pages. Only restore the list we return to.
-    if (!_isCurrent || !list.mounted) return;
-    void restore() {
-      final position = list.position;
-      final target = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-      if (position.pixels != target) position.jumpTo(target);
-    }
-
-    // A refresh can leave only the first page. Moving to its end lets the
-    // lazy list lay out the next rows and update its estimated scroll range.
-    restore();
-    if (offset > list.position.maxScrollExtent && _objects.length < loaded && !_done) {
-      await _loadPages(limit: loaded);
-      await WidgetsBinding.instance.endOfFrame;
-      if (_isCurrent && list.mounted) restore();
-    }
-  }
+  Object get _listId => (widget.server, widget.containerId, _filter);
 
   void _setFilter(String? text) {
     setState(() => _filter = text);
@@ -290,6 +260,11 @@ class _BrowsePageState extends State<BrowsePage> {
     final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
     final showHeader = isLeaf && headerArt != null;
+    final loaded = _objects.length;
+    final listId = _listId;
+    void open(Widget page) => pushKeepingScrollPosition(context, page,
+        sameList: () => _listId == listId, reloadPages: () => _loadPages(limit: loaded));
+
     return Scaffold(
       appBar: AppBar(
         title: filtering
@@ -330,7 +305,7 @@ class _BrowsePageState extends State<BrowsePage> {
               _loadMore();
             })
           : PlaylistTrackList(
-              key: PageStorageKey((widget.server, widget.containerId, _filter)),
+              key: PageStorageKey(listId),
               server: widget.server,
               tracks: shown,
               builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
@@ -339,6 +314,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 return false;
               },
               child: ListView.builder(
+                primary: true,
                 itemCount: (showHeader ? 1 : 0) + shown.length + (_done ? 0 : 1),
                 itemBuilder: (context, rawIndex) {
                   if (showHeader && rawIndex == 0) {
@@ -409,7 +385,11 @@ class _BrowsePageState extends State<BrowsePage> {
                             playlist: c,
                             playlistActions: serverPlaylistMenu(context, widget.server, c),
                             tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
-                        onTap: () => _openContainer(c, Scrollable.of(context)),
+                        onTap: () => open(BrowsePage.forContainer(
+                          server: widget.server,
+                          container: c,
+                          path: [...widget.path, (id: widget.containerId, title: _title)],
+                        )),
                       ),
                     DidlItem item => ItemTile(
                         item: item,
@@ -437,7 +417,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 },
               ),
             )),
-      bottomNavigationBar: const MiniPlayer(),
+      bottomNavigationBar: MiniPlayer(onOpen: open),
     );
   }
 }

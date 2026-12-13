@@ -5,6 +5,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'audio_handler.dart';
+import 'home_network.dart';
 import 'renderer_output.dart';
 
 /// Restores the last output and keeps a selected WiiM through network loss.
@@ -14,46 +15,67 @@ class RendererRecovery {
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
   final RendererOutput Function(MediaRenderer) open;
-  static const _outputKey = 'lastOutput';
-  String? _savedId;
-  String _savedName = 'your last output';
+  static const _homeOutput = 'lastOutput';
+  static const _mobileOutput = 'lastOutput.mobile';
+  static const _homeNetwork = 'outputHomeNetwork';
+  late final SharedPreferences _prefs;
+  HomeNetwork? _network;
+  bool _atHome = true;
   bool _inCar = false;
+  bool _parking = false;
+  int _revision = 0;
+  Timer? _departure;
   StreamSubscription<void>? _waitingForPause;
   final notice = ValueNotifier<String?>(null);
   RendererOutput? _selected;
   Timer? _retry;
   Timer? _warn;
 
-  void start(SharedPreferences prefs, {QueueSnapshot? snapshot, Stream<bool>? carConnection}) {
-    // Keep the stable UDN and a label for the dialog. Only discovery knows
-    // the current address. An explicit local choice overrides old snapshots.
-    if (prefs.get(_outputKey) case [final String id, final String name] when id.isNotEmpty) {
-      _savedId = id;
-      if (name.isNotEmpty) _savedName = name;
-    }
-    Future<void> remember(String id, String name) async {
-      _savedId = id;
-      _savedName = name;
-      try {
-        if (!await prefs.setStringList(_outputKey, [id, name])) {
-          debugPrint('Could not remember the selected output.');
-        }
-      } on Exception catch (error) {
-        debugPrint('Could not remember the selected output: $error');
-      }
-    }
+  String get _outputKey => _atHome ? _homeOutput : _mobileOutput;
 
-    player.restore(snapshot, outputId: _savedId);
-    final restoring = player.restoredOutputId;
-    if (_savedId == null && restoring != null) unawaited(remember(restoring, _savedName));
+  ({String id, String name})? _choice(String key) {
+    if (_prefs.get(key) case [final String id, final String name] when id.isNotEmpty) {
+      return (id: id, name: name.isEmpty ? 'your last output' : name);
+    }
+    return null;
+  }
+
+  Future<void> _save(String key, List<String> value) async {
+    try {
+      if (!await _prefs.setStringList(key, value)) debugPrint('Could not save $key.');
+    } on Exception catch (error) {
+      debugPrint('Could not save $key: $error');
+    }
+  }
+
+  void start(SharedPreferences prefs, {QueueSnapshot? snapshot, Stream<bool>? carConnection, bool useProfiles = false}) {
+    _prefs = prefs;
+    if (useProfiles) {
+      _network = HomeNetwork(registry);
+      _atHome = false;
+    }
+    // Previous releases saved a single output. Treat it as a home choice,
+    // never as permission to contact that player from the road.
+    final home = _choice(_homeOutput);
+    player.restore(snapshot, outputId: home?.id, deferOutput: useProfiles);
+    if (home == null && snapshot != null && snapshot.outputId != player.localOutput.id) {
+      unawaited(_save(_homeOutput, [snapshot.outputId, 'your last output']));
+    }
 
     void changed() {
-      final out = player.output;
-      if (!_inCar) unawaited(remember(out.id, out.name));
+      if (!_inCar && !_parking) {
+        final out = player.output;
+        final saved = _choice(_outputKey);
+        if (saved?.id != out.id || saved?.name != out.name) {
+          unawaited(_save(_outputKey, [out.id, out.name]));
+        }
+        // Discovery may have finished before the first speaker was chosen.
+        if (!_atHome && !_prefs.containsKey(_homeNetwork)) unawaited(_locate());
+      }
       _select();
     }
 
-    registry.changes.listen((_) => _check());
+    registry.changes.listen((_) => _locate());
     player.outputListenable.addListener(changed);
     player.restoringOutput.addListener(() {
       // Cancelling a startup attempt leaves the phone selected, so there
@@ -64,20 +86,89 @@ class RendererRecovery {
     carConnection?.asyncMap(_carChanged).listen(null,
         onError: (Object error) => debugPrint('Could not read the car connection: $error'));
     _select();
+    if (useProfiles) unawaited(_locate());
   }
 
   Future<void> _carChanged(bool connected) async {
     if (_inCar == connected) return;
     _inCar = connected;
-    _reset();
+    _revision++;
+    _cancelDeparture();
     if (connected) {
-      // Detach without sending Stop to the home renderer. This also invalidates
-      // an outstanding read, even when the phone is still the current output.
-      await player.dropOutput();
+      // Both car platforms route the local player through the vehicle.
+      // Detach without sending Stop or recording a new home preference.
+      if (_network != null) _atHome = false;
+      await _park();
     } else if (player.output.isLocal && player.pendingRenderer.value == null) {
-      player.restoreOutput(_savedId);
-      _check();
+      if (_network == null) player.restoreOutput(_choice(_homeOutput)?.id);
+      unawaited(_locate(verify: true));
     }
+  }
+
+  Future<void> _park() async {
+    _parking = true;
+    _reset();
+    try {
+      await player.dropOutput();
+    } finally {
+      _parking = false;
+      _select();
+    }
+  }
+
+  void _cancelDeparture() {
+    _departure?.cancel();
+    _departure = null;
+  }
+
+  Future<void> _locate({bool verify = false, bool grace = true}) async {
+    if (_inCar || _parking) return;
+    final network = _network;
+    if (network != null) {
+      final revision = ++_revision;
+      final saved = _prefs.get(_homeNetwork);
+      final identity = saved is List ? saved.whereType<String>().toList() : const <String>[];
+      final speaker = player.output;
+      final candidate = speaker.isLocal ? _choice(_homeOutput)?.id : speaker.id;
+      final home = await network.identify(identity, candidate, verify: verify || !_atHome || _departure != null);
+      if (revision != _revision || _inCar || _parking) return;
+      if (home != null && identity.length < 2) {
+        unawaited(_save(_homeNetwork, home));
+        if (!speaker.isLocal) {
+          // A first selection is provisional until the server confirms the LAN.
+          unawaited(_save(_homeOutput, [speaker.id, speaker.name]));
+          unawaited(_save(_mobileOutput, [player.localOutput.id, player.localOutput.name]));
+        }
+      }
+
+      // Give a transient loss of Wi-Fi or a server restart time to settle.
+      if (_atHome && home == null && grace) {
+        _departure ??= Timer(_grace, () {
+          _departure = null;
+          unawaited(_locate(verify: true, grace: false));
+        });
+        return;
+      }
+      _cancelDeparture();
+      final moved = _atHome != (home != null);
+      _atHome = home != null;
+      final target = _choice(_outputKey)?.id;
+      if (moved) {
+        _reset();
+        if (player.output.id != target &&
+            (!player.output.isLocal || player.restoredOutputId != null || player.pendingRenderer.value != null)) {
+          await _park();
+          if (revision != _revision || _inCar) return;
+        }
+      }
+      // A travel renderer is only a candidate while it is actually listed.
+      // An absent home speaker must never open a dialog while travelling.
+      if (player.output.isLocal && player.pendingRenderer.value == null && target != null &&
+          ((_atHome && moved) || (!_atHome && target != player.localOutput.id && registry.renderer(target) != null))) {
+        player.restoreOutput(target);
+      }
+    }
+    _check();
   }
 
   void _select() {
@@ -90,7 +181,7 @@ class RendererRecovery {
   }
 
   void _check() {
-    if (_inCar) return;
+    if (_inCar || _parking) return;
     final pending = player.pendingRenderer.value;
     if (pending != null) {
       _schedule(pending.udn, pending.name);
@@ -105,7 +196,7 @@ class RendererRecovery {
         });
         return;
       }
-      _schedule(restoring, _savedName);
+      _schedule(restoring, _choice(_outputKey)?.name ?? 'your last output');
       return;
     }
     final out = _selected;
@@ -131,9 +222,12 @@ class RendererRecovery {
 
   /// iPadOS may have suspended polling entirely while the WiiM advanced or
   /// another controller edited its queue. Read the device again on return.
-  void resumed() {
+  void resumed() => unawaited(_resume());
+
+  Future<void> _resume() async {
+    if (_network != null) await _locate(verify: true);
     final out = _selected;
-    if (_inCar || out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
+    if (_inCar || _parking || _departure != null || out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
     final found = registry.renderer(out.id);
     if (found != null) unawaited(player.adopt(open(found)));
   }

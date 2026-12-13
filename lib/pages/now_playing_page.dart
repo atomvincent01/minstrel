@@ -5,10 +5,12 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 
 import '../app_services.dart';
+import '../playback/output.dart';
 import '../playback/renderer_output.dart';
 import '../playback/system_volume.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/format_chip.dart';
+import '../widgets/output_button.dart';
 import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
 import '../widgets/track_info.dart';
@@ -37,11 +39,7 @@ class NowPlayingPage extends StatelessWidget {
               );
             },
           ),
-          IconButton(
-            tooltip: 'Queue',
-            icon: const Icon(Icons.queue_music),
-            onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _QueuePage())),
-          ),
+          const QueueButton(),
         ],
       ),
       body: StreamBuilder<MediaItem?>(
@@ -83,7 +81,7 @@ class NowPlayingPage extends StatelessWidget {
                     style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 const SizedBox(height: 8),
-                _Progress(duration: item.duration),
+                PlaybackProgress(key: ValueKey(item.id), duration: item.duration),
                 const PlaybackControls(),
                 ListenableBuilder(
                   listenable: player.outputListenable,
@@ -104,10 +102,7 @@ class NowPlayingPage extends StatelessWidget {
                           ),
                         ],
                       ),
-                      if (player.output is RendererOutput)
-                        _Volume(key: ValueKey(player.output.id), output: player.output as RendererOutput)
-                      else if (player.output.isLocal)
-                        const _PhoneVolume(),
+                      PlaybackVolume(output: player.output),
                     ],
                   ),
                 ),
@@ -120,16 +115,32 @@ class NowPlayingPage extends StatelessWidget {
   }
 }
 
-class _Progress extends StatefulWidget {
-  final Duration? duration;
+class QueueButton extends StatelessWidget {
+  final bool showLabel;
 
-  const _Progress({required this.duration});
+  const QueueButton({super.key, this.showLabel = false});
 
   @override
-  State<_Progress> createState() => _ProgressState();
+  Widget build(BuildContext context) {
+    void open() => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _QueuePage()));
+    const icon = Icon(Icons.queue_music);
+    if (!showLabel) return IconButton(tooltip: 'Queue', icon: icon, onPressed: open);
+    return PlayerShortcut(onPressed: open, icon: icon, label: const Text('Queue'));
+  }
 }
 
-class _ProgressState extends State<_Progress> {
+/// The wide mini player shows the time left beside the same seek control.
+class PlaybackProgress extends StatefulWidget {
+  final Duration? duration;
+  final bool compact;
+
+  const PlaybackProgress({super.key, required this.duration, this.compact = false});
+
+  @override
+  State<PlaybackProgress> createState() => _PlaybackProgressState();
+}
+
+class _PlaybackProgressState extends State<PlaybackProgress> {
   double? _dragging;
 
   @override
@@ -138,29 +149,36 @@ class _ProgressState extends State<_Progress> {
     return StreamBuilder<Duration>(
       stream: player.positions,
       builder: (context, snap) {
-        final pos = snap.data ?? Duration.zero;
-        final dur = widget.duration ?? Duration.zero;
-        final max = dur.inMilliseconds.toDouble();
-        final value = _dragging ?? pos.inMilliseconds.toDouble().clamp(0.0, max);
+        final max = math.max(0.0, widget.duration?.inMilliseconds.toDouble() ?? 0.0);
+        final value = (_dragging ?? snap.data?.inMilliseconds.toDouble() ?? 0.0).clamp(0.0, max);
+        final elapsed = Duration(milliseconds: value.round());
+        final slider = Slider(
+          value: value,
+          max: max == 0 ? 1 : max,
+          onChanged: max == 0 ? null : (v) => setState(() => _dragging = v),
+          onChangeEnd: (v) {
+            player.seek(Duration(milliseconds: v.round()));
+            setState(() => _dragging = null);
+          },
+        );
+        final time = Text(formatDuration(elapsed));
+        if (widget.compact && max > 0) {
+          return Row(
+            children: [
+              time,
+              Expanded(child: slider),
+              Text('-${formatDuration(widget.duration! - elapsed)}'),
+            ],
+          );
+        }
         return Column(
           children: [
-            Slider(
-              value: max == 0 ? 0 : value,
-              max: max == 0 ? 1 : max,
-              onChanged: max == 0 ? null : (v) => setState(() => _dragging = v),
-              onChangeEnd: (v) {
-                player.seek(Duration(milliseconds: v.round()));
-                setState(() => _dragging = null);
-              },
-            ),
+            slider,
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(formatDuration(Duration(milliseconds: value.round()))),
-                  Text(formatDuration(widget.duration)),
-                ],
+                children: [time, Text(formatDuration(widget.duration))],
               ),
             ),
           ],
@@ -205,7 +223,7 @@ class PlaybackControls extends StatelessWidget {
                   )
                 : const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
           else if (compact)
-            IconButton(tooltip: label, icon: icon, onPressed: toggle)
+            IconButton.filled(tooltip: label, icon: icon, onPressed: toggle)
           else
             IconButton.filled(tooltip: label, iconSize: 56, icon: icon, onPressed: toggle),
           if (!compact) const SizedBox(width: 16),
@@ -276,11 +294,62 @@ class _ModeButton extends StatelessWidget {
   }
 }
 
+class PlaybackVolume extends StatelessWidget {
+  final Output output;
+  final bool compact;
+
+  const PlaybackVolume({super.key, required this.output, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final out = output;
+    if (out is RendererOutput) return _Volume(key: ObjectKey(out), output: out, compact: compact);
+    if (out.isLocal) return _PhoneVolume(compact: compact);
+    return const SizedBox.shrink();
+  }
+}
+
+/// One slider for both layouts. The mini player opens it above the speaker.
+class _VolumeControl extends StatelessWidget {
+  final Slider slider;
+  final int? level;
+  final bool compact;
+  final VoidCallback? onOpen;
+
+  const _VolumeControl({required this.slider, required this.compact, this.level, this.onOpen});
+
+  @override
+  Widget build(BuildContext context) {
+    if (compact) {
+      return MenuAnchor(
+        onOpen: onOpen,
+        menuChildren: [
+          SizedBox(width: 48, height: 168, child: RotatedBox(quarterTurns: 3, child: slider)),
+        ],
+        builder: (context, controller, _) => PlayerShortcut(
+          onPressed: controller.isOpen ? controller.close : controller.open,
+          icon: Icon(slider.value == 0 ? Icons.volume_off : Icons.volume_up, semanticLabel: 'Volume'),
+          label: Text(level?.toString() ?? '${(slider.value * 100).round()}%'),
+        ),
+      );
+    }
+    return Row(
+      children: [
+        const Icon(Icons.volume_down),
+        Expanded(child: slider),
+        const Icon(Icons.volume_up),
+        if (level != null) SizedBox(width: 32, child: Text('$level', textAlign: TextAlign.end)),
+      ],
+    );
+  }
+}
+
 /// A network player's volume, kept in step with the side buttons.
 class _Volume extends StatefulWidget {
   final RendererOutput output;
+  final bool compact;
 
-  const _Volume({super.key, required this.output});
+  const _Volume({super.key, required this.output, required this.compact});
 
   @override
   State<_Volume> createState() => _VolumeState();
@@ -291,7 +360,7 @@ class _VolumeState extends State<_Volume> {
   void initState() {
     super.initState();
     // It may have been changed from elsewhere since it was last read.
-    unawaited(widget.output.readVolume());
+    if (!widget.compact) unawaited(widget.output.readVolume());
   }
 
   @override
@@ -299,18 +368,14 @@ class _VolumeState extends State<_Volume> {
     valueListenable: widget.output.volume,
     builder: (context, volume, _) {
       if (volume == null) return const SizedBox.shrink();
-      return Row(
-        children: [
-          const Icon(Icons.volume_down),
-          Expanded(
-            child: Slider(
-              value: RendererOutput.volumeToSlider(volume),
-              onChanged: (v) => widget.output.setVolume(RendererOutput.sliderToVolume(v)),
-            ),
-          ),
-          const Icon(Icons.volume_up),
-          SizedBox(width: 32, child: Text('$volume', textAlign: TextAlign.end)),
-        ],
+      return _VolumeControl(
+        compact: widget.compact,
+        level: volume,
+        onOpen: widget.output.readVolume,
+        slider: Slider(
+          value: RendererOutput.volumeToSlider(volume),
+          onChanged: (v) => widget.output.setVolume(RendererOutput.sliderToVolume(v)),
+        ),
       );
     },
   );
@@ -318,7 +383,9 @@ class _VolumeState extends State<_Volume> {
 
 /// The phone's media volume, kept in step with the side buttons.
 class _PhoneVolume extends StatefulWidget {
-  const _PhoneVolume();
+  final bool compact;
+
+  const _PhoneVolume({required this.compact});
 
   @override
   State<_PhoneVolume> createState() => _PhoneVolumeState();
@@ -333,10 +400,11 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
   void initState() {
     super.initState();
     SystemVolume.get().then((v) {
-      if (mounted && v != null) setState(() => _volume = v);
-    });
-    _changes = SystemVolume.changes.listen((v) {
-      if (mounted && !_dragging) setState(() => _volume = v);
+      if (!mounted || v == null) return;
+      setState(() => _volume = v);
+      _changes = SystemVolume.changes.listen((value) {
+        if (mounted && !_dragging) setState(() => _volume = value);
+      });
     });
   }
 
@@ -349,25 +417,20 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
   @override
   Widget build(BuildContext context) {
     if (_volume == null) return const SizedBox.shrink();
-    return Row(
-      children: [
-        const Icon(Icons.volume_down),
-        Expanded(
-          child: Slider(
-            value: _volume!.clamp(0, 1),
-            onChangeStart: (_) => _dragging = true,
-            onChanged: (v) {
-              setState(() => _volume = v);
-              SystemVolume.set(v);
-            },
-            onChangeEnd: (v) {
-              _dragging = false;
-              SystemVolume.set(v);
-            },
-          ),
-        ),
-        const Icon(Icons.volume_up),
-      ],
+    return _VolumeControl(
+      compact: widget.compact,
+      slider: Slider(
+        value: _volume!.clamp(0, 1),
+        onChangeStart: (_) => _dragging = true,
+        onChanged: (v) {
+          setState(() => _volume = v);
+          SystemVolume.set(v);
+        },
+        onChangeEnd: (v) {
+          _dragging = false;
+          SystemVolume.set(v);
+        },
+      ),
     );
   }
 }

@@ -84,6 +84,7 @@ class _OfflinePageState extends State<OfflinePage> {
     }
 
     return ListView(
+      primary: true,
       children: [
         ListTile(
           dense: true,

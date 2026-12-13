@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.ContentObserver
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -23,6 +25,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
+import java.net.Inet4Address
 
 /**
  * Starts the one Flutter engine that the app screen and the playback
@@ -58,12 +61,43 @@ class MinstrelApplication : Application() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(engine.dartExecutor.binaryMessenger, "org.minstrelplayer/lan")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "prefixes" -> result.success(lanPrefixes())
+                    else -> result.notImplemented()
+                }
+            }
         carConnectionChannel(engine.dartExecutor.binaryMessenger)
         volumeChannels(engine.dartExecutor.binaryMessenger)
         storageChannel(engine.dartExecutor.binaryMessenger)
         // Channels first, then Dart: main() asks for the lock straight away.
         engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
         FlutterEngineCache.getInstance().put(AudioServicePlugin.getFlutterEngineId(), engine)
+    }
+
+    /** IPv4 addresses and prefix lengths on the active Wi-Fi or Ethernet link. */
+    private fun lanPrefixes(): Map<String, Int> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyMap()
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return emptyMap()
+        val network = connectivity.activeNetwork ?: return emptyMap()
+        val caps = connectivity.getNetworkCapabilities(network) ?: return emptyMap()
+        // A VPN can also report its underlying Wi-Fi transport.
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P)
+        ) return emptyMap()
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        ) return emptyMap()
+        val links = connectivity.getLinkProperties(network)?.linkAddresses ?: return emptyMap()
+        return buildMap {
+            for (link in links) {
+                val address = link.address as? Inet4Address ?: continue
+                if (address.isLoopbackAddress) continue
+                address.hostAddress?.let { put(it, link.prefixLength) }
+            }
+        }
     }
 
     /** Android Auto can connect while only the playback service is running. */

@@ -173,9 +173,14 @@ class AppServices with AppPreferences {
     final snapshot = await instance._restoreQueue();
     instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
     final mobile = Platform.isIOS || Platform.isAndroid;
-    instance.rendererRecovery.start(prefs, snapshot: snapshot, carConnection: mobile
-        ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
-        : null);
+    instance.rendererRecovery.start(
+      prefs,
+      snapshot: snapshot,
+      useProfiles: mobile,
+      carConnection: mobile
+          ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
+          : null,
+    );
     if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     await instance._startDiscovery();
   }
