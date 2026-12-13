@@ -676,7 +676,7 @@ class ItemTile extends StatelessWidget {
       playing: playing,
       checked: choice?.checked == true,
       action: choice != null
-          ? Checkbox(value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
+          ? Checkbox(visualDensity: VisualDensity.compact, value: choice.checked, onChanged: choice.toggle == null ? null : (_) => choice.toggle!())
           : IconButton(
               tooltip: 'More',
               icon: const Icon(Icons.more_vert),

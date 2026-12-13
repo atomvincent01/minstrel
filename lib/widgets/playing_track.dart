@@ -2,7 +2,6 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -153,6 +152,9 @@ class TrackTile extends StatelessWidget {
 
   static const _numberGap = 8.0;
 
+  /// A compact icon button or checkbox.
+  static const _controlHeight = 40.0;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -166,53 +168,64 @@ class TrackTile extends StatelessWidget {
           : playing ? theme.colorScheme.primary.withValues(alpha: 0.08) : null,
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
+      // Leading and trailing controls sit at the top, centred on the title's
+      // first line, rather than centred on a row that may wrap. The title's
+      // own padding sets the row height, as the controls used to.
+      minTileHeight: 0,
+      minVerticalPadding: dense ? 0 : 8,
+      titleAlignment: ListTileTitleAlignment.top,
       leading: showArtwork
-          ? Stack(children: [
-              CoverArt(artUri, size: 32),
-              if (playing) const Positioned.fill(child: PlayingBars()),
-            ])
+          ? Padding(
+              padding: const EdgeInsets.only(top: (_controlHeight - 32) / 2),
+              child: Stack(children: [
+                CoverArt(artUri, size: 32),
+                if (playing) const Positioned.fill(child: PlayingBars()),
+              ]),
+            )
           : null,
-      // The number, duration and menu share the first line of a wrapped
-      // title instead of centring against the whole row.
-      minVerticalPadding: 4,
       title: Builder(builder: (context) {
-        final line = _lineCentre(context);
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            SizedBox(
-              width: numberWidth,
-              child: Text(
-                number?.toString() ?? '',
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.visible,
-                textAlign: TextAlign.right,
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        final inset = math.max(0.0, (_controlHeight - _lineHeight(context)) / 2);
+        return Padding(
+          padding: EdgeInsets.only(top: inset, bottom: subtitle == null ? inset : 0),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              SizedBox(
+                width: numberWidth,
+                child: Text(
+                  number?.toString() ?? '',
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.visible,
+                  textAlign: TextAlign.right,
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
               ),
-            ),
-            const SizedBox(width: _numberGap),
-            Expanded(
-              child: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
-                  style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
-            ),
-            if (playing && !showArtwork)
-              _OnFirstLine(line, child: const Padding(
-                  padding: EdgeInsetsDirectional.only(start: 8),
-                  child: SizedBox.square(dimension: 24, child: PlayingBars()))),
-            const SizedBox(width: 8),
-            Text(formatDuration(duration), style: theme.textTheme.bodySmall),
-            _OnFirstLine(line, child: action),
-          ],
+              const SizedBox(width: _numberGap),
+              Expanded(
+                child: Text(title, maxLines: dense ? 2 : 1, overflow: TextOverflow.ellipsis,
+                    style: playing ? TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.w600) : null),
+              ),
+            ],
+          ),
         );
       }),
       subtitle: subtitle == null
           ? null
           : Padding(
-              padding: EdgeInsetsDirectional.only(start: numberWidth + _numberGap, bottom: 4),
+              padding: EdgeInsetsDirectional.only(start: numberWidth + _numberGap, bottom: dense ? 6 : 4),
               child: Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
+      trailing: SizedBox(
+        height: _controlHeight,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (playing && !showArtwork)
+            const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
+          Text(formatDuration(duration), style: theme.textTheme.bodySmall),
+          action,
+        ]),
+      ),
       enabled: enabled,
       onTap: onTap,
       onLongPress: onLongPress,
@@ -220,50 +233,16 @@ class TrackTile extends StatelessWidget {
   }
 }
 
-/// How far the alphabetic baseline sits below the middle of a line in the
-/// ambient text style.
-double _lineCentre(BuildContext context) {
+/// The height of one line in the ambient text style.
+double _lineHeight(BuildContext context) {
   final painter = TextPainter(
     text: TextSpan(text: '0', style: DefaultTextStyle.of(context).style),
     textDirection: Directionality.of(context),
     textScaler: MediaQuery.textScalerOf(context),
   )..layout();
-  final centre = painter.computeDistanceToActualBaseline(TextBaseline.alphabetic) - painter.height / 2;
+  final height = painter.height;
   painter.dispose();
-  return centre;
-}
-
-/// Centres a control on a text line when placed in a baseline-aligned row.
-class _OnFirstLine extends SingleChildRenderObjectWidget {
-  final double centre;
-
-  const _OnFirstLine(this.centre, {required Widget super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) => _RenderOnFirstLine(centre);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderOnFirstLine renderObject) {
-    renderObject.centre = centre;
-  }
-}
-
-class _RenderOnFirstLine extends RenderProxyBox {
-  _RenderOnFirstLine(this._centre);
-
-  double _centre;
-  set centre(double value) {
-    if (value == _centre) return;
-    _centre = value;
-    markNeedsLayout();
-  }
-
-  @override
-  double? computeDistanceToActualBaseline(TextBaseline baseline) => size.height / 2 + _centre;
-
-  @override
-  double? computeDryBaseline(BoxConstraints constraints, TextBaseline baseline) =>
-      getDryLayout(constraints).height / 2 + _centre;
+  return height;
 }
 
 /// A visual playback indicator, independent of the audio signal.
