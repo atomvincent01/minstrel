@@ -518,8 +518,9 @@ void main() {
       expect(requests.single.$2, 0);
       await enableFromHere();
       await tap(tester, 'Song 2');
-      expect(requests.last.$1, ['Song 1', 'Song 2', 'Song 3']);
-      expect(requests.last.$2, 1);
+      // Search results are a mix, not an album: a found track plays alone.
+      expect(requests.last.$1, view == 'search' ? ['Song 2'] : ['Song 1', 'Song 2', 'Song 3']);
+      expect(requests.last.$2, view == 'search' ? 0 : 1);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 

@@ -235,8 +235,8 @@ void main() {
     source.trackHits = didl([track('t1', 'First'), track('t3', 'Last')]);
     final next = await car.search('more');
     await car.play(next.last.id);
-    expect(player.played, ['First', 'Last']);
-    expect(player.start, 1);
+    expect(player.played, ['Last'], reason: 'even with Play from here on tap');
+    expect(player.start, 0);
   });
 
   test('spoken requests lose the words around what to find', () async {

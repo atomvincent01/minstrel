@@ -240,10 +240,10 @@ class CarLibrary {
           await player.playItems(tracks.sublist(at), 0);
         }
         await _remember(udn, parent, tracks[at]);
+      // A found track plays alone: search results are an unrelated mix,
+      // often from several servers, so the rest of them is no album to follow.
       case ['a', _, _] when _lastSearch.containsKey(id):
-        final hit = _lastSearch[id]!;
-        final tracks = playFromHereOnTap?.value == true ? _lastSearch.values.toList() : [hit];
-        await player.playItems(tracks, tracks.indexOf(hit));
+        await player.playItems([_lastSearch[id]!], 0);
       case ['c' || 'a', final udn, final container]:
         final tracks = await source.tracks(udn, container);
         if (tracks.isEmpty) return;
