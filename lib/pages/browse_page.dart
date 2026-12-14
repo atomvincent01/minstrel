@@ -181,28 +181,28 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   /// All items in this container, loading any pages not yet fetched.
-  Future<List<DidlItem>> _allItems() async {
+  Future<List<DidlItem>> _allItems({bool shownOnly = false}) async {
     await _loadPages();
-    return _objects.whereType<DidlItem>().where((i) => i.isAudio).toList();
+    return (shownOnly ? _shown : _objects).whereType<DidlItem>().where((i) => i.isAudio).toList();
   }
 
-  /// This track and the ones after it in the listing.
-  Future<List<DidlItem>> _from(DidlItem item) async {
-    final items = await _allItems();
+  Future<(List<DidlItem>, int)> _from(DidlItem item, {bool wholeList = false}) async {
+    final listId = _listId;
+    final items = await _allItems(shownOnly: wholeList);
     // A playlist can list the same server ID more than once. Use the
     // actual row from this listing, and never restart a refreshed list.
-    final at = items.indexOf(item);
-    if (at < 0) return const [];
-    return at == 0 ? items : items.sublist(at);
+    final at = mounted && _listId == listId ? items.indexOf(item) : -1;
+    if (at < 0) return (const <DidlItem>[], -1);
+    // Explicit "from here" actions still use only this track and the rest.
+    return wholeList || at == 0 ? (items, at) : (items.sublist(at), 0);
   }
 
-  /// Replaces the queue with [items] and starts at the top of it.
-  Future<void> _start(List<DidlItem> items) async {
+  Future<void> _start(List<DidlItem> items, [int start = 0]) async {
     if (items.isEmpty || !mounted) return;
-    if (!await playTracks(context, items, 0)) return;
+    if (!await playTracks(context, items, start)) return;
     // Shown in the car's Recent tab.
     unawaited(AppServices.instance.car
-        .remember(widget.server.udn, widget.containerId, _title, items.first.albumArt));
+        .remember(widget.server.udn, widget.containerId, _title, items[start].albumArt));
   }
 
   // A move can assign a different object ID. Never keep editing the old location.
@@ -230,16 +230,16 @@ class _BrowsePageState extends State<BrowsePage> {
 
   Future<void> _playAll() async => _start(await _allItems());
 
-  Future<void> _playFromHere(DidlItem item) async {
-    final tracks = await _from(item);
+  Future<void> _playFromHere(DidlItem item, {bool wholeList = false}) async {
+    final (tracks, at) = await _from(item, wholeList: wholeList);
     if (!mounted) return;
-    if (_error != null || tracks.isEmpty) {
+    if (_error != null || at < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not load all remaining tracks. Please try again.')),
       );
       return;
     }
-    await _start(tracks);
+    await _start(tracks, at);
   }
 
   @override
@@ -401,13 +401,15 @@ class _BrowsePageState extends State<BrowsePage> {
                         // is a job for a player built for video.
                         enabled: item.isAudio,
                         showArtwork: trackArtwork,
-                        onTap: () => AppServices.instance.playFromHereOnTap.value ? _playFromHere(item) : _start([item]),
+                        onTap: () => AppServices.instance.playFromHereOnTap.value
+                            ? _playFromHere(item, wholeList: true)
+                            : _start([item]),
                         onMore: () => showQueueActions(context,
                             title: item.title,
                             track: item,
                             playNowLabel: 'Play',
                             playNow: () => _start([item]),
-                            fromHere: item.isAudio ? () => _from(item) : null,
+                            fromHere: item.isAudio ? () async => (await _from(item)).$1 : null,
                             playFromHere: item.isAudio ? () => _playFromHere(item) : null,
                             info: () => showTrackInfo(context, item),
                             tracks: () async => [item],
@@ -421,6 +423,12 @@ class _BrowsePageState extends State<BrowsePage> {
     );
   }
 }
+
+/// A tap in an already loaded list keeps its order and exact occurrence.
+Future<bool> playTappedTrack(BuildContext context, List<DidlItem> items, int index) =>
+    AppServices.instance.playFromHereOnTap.value
+        ? playTracks(context, items, index)
+        : playTracks(context, [items[index]], 0);
 
 /// Plays [items] from [start], reporting a player out of reach or tracks it
 /// can't play. Returns whether playback started.

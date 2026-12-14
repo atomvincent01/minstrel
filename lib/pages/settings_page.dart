@@ -113,7 +113,7 @@ class _SettingsPageState extends State<SettingsPage> {
           PreferenceSwitch(
             preference: _app.playFromHereOnTap,
             title: 'Play from here on tap',
-            subtitle: 'Tap a track to replace the queue with it and the rest of the album, playlist or folder.',
+            subtitle: 'Tap a track to queue the whole list and start there. Use Previous or Next to move through it.',
           ),
           PreferenceSwitch(
             preference: _app.shuffleAndRepeat,
