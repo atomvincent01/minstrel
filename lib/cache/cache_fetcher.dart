@@ -90,6 +90,7 @@ enum _Wish {
 class CacheFetcher extends ChangeNotifier {
   final CacheStore store;
   final HomeProxy proxy;
+  final Future<void> Function(Uri)? keepArtwork;
 
   /// Seams for tests, which have no home and no network.
   @visibleForTesting
@@ -105,7 +106,7 @@ class CacheFetcher extends ChangeNotifier {
   /// track that has been deleted, should not be retried for ever.
   static const maxAttempts = 5;
 
-  CacheFetcher(this.store, this.proxy, {this.onFreeConnection, this.download});
+  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
   // A transient window, in playback order. It must never become a saved
@@ -115,6 +116,7 @@ class CacheFetcher extends ChangeNotifier {
   WantedTrack? _preloading;
   HttpClient? _preloadClient;
   Future<void> _running = Future.value();
+  Future<void> _covers = Future.value();
   Future<void> _saving = Future.value();
   String? _fetching;
   bool _closed = false;
@@ -230,6 +232,7 @@ class CacheFetcher extends ChangeNotifier {
     if (!store.wants(key, requested ? playbackQuality(resource) : resource)) {
       // Already held at this quality or better; pin it if that was asked.
       if (pin) unawaited(store.setPinned(key, true));
+      if (requested) _queueCover(key);
       return _Wish.held;
     }
     final had = _wanted.indexWhere((w) => w.key == key);
@@ -280,8 +283,26 @@ class CacheFetcher extends ChangeNotifier {
         }
         await _saveQueue();
       }
+      if (held) _queueCover(want.key);
       notifyListeners();
     }
+  }
+
+  // Keep the audio queue moving even if the image server is slow.
+  void _queueCover(String key) {
+    final keep = keepArtwork;
+    if (keep == null) return;
+    _covers = _covers.then((_) async {
+      if (_closed || !store.enabled) return;
+      final entry = store.entry(key);
+      if (entry == null || entry.artworkKey == null) return;
+      try {
+        final uri = entry.item.albumArt;
+        if (uri != null) await keep(uri).timeout(const Duration(seconds: 8));
+      } on Exception {
+        // A missing cover does not invalidate a successful audio download.
+      }
+    });
   }
 
   /// What to fetch next: anything asked for outright, then whatever was
@@ -415,9 +436,9 @@ class CacheFetcher extends ChangeNotifier {
     }
   }
 
-  /// Waits for the queue file to be written, for tests and for shutdown.
+  /// Waits for the queue file and pending covers, for tests and shutdown.
   @visibleForTesting
-  Future<void> get saved => _saving;
+  Future<void> get saved => Future.wait([_saving, _covers]);
 
   /// Writes the queue, serialised so two notes in quick succession cannot
   /// interleave into a half-written file.

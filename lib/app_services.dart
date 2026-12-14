@@ -162,14 +162,6 @@ class AppServices with AppPreferences {
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
-    artworkCache = ArtworkCache(
-      directory: getApplicationCacheDirectory,
-      resolveHome: (uri) {
-        final id = uri.pathSegments.elementAtOrNull(1);
-        final homes = instance.homes;
-        return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
-      },
-    );
     player.relay = instance.relay;
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
@@ -241,7 +233,14 @@ class AppServices with AppPreferences {
     // along with the copy the share sheet was handed.
     unawaited(cleanSaveScratch());
 
-    cacheFetcher = CacheFetcher(cache, homes.proxy);
+    artworkCache = ArtworkCache(
+      store: cache,
+      resolveHome: (uri) {
+        final id = uri.pathSegments.elementAtOrNull(1);
+        return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
+      },
+    );
+    cacheFetcher = CacheFetcher(cache, homes.proxy, keepArtwork: artworkCache.keep);
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
@@ -446,13 +445,14 @@ class AppServices with AppPreferences {
   }) =>
       cacheFetcher.request(items, pin: pin);
 
-  /// Whether to keep music on this device at all.  /// Whether to keep music on this device at all. Turning it off empties
-  /// the cache, so the switch asks first.
+  /// Turning off music storage empties the store. Subsequent browsing
+  /// can still keep artwork within the smaller allowance.
   Future<void> setCacheEnabled(bool on) async {
     cache.enabled = on;
     _configurePreload();
     await prefs.setBool(_cacheOnKey, on);
     if (on) {
+      await cache.trim();
       unawaited(cacheFetcher.pump());
     } else {
       await cacheFetcher.forget();

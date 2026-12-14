@@ -40,7 +40,7 @@ void main() {
   late CacheFetcher fetcher;
   var home = true;
   var fetched = <Uri>[];
-  var downloadWorks = true;
+  late bool Function(Uri) downloadWorks;
   var downloadSize = 2 * mb;
 
   CacheFetcher build() => CacheFetcher(
@@ -49,7 +49,7 @@ void main() {
         onFreeConnection: (_) => home,
         download: (from, into) async {
           fetched.add(from);
-          if (!downloadWorks) return false;
+          if (!downloadWorks(from)) return false;
           await into.writeAsBytes(List.filled(downloadSize, 0));
           return true;
         },
@@ -61,7 +61,7 @@ void main() {
     await proxy.start(port: 0);
     home = true;
     fetched = [];
-    downloadWorks = true;
+    downloadWorks = (_) => true;
     downloadSize = 2 * mb;
     store = CacheStore(Directory('${root.path}/cache'),
         space: () async => const StorageSpace(free: 100 * gigabyte, total: 128 * gigabyte))
@@ -199,7 +199,7 @@ void main() {
     home = false;
     await play('bad.flac');
     await play('good.flac');
-    downloadWorks = false;
+    downloadWorks = (_) => false;
     home = true;
     await fetcher.pump();
     await fetcher.saved;
@@ -211,7 +211,7 @@ void main() {
   test('a half-written file is not left where it could look like a hit', () async {
     home = false;
     await play('a.flac');
-    downloadWorks = false;
+    downloadWorks = (_) => false;
     home = true;
     await fetcher.pump();
     final left = await store.dir
@@ -488,7 +488,7 @@ void main() {
 
   group('giving up', () {
     test('a track that will not come is retried, then dropped', () async {
-      downloadWorks = false;
+      downloadWorks = (_) => false;
       home = false;
       fetcher.request([item(res('gone.flac'))]);
       await fetcher.pump();
@@ -499,21 +499,12 @@ void main() {
 
     test('a failure does not stop the ones behind it', () async {
       home = false;
-      fetcher.request([item(res('bad.flac')), item(res('good.flac'))]);
-      var calls = 0;
-      fetcher = CacheFetcher(store, proxy,
-          onFreeConnection: (_) => home,
-          download: (from, into) async {
-            calls++;
-            if (from.path.endsWith('bad.flac')) return false;
-            await into.writeAsBytes(List.filled(mb, 0));
-            return true;
-          });
-      await fetcher.load();
+      downloadWorks = (from) => !from.path.endsWith('bad.flac');
       fetcher.request([item(res('bad.flac')), item(res('good.flac'))]);
       await fetcher.pump();
       expect(store.entry('192.168.1.9:9790/good.flac'), isNotNull);
-      expect(calls, greaterThan(1));
+      expect(fetched, hasLength(CacheFetcher.maxAttempts + 1));
+      expect(fetched.where((u) => u.path.endsWith('good.flac')), hasLength(1));
     });
   });
 

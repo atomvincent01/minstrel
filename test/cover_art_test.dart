@@ -6,10 +6,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/cache/artwork_cache.dart';
-import 'package:minstrel/pages/settings_page.dart';
+import 'package:minstrel/cache/cache_fetcher.dart';
+import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/widgets/cover_art.dart';
+import 'package:minstrel_core/minstrel_core.dart';
 
 import 'http_binding.dart';
+import 'library_fixtures.dart' show didl, track;
 
 // A 50-pixel blue square. Rendering a frame exercises the real image decoder.
 final _png = base64Decode(
@@ -125,17 +128,22 @@ void main() {
   group('persistent artwork', () {
     late Directory root;
     late Directory folder;
+    late CacheStore store;
+    Stream<File> images() => folder.list().where((e) => e.path.endsWith('.art')).cast<File>();
     const changed = 'Tue, 01 Dec 2026 10:00:00 GMT';
     const original = 'Mon, 30 Nov 2026 10:00:00 GMT';
     final other = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     );
 
-    ArtworkCache restart({int budget = 1024 * 1024}) => artworkCache = ArtworkCache(
-          directory: () async => root,
-          budget: budget,
-          resolveHome: (uri) => uri.pathSegments[1] == 'removed' ? null : uri.replace(port: server.port),
-        );
+    Future<void> restart({int budget = 1024 * 1024}) async {
+      store = CacheStore(folder, space: () async => null)..budget = budget;
+      await store.load();
+      artworkCache = ArtworkCache(
+        store: store,
+        resolveHome: (uri) => uri.pathSegments[1] == 'removed' ? null : uri.replace(port: server.port),
+      );
+    }
 
     Future<List<int>> read(Uri uri) async {
       final data = await artworkCache.load(artworkCache.imageKey(uri));
@@ -144,28 +152,74 @@ void main() {
 
     setUp(() async {
       root = await Directory.systemTemp.createTemp('minstrel-art-');
-      folder = Directory('${root.path}/artwork-cache');
+      folder = Directory('${root.path}/music-cache');
       final previous = artworkCache;
       addTearDown(() async {
         artworkCache = previous;
         await root.delete(recursive: true);
       });
-      restart();
+      await restart();
     });
 
     test('reuses one download across sizes, restarts and proxy ports, keeping homes and queries separate', () async {
       final uri = url('/h/first/u/server/icon').replace(query: 'key=secret');
       expect(await Future.wait([read(uri), read(uri)]), [_png, _png]);
-      restart();
+      await restart();
       expect(await read(uri.replace(port: 1)), _png);
       expect(methods, ['GET']);
-      final file = await folder.list().single;
+      final file = await images().single;
       expect(file.path, isNot(contains('secret')));
-      expect(latin1.decode(await File(file.path).readAsBytes()), isNot(contains('secret')));
+      expect(await File('${folder.path}/index.json').readAsString(), isNot(contains('secret')));
       await read(uri.replace(path: '/h/second/u/server/icon', port: 1));
       await read(uri.replace(query: 'key=other'));
       await expectLater(read(uri.replace(path: '/h/removed/u/server/icon')), throwsA(isA<NetworkImageLoadException>()));
       expect(methods, ['GET', 'GET', 'GET']);
+    });
+
+    test('different embedded cover URLs share one file, with independent validation', () async {
+      final first = url('/one.jpg');
+      final last = url('/two.jpg');
+      await read(first);
+      await read(last);
+      expect(requests, ['/one.jpg', '/two.jpg']);
+      expect(await images().length, 1);
+      expect(store.bytes, _png.length);
+      await restart();
+      expect(await read(first), _png);
+      expect(await read(last), _png);
+      expect(requests, hasLength(2));
+      await store.removeArtwork(first);
+      expect(await store.readArtwork(first), isNull);
+      expect((await store.readArtwork(last))?.bytes, _png);
+    });
+
+    test('downloading a pinned album also keeps one shared cover for offline use', () async {
+      final proxy = HomeProxy();
+      await proxy.start();
+      final fetcher = CacheFetcher(store, proxy, keepArtwork: artworkCache.keep,
+          download: (uri, file) async {
+            await file.writeAsBytes([1, 2]);
+            return true;
+          });
+      addTearDown(() async {
+        fetcher.close();
+        await fetcher.saved;
+        await proxy.close();
+      });
+      final uri = url('/shared.png');
+      final tracks = didl([
+        for (final id in ['a', 'b']) track(id, id, artwork: uri),
+      ]).whereType<DidlItem>();
+      expect(fetcher.request(tracks, pin: true).queued, 2);
+      await fetcher.pump();
+      await fetcher.saved;
+      expect(store.entries, hasLength(2));
+      expect(store.pinnedBytes, 4 + _png.length);
+      expect(await images().length, 1);
+      await restart();
+      replies[uri.path] = [503];
+      expect(await read(store.entries.first.item.albumArt!), _png);
+      expect(requests, ['/shared.png']);
     });
 
     test('ETag validates with one conditional GET and retains the body on 304', () async {
@@ -174,7 +228,7 @@ void main() {
       replies['/album'] = [200, 304, 200];
       final uri = url('/album');
       await read(uri);
-      restart();
+      await restart();
       expect(await read(uri), _png);
       image = other;
       headers[HttpHeaders.etagHeader] = '"v2"';
@@ -208,22 +262,24 @@ void main() {
       headers.clear();
       image = utf8.encode('<html>Login</html>');
       await read(url('/broken'));
-      expect(await folder.exists() ? await folder.list().length : 0, 0);
+      expect(await folder.exists() ? await images().length : 0, 0);
     });
 
     test('bounds disk use across restarts and refetches an evicted or damaged image', () async {
       final first = url('/first');
       final last = url('/last');
       await read(first);
-      final file = File((await folder.list().single).path);
-      restart(budget: await file.length());
+      final file = await images().single;
+      await restart(budget: await file.length());
+      image = other;
       await read(last);
+      image = _png;
       expect(await file.exists(), isFalse);
       expect(await read(first), _png);
       await file.writeAsBytes([0]);
       expect(await read(first), _png);
       expect(requests, ['/first', '/last', '/first', '/first']);
-      expect(await folder.list().length, 1);
+      expect(await images().length, 1);
     });
 
     test('a broken replacement does not displace a valid image and 404 retires it', () async {
@@ -236,7 +292,7 @@ void main() {
       expect(await read(uri), _png);
       replies['/cover'] = [404];
       await expectLater(read(uri), throwsA(isA<NetworkImageLoadException>()));
-      expect(await folder.list().length, 0);
+      expect(await images().length, 0);
     });
 
     test('clearing while a download is in flight prevents late disk writes', () async {
@@ -246,13 +302,13 @@ void main() {
       final result = read(uri);
       try {
         await received!.future.timeout(const Duration(seconds: 5));
-        expect(await artworkCache.clearArtwork(), isTrue);
+        await store.clear();
       } finally {
         release!.complete();
         release = null;
       }
       await result;
-      expect(await folder.exists(), isFalse);
+      expect(await images().length, 0);
       await read(uri);
       expect(requests, ['/in-flight', '/in-flight']);
     });
@@ -262,10 +318,9 @@ void main() {
       headers[HttpHeaders.lastModifiedHeader] = original;
       await tester.runAsync(() async {
         await read(uri);
-        final file = File((await folder.list().single).path);
-        await file.setLastModified(DateTime.now().subtract(const Duration(days: 2)));
+        await restart();
+        store.artworkClock = () => DateTime.now().add(const Duration(days: 2));
       });
-      restart();
       return uri;
     }
 
@@ -276,7 +331,7 @@ void main() {
       await waitForResponse(tester, 2);
       await until(tester, () => decoded.evaluate().isNotEmpty);
       expect(methods, ['GET', 'HEAD']);
-      expect(await tester.runAsync(() => folder.list().length), 1);
+      expect(await tester.runAsync(() => images().length), 1);
       expect(tester.takeException(), isNull);
     });
 
@@ -299,17 +354,13 @@ void main() {
       expect(methods, ['GET', 'HEAD', 'GET']);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
-    testWidgets('Settings clears artwork independently and the next visit fetches a fresh frame', (tester) async {
+    testWidgets('clearing the store invalidates decoded artwork on the next visit', (tester) async {
       final uri = url('/icon');
-      final music = File('${root.path}/pinned.flac');
-      await tester.runAsync(() => music.writeAsString('music'));
       await show(tester, CoverArt(uri));
       await until(tester, () => decoded.evaluate().isNotEmpty);
-      await show(tester, const Scaffold(body: ClearArtworkCache()));
-      await tester.tap(find.text('Clear artwork cache'));
-      await until(tester, () => find.text('Artwork cache cleared').evaluate().isNotEmpty);
-      expect(await tester.runAsync(folder.exists), isFalse);
-      expect(await tester.runAsync(() => music.readAsString()), 'music');
+      await show(tester, const SizedBox.shrink());
+      await tester.runAsync(store.clear);
+      expect(store.bytes, 0);
       await show(tester, CoverArt(uri));
       await until(tester, () => decoded.evaluate().isNotEmpty);
       expect(requests, ['/icon', '/icon']);

@@ -1,6 +1,7 @@
 // The rules of the offline cache: what it keeps, what it refuses, and what
 // it throws away first.
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/cache/cache_store.dart';
@@ -23,12 +24,13 @@ DidlResource res(Uri uri, String mime, {int? bitrate, int? bitsPerSample}) =>
       sampleFrequency: 44100,
     );
 
-String didlFor(DidlResource r) => '<DIDL-Lite '
+String didlFor(DidlResource r, {Uri? cover}) => '<DIDL-Lite '
     'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
     'xmlns:dc="http://purl.org/dc/elements/1.1/" '
     'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
     '<item id="1" parentID="0" restricted="1"><dc:title>A Track</dc:title>'
     '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+    '${cover == null ? '' : '<upnp:albumArtURI>$cover</upnp:albumArtURI>'}'
     '<res protocolInfo="http-get:*:${r.mimeType}:*">${r.uri}</res>'
     '</item></DIDL-Lite>';
 
@@ -55,10 +57,10 @@ void main() {
   }
 
   Future<CacheEntry?> keep(String path, int size,
-      {String mime = 'audio/flac', int? bitrate, int? bitsPerSample}) async {
+      {String mime = 'audio/flac', int? bitrate, int? bitsPerSample, Uri? cover}) async {
     final r = res(homeUrl(path), mime, bitrate: bitrate, bitsPerSample: bitsPerSample);
     return store.adopt(await fetched(size),
-        key: CacheStore.keyFor(r.uri)!, resource: r, didl: didlFor(r));
+        key: CacheStore.keyFor(r.uri)!, resource: r, didl: didlFor(r, cover: cover));
   }
 
   group('identity', () {
@@ -158,6 +160,90 @@ void main() {
       final r = res(homeUrl('a.flac'), 'audio/flac');
       await store.adopt(tmp, key: CacheStore.keyFor(r.uri)!, resource: r, didl: didlFor(r));
       expect(tmp.existsSync(), isFalse, reason: 'the caller has nowhere else to put it');
+    });
+  });
+
+  group('artwork in the music store', () {
+    final cover = homeUrl('cover.jpg');
+    final icon = homeUrl('server.png');
+    final image = Uint8List.fromList([1, 2, 3, 4]);
+
+    test('a shared cover counts once and remains protected by either pin after restart', () async {
+      final a = (await keep('a.flac', 10, cover: cover))!;
+      final b = (await keep('b.flac', 20, cover: cover))!;
+      await store.setPinned(a.key, true);
+      await store.setPinned(b.key, true);
+      expect(await store.keepArtwork(cover, image), isTrue);
+      expect(store.bytes, 34);
+      expect(store.pinnedBytes, 34);
+      await store.setPinned(a.key, false);
+      await store.keepArtwork(icon, Uint8List(4));
+
+      store = CacheStore(store.dir, space: () async => space)..budget = 38;
+      await store.load();
+      expect(store.bytes, 38);
+      expect(store.pinnedBytes, 24);
+      expect(store.roomForBatch, 14);
+      expect(await store.clearUnpinned(), 14);
+      expect(store.bytes, 24);
+      expect(await store.readArtwork(icon), isNull);
+      expect((await store.readArtwork(cover.replace(port: 51000)))?.bytes, image);
+
+      expect(await keep('too-large.flac', 15), isNull);
+      expect(store.pinnedBytes, 24);
+      expect(await store.readArtwork(cover), isNotNull);
+    });
+
+    test('browsing art goes first and a cover joins it after its last track leaves', () async {
+      store.budget = 18;
+      await store.keepArtwork(cover, image);
+      final a = (await keep('a.flac', 10, cover: cover))!;
+      await store.keepArtwork(icon, Uint8List(4));
+      expect(await keep('b.flac', 4), isNotNull);
+      expect(store.entry(a.key), isNotNull);
+      expect(await store.readArtwork(cover), isNotNull);
+      expect(await store.readArtwork(icon), isNull);
+
+      await store.remove(a.key);
+      final later = DateTime.now().add(const Duration(minutes: 5));
+      store.artworkClock = () => later;
+      await store.keepArtwork(icon, Uint8List(4));
+      store.budget = 8;
+      await store.trim();
+      expect(await store.readArtwork(cover), isNull);
+      expect(await store.readArtwork(icon), isNotNull);
+      expect(store.bytes, 8);
+    });
+
+    test('a browsing image cannot block its own track or displace pinned music', () async {
+      store.budget = 16;
+      final a = (await keep('a.flac', 10))!;
+      await store.setPinned(a.key, true);
+      await store.keepArtwork(cover, image);
+      expect(await keep('b.flac', 6, cover: cover), isNotNull);
+      expect(store.bytes, 16);
+      expect(store.pinnedBytes, 10);
+      expect(await store.readArtwork(cover), isNull);
+    });
+
+    test('the device brake stops new images without removing the last good copy', () async {
+      await store.keepArtwork(cover, image);
+      space = const StorageSpace(free: 5 * mb, total: 100 * mb);
+      expect(await store.keepArtwork(icon, image), isFalse);
+      expect(await store.keepArtwork(cover, Uint8List(5)), isFalse);
+      expect((await store.readArtwork(cover))?.bytes, image);
+      expect(store.bytes, image.length);
+    });
+
+    test('with music off, browsing art has a fixed allowance and survives restart', () async {
+      store.enabled = false;
+      store.budget = 0;
+      expect(store.storageLimit, 128 * mb);
+      expect(await store.keepArtwork(icon, image), isTrue);
+      expect(await keep('a.flac', 10), isNull);
+      await store.load();
+      expect((await store.readArtwork(icon))?.bytes, image);
+      expect(store.bytes, image.length);
     });
   });
 
@@ -338,12 +424,15 @@ void main() {
 
   group('the owner', () {
     test('turning the cache off empties it, pins included', () async {
-      await keep('a.flac', 2 * mb);
+      final cover = homeUrl('cover.jpg');
+      await keep('a.flac', 2 * mb, cover: cover);
+      await store.keepArtwork(cover, Uint8List(4));
       await store.setPinned('192.168.1.9:9790/a.flac', true);
       await keep('b.flac', 2 * mb);
 
       await store.clear();
       expect(store.bytes, 0);
+      expect(await store.readArtwork(cover), isNull);
       expect(store.entries, isEmpty);
       expect(await store.dir.list().where((f) => !f.path.endsWith('index.json')).isEmpty, isTrue);
     });
