@@ -186,8 +186,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   /// bar included, and ends the app when it goes deeper.
   private static let maxDepth = 5
 
-  /// Pushes a template; at the depth limit the top one gives way to it, so
-  /// Back skips that level instead of the car closing the app.
+  /// How deep a template may land. CarPlay can push Now Playing by itself,
+  /// from its own Now Playing button or app, and that push counts against
+  /// our limit too; so everything else stops one level short and Now Playing
+  /// always has room.
+  private static func depthLimit(for template: CPTemplate) -> Int {
+    template === CPNowPlayingTemplate.shared ? maxDepth : maxDepth - 1
+  }
+
+  /// Pushes a template; past its depth limit the templates above that level
+  /// give way to it, so Back skips them instead of the car closing the app.
   private func push(_ template: CPTemplate, _ completion: @escaping () -> Void) {
     navigate { [weak self] done in
       guard let self else { done(); return completion() }
@@ -200,12 +208,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   /// step at a time is what keeps that count true.
   private func pushNow(_ template: CPTemplate, _ done: @escaping () -> Void) {
     guard let interface else { return done() }
+    let limit = Self.depthLimit(for: template)
     let pushIt = { [weak self] in
-      guard self?.interface === interface, interface.templates.count < Self.maxDepth else { return done() }
+      guard self?.interface === interface, interface.templates.count < limit else { return done() }
       interface.pushTemplate(template, animated: true) { _, _ in done() }
     }
-    if interface.templates.count >= Self.maxDepth {
-      interface.popTemplate(animated: false) { success, _ in
+    let templates = interface.templates
+    if templates.count >= limit {
+      interface.pop(to: templates[limit - 2], animated: false) { success, _ in
         if success { pushIt() } else { done() }
       }
     } else {
