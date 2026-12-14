@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
@@ -33,6 +35,7 @@ class CacheEntry {
   final bool pinned;
 
   final DateTime lastPlayed;
+  final String? artworkKey;
 
   const CacheEntry({
     required this.key,
@@ -41,6 +44,7 @@ class CacheEntry {
     required this.resource,
     required this.didl,
     required this.lastPlayed,
+    this.artworkKey,
     this.pinned = false,
   });
 
@@ -52,7 +56,19 @@ class CacheEntry {
         didl: didl,
         pinned: pinned ?? this.pinned,
         lastPlayed: lastPlayed ?? this.lastPlayed,
+        artworkKey: artworkKey,
       );
+
+  // Existing indexes have only DIDL. Derive the link once on migration.
+  static String? _coverKey(String didl) {
+    if (!didl.contains('albumArtURI')) return null;
+    try {
+      final uri = parseDidlLite(didl).whereType<DidlItem>().firstOrNull?.albumArt;
+      return uri == null ? null : CacheStore.artworkKeyFor(uri);
+    } on Exception {
+      return null; // Old, unreadable metadata must not invalidate the music index.
+    }
+  }
 
   /// The item as it should be played from here, pointing at the local file.
   DidlItem get item {
@@ -68,6 +84,7 @@ class CacheEntry {
         'didl': didl,
         if (pinned) 'pinned': true,
         'lastPlayed': lastPlayed.toIso8601String(),
+        if (artworkKey != null) 'artworkKey': artworkKey,
       };
 
   static CacheEntry? fromJson(Map<String, Object?> j) {
@@ -83,6 +100,7 @@ class CacheEntry {
       resource: res,
       didl: didl,
       pinned: j['pinned'] == true,
+      artworkKey: j['artworkKey'] as String? ?? _coverKey(didl),
       lastPlayed: DateTime.tryParse(j['lastPlayed'] as String? ?? '') ?? DateTime.now(),
     );
   }
@@ -121,6 +139,41 @@ DidlResource? resourceFromJson(Object? raw) {
   );
 }
 
+/// One source's validators. Several sources can name the same image file.
+class _Artwork {
+  final String file;
+  final int bytes;
+  final String? tag;
+  final String? modified;
+  final String? digest;
+  final int lifetime;
+  DateTime checked;
+  DateTime used;
+
+  _Artwork(this.file, this.bytes, this.checked, this.used, this.lifetime, this.tag, this.modified, this.digest);
+
+  Map<String, Object?> toJson() => {
+        'file': file, 'bytes': bytes, 'checked': checked.millisecondsSinceEpoch,
+        'used': used.millisecondsSinceEpoch, 'lifetime': lifetime,
+        if (tag != null) 'tag': tag,
+        if (modified != null) 'modified': modified,
+        if (digest != null) 'digest': digest,
+      };
+
+  static _Artwork? fromJson(Object? row) {
+    if (row case {'file': String file, 'bytes': int size, 'checked': int checked,
+        'used': int used, 'lifetime': int lifetime}) {
+      if (!RegExp(r'^[a-f0-9]{64}\.art$').hasMatch(file) || size <= 0) return null;
+      return _Artwork(file, size, DateTime.fromMillisecondsSinceEpoch(checked),
+          DateTime.fromMillisecondsSinceEpoch(used), lifetime,
+          row['tag'] as String?, row['modified'] as String?, row['digest'] as String?);
+    }
+    return null;
+  }
+}
+
+typedef CachedArtwork = ({Uint8List bytes, String? tag, String? modified, String? digest, int lifetime, int age});
+
 /// Music kept on this device so it plays away from home, or when home can't
 /// be reached.
 ///
@@ -149,15 +202,16 @@ class CacheStore extends ChangeNotifier {
 
   /// Names in [dir] that are bookkeeping rather than cached music, and so
   /// are not swept away as strays.
-  static const reserved = {'index.json', 'wanted.json'};
+  static const reserved = {'index.json', 'artwork-index.json', 'wanted.json'};
 
   CacheStore(this.dir, {Future<StorageSpace?> Function()? space})
       : space = space ?? DeviceStorage.space;
 
   final Map<String, CacheEntry> _entries = {};
+  final Map<String, _Artwork> _artwork = {};
   int _nextFile = 1;
 
-  /// Whether to keep anything at all.
+  /// Whether to keep music and its covers.
   ///
   /// Turning it off empties the cache, which is why the switch asks first:
   /// a feature that says off while holding several gigabytes would be
@@ -187,11 +241,125 @@ class CacheStore extends ChangeNotifier {
   List<CacheEntry> get entries => _entries.values.toList()
     ..sort((a, b) => b.lastPlayed.compareTo(a.lastPlayed));
 
-  /// What is held now, for the settings page to show beside the budget.
-  int get bytes => _entries.values.fold(0, (n, e) => n + e.bytes);
+  /// Browsing remains useful over a satellite even when music storage is off.
+  int get storageLimit => enabled ? budget : 128 * 1024 * 1024;
 
-  int get pinnedBytes =>
-      _entries.values.where((e) => e.pinned).fold(0, (n, e) => n + e.bytes);
+  /// A home URL changes port on restart. Unlike a track key, a cover's
+  /// validator belongs to one source, including its home, scheme and query.
+  static String? artworkKeyFor(Uri uri) {
+    if (HomeProxy.isRelayUrl(uri) || (!uri.isScheme('http') && !uri.isScheme('https'))) return null;
+    final stable = HomeProxy.isHomeUrl(uri) ? uri.replace(port: 0) : uri;
+    return sha256.convert(utf8.encode(stable.removeFragment().toString())).toString();
+  }
+
+  /// Tracks and images share a budget. Serialize mutations, never
+  /// the network requests, so two simultaneous downloads cannot overspend.
+  Future<void> _writing = Future.value();
+
+  Future<T> _edit<T>(Future<T> Function() action) {
+    final result = _writing.then((_) => action());
+    _writing = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  /// Invalidate pending downloads and decoded frames when the owner clears storage.
+  int _artworkGeneration = 0;
+  int get artworkGeneration => _artworkGeneration;
+
+  @visibleForTesting
+  DateTime Function() artworkClock = DateTime.now;
+
+  Future<CachedArtwork?> readArtwork(Uri uri) async {
+    if (_artworkGeneration > 0) await _writing;
+    final key = artworkKeyFor(uri);
+    final art = _artwork[key];
+    if (art == null) return null;
+    try {
+      final data = await File('${dir.path}/${art.file}').readAsBytes();
+      if (data.length == art.bytes) {
+        final now = artworkClock();
+        // A fresh hit changes eviction order, not the validation deadline.
+        if (now.difference(art.used).inHours >= 1) _artworkChanged();
+        art.used = now;
+        return (bytes: data, tag: art.tag, modified: art.modified, digest: art.digest,
+            lifetime: art.lifetime, age: now.difference(art.checked).inSeconds);
+      }
+    } on FileSystemException {
+      // The file was reclaimed or is unreadable. Re-fetch on the next visit.
+    }
+    await _edit(() async {
+      if (_artwork[key] == art) await _dropArtwork({art.file});
+    });
+    return null;
+  }
+
+  Future<void> validateArtwork(Uri uri) => _edit(() async {
+    final art = _artwork[artworkKeyFor(uri)];
+    if (art == null) return;
+    art.checked = artworkClock();
+    _artworkChanged();
+  });
+
+  Future<void> removeArtwork(Uri uri) => _edit(() async {
+    final art = _artwork.remove(artworkKeyFor(uri));
+    if (art == null) return;
+    await _deleteUnused(art.file);
+    _artworkChanged();
+    notifyListeners();
+  });
+
+  Future<void> _deleteUnused(String name) async {
+    if (!_artwork.values.any((a) => a.file == name)) await _delete(File('${dir.path}/$name'));
+  }
+
+  Future<bool> keepArtwork(Uri uri, Uint8List data, {String? tag, String? modified, String? digest,
+      int lifetime = Duration.secondsPerDay}) => _edit(() async {
+    final key = artworkKeyFor(uri);
+    if (key == null || data.isEmpty || data.length > storageLimit || !await hasRoomOnDevice) return false;
+    final name = '${sha256.convert(data)}.art';
+    final file = File('${dir.path}/$name');
+    final old = _artwork[key];
+    final shared = _artwork.values.any((a) => a.file == name);
+    final replaces = old != null && _artwork.values.where((a) => a.file == old.file).length == 1;
+    final extra = shared ? 0 : data.length - (replaces ? old.bytes : 0);
+    // Browsing must never evict a song or a cover still used by one.
+    if (!await _evictFor(extra, artworkOnly: true, protect: old?.file)) return false;
+    if (!shared || !await file.exists()) {
+      await dir.create(recursive: true);
+      final tmp = File('${file.path}.tmp');
+      try {
+        await tmp.writeAsBytes(data);
+        await tmp.rename(file.path);
+      } on FileSystemException {
+        await _delete(tmp);
+        rethrow;
+      }
+    }
+    final now = artworkClock();
+    _artwork[key] = _Artwork(name, data.length, now, now, lifetime, tag, modified, digest);
+    if (old != null && old.file != name) await _deleteUnused(old.file);
+    _artworkChanged();
+    notifyListeners();
+    return true;
+  });
+
+  Set<String> _coversOf(Iterable<CacheEntry> tracks) =>
+      {for (final e in tracks) ?_artwork[e.artworkKey]?.file};
+
+  int _usage(Iterable<CacheEntry> tracks, {bool includeBrowsing = false, String? keepCover}) {
+    final covers = includeBrowsing ? null : _coversOf(tracks);
+    if (keepCover != null) covers?.add(keepCover);
+    final counted = <String>{};
+    var total = tracks.fold<int>(0, (n, e) => n + e.bytes);
+    for (final a in _artwork.values) {
+      if ((covers == null || covers.contains(a.file)) && counted.add(a.file)) total += a.bytes;
+    }
+    return total;
+  }
+
+  int get bytes => _usage(_entries.values, includeBrowsing: true);
+
+  int get pinnedBytes => _usage(_entries.values.where((e) => e.pinned));
 
   /// What could be freed without losing anything deliberately kept.
   int get unpinnedBytes => bytes - pinnedBytes;
@@ -305,7 +473,7 @@ class CacheStore extends ChangeNotifier {
     final e = _entries[key];
     if (e == null || e.pinned == pinned) return;
     _entries[key] = e.copyWith(pinned: pinned);
-    await _save();
+    await _edit(_save);
     notifyListeners();
   }
 
@@ -329,7 +497,7 @@ class CacheStore extends ChangeNotifier {
     required DidlResource resource,
     required String didl,
     Set<String> preserve = const {},
-  }) async {
+  }) => _edit(() async {
     Future<CacheEntry?> refuse() async {
       await _delete(tmp);
       return null;
@@ -345,15 +513,17 @@ class CacheStore extends ChangeNotifier {
     if (held != null && (key == playing || !resource.isBetterThan(held.resource))) return refuse();
     if (playing != null) preserve = {...preserve, playing};
     // A speculative download must never displace a nearer track.
-    if (preserve.isNotEmpty) {
-      final reserved = _entries.values
-          .where((e) => e.key != key && (e.pinned || preserve.contains(e.key)))
-          .fold<int>(0, (n, e) => n + e.bytes);
-      if (size + reserved > budget) return refuse();
+    final artworkKey = CacheEntry._coverKey(didl);
+    final reserved = _entries.values.where((e) => e.key != key && (e.pinned || preserve.contains(e.key)));
+    var cover = _artwork[artworkKey]?.file;
+    if (size + _usage(reserved, keepCover: cover) > budget) {
+      // An upgrade must not sacrifice a pin. A new track can still fit
+      // by giving up its browsing image, before displacing any music.
+      if (cover == null || held?.pinned == true || size + _usage(reserved) > budget) return refuse();
+      cover = null;
     }
     if (held != null) await _remove(held);
-
-    if (!_evictFor(size, preserve: preserve)) return refuse();
+    if (!await _evictFor(size, preserve: preserve, protect: cover)) return refuse();
 
     await dir.create(recursive: true);
     final name = '${_nextFile++}${_extensionFor(resource)}';
@@ -371,13 +541,14 @@ class CacheStore extends ChangeNotifier {
       resource: resource,
       didl: didl,
       pinned: held?.pinned ?? false,
+      artworkKey: artworkKey,
       lastPlayed: DateTime.now(),
     );
     _entries[key] = e;
     await _save();
     notifyListeners();
     return e;
-  }
+  });
 
   /// Whether the device has room to spare. Unmeasurable counts as room: a
   /// platform that won't answer shouldn't disable the feature.
@@ -386,58 +557,108 @@ class CacheStore extends ChangeNotifier {
     return s == null || s.full < brake;
   }
 
-  /// Evicts least-recently-played unpinned entries until [size] more bytes
-  /// fit. False when they never will.
-  bool _evictFor(int size, {Set<String> preserve = const {}}) {
-    if (bytes + size <= budget) return true;
-    final candidates = _entries.values.where((e) => !e.pinned && !preserve.contains(e.key)).toList()
-      ..sort((a, b) => a.lastPlayed.compareTo(b.lastPlayed));
-    for (final e in candidates) {
-      if (bytes + size <= budget) return true;
-      _entries.remove(e.key);
-      _delete(fileOf(e));
+  /// Browsing images and covers without a song are the first candidates.
+  /// If a song leaves, only its last reference can release a shared cover.
+  Future<bool> _evictFor(int size, {Set<String> preserve = const {}, bool artworkOnly = false,
+      String? protect}) async {
+    var needed = bytes + size - storageLimit;
+    if (needed <= 0) return true;
+    final references = <String, int>{};
+    for (final e in _entries.values) {
+      final file = _artwork[e.artworkKey]?.file;
+      if (file != null) references[file] = (references[file] ?? 0) + 1;
     }
-    return bytes + size <= budget;
+    final candidates = <String, _Artwork>{};
+    for (final art in _artwork.values) {
+      if (art.file == protect || references.containsKey(art.file)) continue;
+      final previous = candidates[art.file];
+      if (previous == null || art.used.isAfter(previous.used)) candidates[art.file] = art;
+    }
+    final loose = candidates.values.toList()..sort((a, b) => a.used.compareTo(b.used));
+    if (artworkOnly && loose.fold<int>(0, (n, a) => n + a.bytes) < needed) return false;
+    final drop = <String>{};
+    for (final art in loose) {
+      if (needed <= 0) break;
+      drop.add(art.file);
+      needed -= art.bytes;
+    }
+    if (!artworkOnly && needed > 0) {
+      for (final e in entries.reversed) {
+        if (needed <= 0) break;
+        if (e.pinned || preserve.contains(e.key)) continue;
+        final art = _artwork[e.artworkKey];
+        await _remove(e);
+        needed -= e.bytes;
+        if (art != null) {
+          final left = references[art.file]! - 1;
+          references[art.file] = left;
+          if (left == 0 && needed > 0 && art.file != protect) {
+            drop.add(art.file);
+            needed -= art.bytes;
+          }
+        }
+      }
+    }
+    await _dropArtwork(drop);
+    return needed <= 0;
+  }
+
+  Future<void> _dropArtwork(Set<String> names) async {
+    if (names.isEmpty) return;
+    _artwork.removeWhere((_, a) => names.contains(a.file));
+    _artworkChanged();
+    for (final name in names) {
+      await _delete(File('${dir.path}/$name'));
+    }
   }
 
   /// Brings the cache back under the budget, for when the owner lowers it.
-  Future<void> trim() async {
-    _evictFor(0, preserve: {?playingKey?.call()});
+  Future<void> trim() => _edit(() async {
+    await _evictFor(0, preserve: {?playingKey?.call()});
     await _save();
     notifyListeners();
-  }
+  });
 
-  Future<void> remove(String key) async {
+  Future<void> remove(String key) => _edit(() async {
     final e = _entries[key];
     if (e == null) return;
     await _remove(e);
     await _save();
     notifyListeners();
-  }
+  });
 
   /// Empties everything but the pins, and returns what that freed.
   ///
   /// The usual way to want space back: whatever was kept on purpose stays,
   /// and what merely accumulated goes.
-  Future<int> clearUnpinned() async {
-    var freed = 0;
-    for (final held in _entries.values.where((e) => !e.pinned).toList()) {
-      freed += held.bytes;
-      await _remove(held);
-    }
-    await _save();
-    notifyListeners();
-    return freed;
+  Future<int> clearUnpinned() {
+    _artworkGeneration++;
+    return _edit(() async {
+      final before = bytes;
+      for (final held in _entries.values.where((e) => !e.pinned).toList()) {
+        await _remove(held);
+      }
+      final kept = _coversOf(_entries.values);
+      await _dropArtwork({for (final a in _artwork.values) if (!kept.contains(a.file)) a.file});
+      await _flushArtwork();
+      await _save();
+      notifyListeners();
+      return before - bytes;
+    });
   }
 
   /// Empties the cache, pins included: this is the owner saying so.
-  Future<void> clear() async {
-    for (final e in _entries.values.toList()) {
-      await _delete(fileOf(e));
-    }
-    _entries.clear();
-    await _save();
-    notifyListeners();
+  Future<void> clear() {
+    _artworkGeneration++;
+    return _edit(() async {
+      for (final e in _entries.values.toList()) {
+        await _remove(e);
+      }
+      await _dropArtwork({for (final a in _artwork.values) a.file});
+      await _flushArtwork();
+      await _save();
+      notifyListeners();
+    });
   }
 
   Future<void> _remove(CacheEntry e) async {
@@ -471,9 +692,13 @@ class CacheStore extends ChangeNotifier {
   }
 
   File get _index => File('${dir.path}/index.json');
+  File get _artworkIndex => File('${dir.path}/artwork-index.json');
 
   Future<void> load() async {
     _entries.clear();
+    _artwork.clear();
+    Object? legacyArtwork;
+    var musicLoaded = false;
     try {
       final j = jsonDecode(await _index.readAsString()) as Map<String, Object?>;
       for (final row in (j['entries'] as List? ?? const [])) {
@@ -481,35 +706,91 @@ class CacheStore extends ChangeNotifier {
         if (e != null) _entries[e.key] = e;
       }
       _nextFile = (j['nextFile'] as num?)?.toInt() ?? 1;
+      legacyArtwork = j['artwork'];
+      musicLoaded = true;
     } on Object {
-      // No index yet, or one we can't read. The files without it are
-      // anonymous, so start over rather than leave them to accumulate.
+      // Browsing artwork can exist before the first track is kept.
       _nextFile = 1;
-      await _forgetStrays();
     }
+    try {
+      final separate = await _artworkIndex.exists();
+      final rows = separate ? jsonDecode(await _artworkIndex.readAsString()) : legacyArtwork;
+      if (rows case final Map<String, dynamic> images) {
+        for (final entry in images.entries) {
+          if (_Artwork.fromJson(entry.value) case final art?) _artwork[entry.key] = art;
+        }
+        if (!separate) _artworkChanged();
+      }
+    } on Object {
+      // An unreadable artwork index must never invalidate music or pins.
+      _artwork.clear();
+    }
+    await _forgetStrays(artworkOnly: musicLoaded);
     notifyListeners();
   }
 
-  /// Files the index doesn't name are unreachable and would never be
-  /// evicted, so they go.
-  Future<void> _forgetStrays() async {
+  /// A crash between an image write and the next index flush can leave
+  /// orphaned images or rows whose files have already been evicted.
+  Future<void> _forgetStrays({required bool artworkOnly}) async {
     if (!await dir.exists()) return;
+    final missing = {for (final a in _artwork.values) a.file};
     final named = {for (final e in _entries.values) e.file, ...reserved};
     await for (final f in dir.list()) {
-      if (f is File && !named.contains(f.uri.pathSegments.last)) await _delete(f);
+      if (f is! File) continue;
+      final name = f.uri.pathSegments.last;
+      if (missing.remove(name) || named.contains(name)) continue;
+      if (!artworkOnly || name.endsWith('.art') || name.endsWith('.art.tmp')) await _delete(f);
     }
+    await _dropArtwork(missing);
   }
 
-  Future<void> _save() async {
+  Future<void> _writeIndex(File file, Object rows) async {
     await dir.create(recursive: true);
-    await _index.writeAsString(jsonEncode({
-      'nextFile': _nextFile,
-      'entries': [for (final e in _entries.values) e.toJson()],
-    }));
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(rows));
+    await tmp.rename(file.path);
+  }
+
+  Future<void> _save() => _writeIndex(_index, {
+        'nextFile': _nextFile,
+        'entries': [for (final e in _entries.values) e.toJson()],
+      });
+
+  Timer? _artworkTimer;
+  bool _artworkDirty = false;
+
+  // Keep the first deadline even when more images arrive while scrolling.
+  void _artworkChanged() {
+    _artworkDirty = true;
+    _artworkTimer ??= Timer(const Duration(seconds: 3), flushArtwork);
+  }
+
+  @override
+  void dispose() {
+    _artworkTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Drain earlier edits before saving on suspend or shutdown. Clear already
+  /// holds the write queue and calls the same flush directly.
+  Future<void> flushArtwork() => _edit(_flushArtwork);
+
+  Future<void> _flushArtwork() async {
+    if (!_artworkDirty) return;
+    _artworkTimer?.cancel();
+    _artworkTimer = null;
+    _artworkDirty = false;
+    try {
+      await _writeIndex(_artworkIndex, _artwork);
+    } on FileSystemException catch (error) {
+      // Retry on the next change or lifecycle flush, without a busy loop.
+      _artworkDirty = true;
+      debugPrint('Could not save artwork index: $error');
+    }
   }
 
   /// For changes not worth an await, such as a play touching an entry.
   void _saveSoon() {
-    _save().catchError((_) {});
+    _edit(_save).catchError((_) {});
   }
 }

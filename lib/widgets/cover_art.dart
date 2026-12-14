@@ -1,39 +1,8 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show consolidateHttpClientResponseBytes;
 import 'package:flutter/material.dart';
 
-bool _isConnectionError(Object error) =>
-    error is SocketException || (error is HttpException && error is! RedirectException);
-
-/// Use normal parallelism until an artwork server drops a connection.
-class _ArtworkBundle extends AssetBundle {
-  final _client = HttpClient();
-  late final _limitedClient = HttpClient()..maxConnectionsPerHost = 4;
-  final _limitedOrigins = <String>{};
-
-  @override
-  Future<ByteData> load(String key) async {
-    final uri = Uri.parse(key);
-    final origin = uri.origin;
-    final client = _limitedOrigins.contains(origin) ? _limitedClient : _client;
-    // A failure to connect (e.g. DNS) tells us nothing about the server's capacity.
-    final request = await client.getUrl(uri);
-    try {
-      final response = await request.close();
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
-        throw NetworkImageLoadException(statusCode: response.statusCode, uri: uri);
-      }
-      return ByteData.sublistView(await consolidateHttpClientResponseBytes(response));
-    } on IOException catch (error) {
-      if (_isConnectionError(error)) _limitedOrigins.add(origin);
-      rethrow;
-    }
-  }
-}
+import '../cache/artwork_cache.dart';
 
 /// Album art from a media server, with a placeholder while loading or when
 /// the server has none.
@@ -50,10 +19,18 @@ class CoverArt extends StatefulWidget {
 }
 
 class _CoverArtState extends State<CoverArt> {
-  static final _artwork = _ArtworkBundle();
+  late final StreamSubscription<Uri> _changes;
   static const _delays = [Duration(milliseconds: 500), Duration(seconds: 2)];
   int _retries = 0;
   Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _changes = artworkCache.changes.listen((uri) {
+      if (uri == widget.uri?.removeFragment()) setState(() {});
+    });
+  }
 
   @override
   void didUpdateWidget(CoverArt oldWidget) {
@@ -67,6 +44,7 @@ class _CoverArtState extends State<CoverArt> {
 
   @override
   void dispose() {
+    _changes.cancel();
     _timer?.cancel();
     super.dispose();
   }
@@ -76,7 +54,7 @@ class _CoverArtState extends State<CoverArt> {
     final temporary = switch (error) {
       NetworkImageLoadException(:final statusCode) =>
         statusCode == 408 || statusCode == 429 || (statusCode >= 500 && statusCode < 600),
-      _ => _isConnectionError(error) || error is TimeoutException,
+      _ => isArtworkConnectionError(error) || error is TimeoutException,
     };
     if (temporary) {
       _timer = Timer(_delays[_retries], () {
@@ -105,7 +83,7 @@ class _CoverArtState extends State<CoverArt> {
               image: ResizeImage.resizeIfNeeded(
                 (size * MediaQuery.devicePixelRatioOf(context)).round(),
                 null,
-                ExactAssetImage(uri.toString(), bundle: _artwork),
+                ExactAssetImage(artworkCache.imageKey(uri), bundle: artworkCache),
               ),
               key: ValueKey(_retries),
               width: size,

@@ -279,18 +279,17 @@ class _OfflineCacheState extends State<_OfflineCache> {
             ),
         ],
         ListTile(
-          title: Text('Room for music', style: dim),
+          title: Text(on ? 'Room for music and artwork' : 'Room for artwork'),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Slider(
+              if (on) Slider(
                 value: showGb.toDouble(),
                 min: 1,
                 max: maxGb.toDouble(),
                 divisions: maxGb > 1 ? maxGb - 1 : null,
                 label: '$showGb GB',
-                onChanged:
-                    on ? (v) => setState(() => _dragging = v) : null,
+                onChanged: (v) => setState(() => _dragging = v),
                 onChangeEnd: (v) async {
                   final wanted = v.round() * gigabyte;
                   // Dropping this clears the slider back to what is stored,
@@ -310,7 +309,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
                   _remeasure();
                 },
               ),
-              Text(_summary(held, showGb * gigabyte, space), style: dim),
+              Text(_summary(held, _dragging == null ? cache.storageLimit : showGb * gigabyte, space)),
             ],
           ),
         ),
@@ -323,7 +322,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
                   context, MaterialPageRoute(builder: (_) => const OfflinePage()))
               : null,
         ),
-        if (on && held > 0) ...[
+        if (held > 0) ...[
           // Only worth offering apart when a pin would survive it.
           if (cache.pinnedBytes > 0 && cache.unpinnedBytes > 0)
             ListTile(
@@ -475,7 +474,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
   }
 
   Future<void> _clear(BuildContext context) async {
-    if (!await _confirm(context, 'Clear the music kept here?')) return;
+    if (!await _confirm(context, 'Clear everything kept here?')) return;
     await _app.cache.clear();
     _remeasure();
   }
@@ -488,10 +487,9 @@ class _OfflineCacheState extends State<_OfflineCache> {
       builder: (context) => AlertDialog(
         title: Text(title),
         content: Text(
-          'This deletes the ${formatBytes(cache.bytes)} of music on this device'
+          'This deletes the ${formatBytes(cache.bytes)} of ${cache.enabled ? 'music and artwork' : 'artwork'} on this device'
           '${pinned == 0 ? '' : ', including $pinned pinned ${pinned == 1 ? 'track' : 'tracks'}'}.\n\n'
-          'Your library at home is untouched, and anything you play again is '
-          'saved afresh.',
+          'Your library at home is untouched.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Keep it')),

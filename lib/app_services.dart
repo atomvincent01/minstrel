@@ -12,6 +12,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'boolean_preference.dart';
+import 'cache/artwork_cache.dart';
 import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
@@ -233,7 +234,14 @@ class AppServices with AppPreferences {
     // along with the copy the share sheet was handed.
     unawaited(cleanSaveScratch());
 
-    cacheFetcher = CacheFetcher(cache, homes.proxy);
+    artworkCache = ArtworkCache(
+      store: cache,
+      resolveHome: (uri) {
+        final id = uri.pathSegments.elementAtOrNull(1);
+        return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
+      },
+    );
+    cacheFetcher = CacheFetcher(cache, homes.proxy, keepArtwork: artworkCache.keep);
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
@@ -259,10 +267,14 @@ class AppServices with AppPreferences {
       _pruneQueueSoon();
     });
     registry.changes.listen((_) => _pruneQueueSoon());
-    AppLifecycleListener(onResume: () {
-      unawaited(cacheFetcher.pump());
-      _pruneQueueSoon();
-    });
+    AppLifecycleListener(
+      onResume: () {
+        unawaited(cacheFetcher.pump());
+        _pruneQueueSoon();
+      },
+      onHide: cache.flushArtwork,
+      onDetach: cache.flushArtwork,
+    );
     unawaited(cacheFetcher.pump());
 
     // The demo is for when there is nothing else; once there is, it goes.
@@ -438,13 +450,14 @@ class AppServices with AppPreferences {
   }) =>
       cacheFetcher.request(items, pin: pin);
 
-  /// Whether to keep music on this device at all.  /// Whether to keep music on this device at all. Turning it off empties
-  /// the cache, so the switch asks first.
+  /// Turning off music storage empties the store. Subsequent browsing
+  /// can still keep artwork within the smaller allowance.
   Future<void> setCacheEnabled(bool on) async {
     cache.enabled = on;
     _configurePreload();
     await prefs.setBool(_cacheOnKey, on);
     if (on) {
+      await cache.trim();
       unawaited(cacheFetcher.pump());
     } else {
       await cacheFetcher.forget();
