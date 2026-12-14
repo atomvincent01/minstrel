@@ -136,7 +136,9 @@ class _SearchPageState extends State<SearchPage> {
                               playlistChoice: choice(t, i),
                               playing: i == playingIndex,
                               trackDetails: AppServices.instance.trackDetails,
-                              onTap: () => playTappedTrack(context, r.tracks, i),
+                              // One result plays alone, whatever the tap
+                              // setting: results are a mix, not an album.
+                              onTap: () => playTracks(context, [t], 0),
                               onMore: () => showQueueActions(context,
                                   title: t.title,
                                   track: t,
