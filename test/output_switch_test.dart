@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:audio_service/audio_service.dart' show AudioService;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' show ClientException;
+import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
@@ -121,6 +123,8 @@ class _Registry extends Fake implements DeviceRegistry {
   MediaRenderer? device;
   @override
   List<MediaServer> lanServers = [];
+  @override
+  List<MediaServer> get servers => lanServers;
   Completer<bool>? verification;
   @override
   Future<bool> confirmServer(MediaServer server) async => verification?.future ?? Future.value(true);
@@ -238,6 +242,69 @@ void main() {
     expect(player.mediaItem.value?.title, 'WiiM');
     expect(player.snapshot().position, position);
   }
+
+  test('a car queue selection follows the tapped occurrence and ignores a replaced queue', () async {
+    final registry = _Registry();
+    addTearDown(registry.updates.close);
+    player.attachCar(CarLibrary(RegistrySource(registry), PhonePlayer(player), PrefsHistory(prefs)));
+    final repeated = QueueEntry(items.first, items.first.resources.first);
+    player.restore(QueueSnapshot(outputId: phone.id, entries: [...carQueue, repeated], index: 0, position: Duration.zero));
+    final tabs = await player.getChildren(AudioService.browsableRootId);
+    expect(tabs.singleWhere((tab) => tab.id == CarLibrary.queue).playable, isFalse);
+    final rows = await player.getChildren(CarLibrary.queue);
+    final page = await player.getChildren(CarLibrary.queue, {
+      'android.media.browse.extra.PAGE': 1,
+      'android.media.browse.extra.PAGE_SIZE': 1,
+    });
+    expect(page.single.id, rows[1].id);
+    expect(rows.first.displaySubtitle, startsWith('Current'));
+    expect(rows.last.displaySubtitle, isNot(startsWith('Current')));
+    expect(rows.last.id, isNot(rows.first.id));
+    await player.moveQueueItem(2, 1);
+    final order = player.entries;
+    await player.playFromMediaId(rows.last.id);
+    expect(player.entries, same(order));
+    expect(phone.state.index, 1);
+    expect(phone.state.playing, isTrue);
+    expect(phone.loads, 1);
+    await player.playFromMediaId(rows.first.id);
+    expect(phone.state.index, 0);
+    expect(phone.loads, 1, reason: 'the loaded queue stays in place');
+    await player.playItems(items, 0);
+    await player.playFromMediaId(rows[1].id);
+    expect(phone.state.index, 0, reason: 'the old occurrence has gone');
+  });
+
+  test('selecting a queue row in the car brings a paused renderer queue to the phone', () async {
+    final wiim = _Renderer()
+      ..state = const OutputState(index: 0)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    expect(await PhonePlayer(player).resume(index: 1), isTrue);
+    expect(player.output, same(phone));
+    expect(phone.state.index, 1);
+    expect(phone.state.playing, isTrue);
+    expect(phone.uploaded!.map((e) => e.item), nativeQueue.map((e) => e.item));
+  });
+
+  test('editing a restored queue publishes the selected track before playback starts', () async {
+    const position = Duration(seconds: 19);
+    player.restore(QueueSnapshot(outputId: phone.id, entries: carQueue, index: 1, position: position));
+    await player.moveQueueItem(0, 1);
+    expect(player.playbackState.value.queueIndex, 0);
+    expect(player.mediaItem.value?.title, 'WiiM');
+    await player.moveQueueItem(1, 0);
+    expect(player.playbackState.value.queueIndex, 1);
+    await player.removeQueueItemAt(0);
+    expect(player.playbackState.value.queueIndex, 0);
+    expect(player.snapshot().position, position);
+    await player.addToQueue([items.first]);
+    await player.removeQueueItemAt(0);
+    expect(player.mediaItem.value?.title, 'Phone');
+    expect(player.snapshot().position, Duration.zero);
+    expect(player.hasPendingQueue, isTrue);
+    expect(phone.loads, 0);
+  });
 
   for (final playing in [true, false]) {
     test('a phone with no queue follows a ${playing ? 'playing' : 'paused'} native WiiM queue', () async {

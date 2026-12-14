@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../cache/artwork_cache.dart';
 import '../playback/audio_handler.dart';
 import 'car_library.dart';
 
@@ -34,7 +35,9 @@ class CarPlayBridge {
       case 'roots':
         return [for (final n in car.roots()) _encode(n)];
       case 'children':
-        return [for (final n in await car.children(args['id'] as String)) _encode(n)];
+        final id = args['id'] as String;
+        final limit = id == CarLibrary.queue ? args['limit'] as int? : null;
+        return [for (final n in await car.children(id, pageSize: limit)) _encode(n)];
       case 'play':
         await car.play(args['id'] as String);
         return null;
@@ -52,7 +55,8 @@ class CarPlayBridge {
         'id': n.id,
         'title': n.title,
         'subtitle': n.subtitle,
-        'art': n.art?.toString(),
+        'art': artworkCache.carUrl(n.art)?.toString(),
+        'current': n.current,
         'browsable': n.browsable,
         'playable': n.playable,
       };

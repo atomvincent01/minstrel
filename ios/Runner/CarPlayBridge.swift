@@ -9,6 +9,7 @@ struct CarNode {
   let art: URL?
   let browsable: Bool
   let playable: Bool
+  let current: Bool
 
   init?(_ map: [String: Any]) {
     guard let id = map["id"] as? String, let title = map["title"] as? String else { return nil }
@@ -18,6 +19,7 @@ struct CarNode {
     art = (map["art"] as? String).flatMap(URL.init(string:))
     browsable = map["browsable"] as? Bool ?? false
     playable = map["playable"] as? Bool ?? false
+    current = map["current"] as? Bool ?? false
   }
 }
 
@@ -92,8 +94,11 @@ final class CarPlayBridge: NSObject, FlutterStreamHandler {
     if ready { send() } else { waiting.append(send) }
   }
 
-  func nodes(_ method: String, id: String? = nil, done: @escaping ([CarNode]) -> Void) {
-    call(method, id.map { ["id": $0] }) { result in
+  func nodes(_ method: String, id: String? = nil, limit: Int? = nil, done: @escaping ([CarNode]) -> Void) {
+    var args: [String: Any] = [:]
+    if let id { args["id"] = id }
+    if let limit { args["limit"] = limit }
+    call(method, args) { result in
       done((result as? [[String: Any]] ?? []).compactMap(CarNode.init))
     }
   }

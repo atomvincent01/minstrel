@@ -7,7 +7,10 @@ import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/cache/device_storage.dart';
 import 'package:minstrel/car/cache_source.dart';
 import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+
+import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory;
 
 const mb = 1024 * 1024;
 
@@ -64,23 +67,6 @@ class DeadServer extends OneServer {
   @override
   Future<LibrarySearchResult> search(String udn, String query) async =>
       throw const SocketException('Connection timed out');
-}
-
-class MemoryHistory implements CarHistoryStore {
-  List<String> entries = [];
-  @override
-  List<String> load() => entries;
-  @override
-  Future<void> save(List<String> e) async => entries = e;
-}
-
-class SilentPlayer implements CarPlayer {
-  List<String> played = const [];
-  @override
-  Future<void> playItems(List<DidlItem> items, int start) async =>
-      played = [for (final i in items) i.title];
-  @override
-  Future<bool> resume() async => false;
 }
 
 void main() {
@@ -157,6 +143,14 @@ void main() {
   });
 
   group('merged with the network', () {
+    late CarTestPlayer player;
+
+    CarLibrary libraryWith(CarSource network) {
+      player = CarTestPlayer();
+      addTearDown(player.dispose);
+      return CarLibrary(MergedSource(network, source), PhonePlayer(player), MemoryHistory());
+    }
+
     test('servers come first, the cache after', () async {
       await keep('a.flac', title: 'Allegro', album: 'Pastorale', artist: 'Walter');
       final merged = MergedSource(OneServer(), source);
@@ -172,8 +166,7 @@ void main() {
 
     test('a spoken request falls through a dead server to the cache', () async {
       await keep('a.flac', title: 'Allegro', album: 'Pastorale', artist: 'Walter', track: 1);
-      final player = SilentPlayer();
-      final car = CarLibrary(MergedSource(DeadServer(), source), player, MemoryHistory());
+      final car = libraryWith(DeadServer());
       await car.playFromSearch('play allegro');
       expect(player.played, ['Allegro']);
     });
@@ -181,8 +174,7 @@ void main() {
     test('the car can browse it and play from it with no network', () async {
       await keep('a.flac', title: 'Allegro', album: 'Pastorale', artist: 'Walter', track: 1);
       await keep('b.flac', title: 'Andante', album: 'Pastorale', artist: 'Walter', track: 2);
-      final player = SilentPlayer();
-      final car = CarLibrary(MergedSource(NoServers(), source), player, MemoryHistory());
+      final car = libraryWith(NoServers());
 
       final servers = await car.children(CarLibrary.library);
       expect(servers.single.title, 'On this device');

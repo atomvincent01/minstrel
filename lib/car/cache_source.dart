@@ -90,20 +90,19 @@ class CacheSource implements CarSource {
     return _byAlbum()[containerId.substring(_albumPrefix.length)] ?? const [];
   }
 
-  /// Everything held here whose metadata still reads.
-  List<DidlItem> _items() {
+  /// Stop at the first audio item when an artwork write triggers a check
+  /// for the on-device server. Only a browse or search needs the rest.
+  Iterable<DidlItem> _items() sync* {
     final cache = _cache;
-    if (cache == null) return const [];
-    final out = <DidlItem>[];
+    if (cache == null) return;
     for (final e in cache.entries) {
       try {
         final item = e.item;
-        if (item.isAudio) out.add(item);
+        if (item.isAudio) yield item;
       } on Object {
         continue; // metadata we can no longer read; it still ages out
       }
     }
-    return out;
   }
 
   /// Held tracks by album, in the order a listing should show them: albums

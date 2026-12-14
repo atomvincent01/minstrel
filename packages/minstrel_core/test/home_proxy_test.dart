@@ -365,6 +365,16 @@ void main() {
         return r.statusCode;
       }
 
+      test('only the local car URL can read a registered thumbnail', () async {
+        var reads = 0;
+        final url = proxy.carArtwork('1-2', () async => [++reads]);
+        expect(await status(url.replace(port: base.port)), HttpStatus.notFound);
+        expect(await status(url.replace(path: '/art/wrong/1-2')), HttpStatus.notFound);
+        expect(await status(url.resolve('missing')), HttpStatus.notFound);
+        expect(await status(url), HttpStatus.ok);
+        expect(reads, 1);
+      });
+
       group('serving a copy held on this device', () {
         late Directory dir;
         late File copy;

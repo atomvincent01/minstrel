@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show ImageDescriptor, ImmutableBuffer;
+import 'dart:ui' show ImageByteFormat, ImageDescriptor, ImmutableBuffer, TargetImageSize, instantiateImageCodecWithSize;
 
 import 'package:flutter/foundation.dart' show consolidateHttpClientResponseBytes, listEquals;
 import 'package:flutter/widgets.dart';
@@ -17,9 +17,10 @@ bool isArtworkConnectionError(Object error) =>
 
 /// One HTTP and decoding path for browsing and offline music.
 class ArtworkCache extends AssetBundle {
-  ArtworkCache({this.store, this.resolveHome});
+  ArtworkCache({this.store, this.resolveHome, this.proxy});
 
   final CacheStore? store;
+  final HomeProxy? proxy;
   final Uri? Function(Uri)? resolveHome;
   late final _client = HttpClient();
   late final _limitedClient = HttpClient()..maxConnectionsPerHost = 4;
@@ -35,14 +36,44 @@ class ArtworkCache extends AssetBundle {
 
   // Flutter can reuse a decoded frame without consulting the bundle. Give
   // all sizes a new key after a change, a clear or expiry on a later visit.
-  String imageKey(Uri uri) {
+  String imageKey(Uri uri) => uri.replace(fragment: _version(uri)).toString();
+
+  String _version(Uri uri) {
     uri = uri.removeFragment();
     final frame = _frames[uri];
     if (frame == null || (frame.until?.isBefore(DateTime.now()) ?? false)) {
       if (_frames.length >= 2048) _frames.remove(_frames.keys.first);
       _frames[uri] = (version: ++_nextVersion, until: null);
     }
-    return uri.replace(fragment: '$_generation-${_frames[uri]!.version}').toString();
+    return '$_generation-${_frames[uri]!.version}';
+  }
+
+  /// The native lists request images lazily. Use the same version as a
+  /// Flutter tile so a cleared, replaced or expired image gets a new URL.
+  Uri? carUrl(Uri? uri) {
+    final server = proxy;
+    if (uri == null || server == null) return uri;
+    if (CacheStore.artworkKeyFor(uri) == null) return null;
+    final generation = _generation;
+    return server.carArtwork(_version(uri), () async {
+      if (generation != _generation) return null;
+      try {
+        final data = await load(uri.toString());
+        final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        final codec = await instantiateImageCodecWithSize(
+          await ImmutableBuffer.fromUint8List(bytes),
+          getTargetSize: (w, h) => w >= h
+              ? TargetImageSize(width: w.clamp(1, 512))
+              : TargetImageSize(height: h.clamp(1, 512)),
+        );
+        final frame = await codec.getNextFrame().whenComplete(codec.dispose);
+        final png = await frame.image.toByteData(format: ImageByteFormat.png).whenComplete(frame.image.dispose);
+        if (png == null || generation != _generation) return null;
+        return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+      } on Exception {
+        return null; // A missing cover must not hide a playable track.
+      }
+    });
   }
 
   void _expires(Uri uri, int seconds, int generation) {
