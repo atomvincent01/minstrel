@@ -315,6 +315,8 @@ class RendererOutput implements Output {
   /// Whether the volume sits at [unity].
   bool get atUnity => _unity != null && _level == _unity;
   VolumeRange _range = (min: 0, max: 100);
+  // No declared range: the 0 to 100 is a guess, so the slider keeps a curve.
+  bool _curved = true;
   int? _volumeToSend;
   bool _sendingVolume = false;
 
@@ -327,8 +329,10 @@ class RendererOutput implements Output {
   Future<void> readVolume() async {
     if (_volumeOff) return;
     try {
-      final range = await renderer.volumeRange();
+      final declared = await renderer.volumeRange();
+      final range = declared ?? (min: 0, max: 100);
       _range = range;
+      _curved = declared == null;
       _unity = renderer.volumeUnity;
       // A single-point range: the renderer's volume is fixed.
       if (range.min == range.max) {
@@ -382,24 +386,30 @@ class RendererOutput implements Output {
   }
 
   /// One press of a volume button: a sixteenth of the slider, as for the
-  /// phone's own volume, so steps follow the slider's curve.
+  /// phone's own volume, and at least one level on a short scale.
   void stepVolume(int direction) {
     final v = volume.value;
     final current = _level;
     if (v == null || current == null) return;
-    final next = sliderToVolume((volumeToSlider(v) + direction / 16).clamp(0, 1));
+    final next = fromSlider((toSlider(v) + direction / 16).clamp(0, 1));
     var level = _levelOf(next);
-    // Near zero the curve is flat, and a short scale has few levels; still
-    // move by one.
     if (level == current) level = (current + direction.sign).clamp(_range.min, _range.max);
     _apply(level == _levelOf(next) ? next : _percentOf(level), level);
   }
 
-  /// Amplifiers are usually loud enough at 10 to 30, so the slider follows
-  /// a curve: 20 sits near its middle-left instead of a fifth of the way
-  /// along, giving the usual levels most of its length.
-  static double volumeToSlider(int volume) => math.sqrt(volume.clamp(0, 100) / 100);
-  static int sliderToVolume(double slider) => (slider * slider * 100).round();
+  /// Where [volume] (0 to 100) sits on the slider, and back. With a
+  /// declared range the slider runs straight along the renderer's own
+  /// scale, as its display and remote do: renderers shape that scale
+  /// themselves (OpenHome steps are a fixed number of decibels; the CXNv2's
+  /// 0 to 30 spans -97 to 0 dB). Without one, 0 to 100 is a guess and the
+  /// renderer may only use the low part, so the slider keeps a curve that
+  /// gives the low levels most of its length.
+  double toSlider(int volume) {
+    final x = volume.clamp(0, 100) / 100;
+    return _curved ? math.sqrt(x) : x;
+  }
+
+  int fromSlider(double slider) => ((_curved ? slider * slider : slider) * 100).round();
 
   @override
   Future<void> dispose() async {

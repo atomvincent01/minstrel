@@ -50,6 +50,7 @@ class MediaRenderer {
   List<ProtocolInfo>? _sinks;
   bool? _supportsSetNext;
   VolumeRange? _volumeRange;
+  bool _volumeRangeRead = false;
   int? _volumeUnity;
 
   MediaRenderer._(
@@ -200,30 +201,27 @@ class MediaRenderer {
   /// renderers don't say, so this stays null for them.
   int? get volumeUnity => _volumeUnity;
 
-  /// The scale [volume] and [setVolume] use: what the renderer declares, or
-  /// 0 to 100 if it doesn't say. Cached once read; a failed read is retried
-  /// next time.
-  Future<VolumeRange> volumeRange() async {
-    if (_volumeRange case final r?) return r;
-    const fallback = (min: 0, max: 100);
+  /// The scale [volume] and [setVolume] use, as the renderer declares it;
+  /// null if it declares none (callers then assume 0 to 100). Cached once
+  /// read; a failed read is retried next time.
+  Future<VolumeRange?> volumeRange() async {
+    if (_volumeRangeRead) return _volumeRange;
     try {
       final oh = ohVolume;
       final rc = renderingControl;
       if (oh != null) {
         final (:max, :unity) = await oh.characteristics();
-        final range = max == null || max < 0 ? fallback : (min: 0, max: max);
+        if (max != null && max >= 0) _volumeRange = (min: 0, max: max);
         if (max != null && unity != null && unity > 0 && unity <= max) _volumeUnity = unity;
-        return _volumeRange = range;
-      }
-      if (rc != null) {
+      } else if (rc != null) {
         final r = await _http.get(rc.service.scpdUrl).timeout(const Duration(seconds: 5));
-        if (r.statusCode != 200) return fallback;
-        return _volumeRange =
-            RenderingControl.volumeRangeIn(utf8.decode(r.bodyBytes, allowMalformed: true)) ?? fallback;
+        if (r.statusCode != 200) return null;
+        _volumeRange = RenderingControl.volumeRangeIn(utf8.decode(r.bodyBytes, allowMalformed: true));
       }
     } on Object {
-      return fallback;
+      return null;
     }
-    return _volumeRange = fallback;
+    _volumeRangeRead = true;
+    return _volumeRange;
   }
 }
