@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navidrome in CarPlay, Android Auto and on your hi-fi — Minstrel Player</title>
+<meta name="description" content="Use Navidrome and other Subsonic servers with Minstrel on the phone, on UPnP/DLNA and OpenHome network players, and in Android Auto and CarPlay.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Guide</p>
+  <h1>Navidrome and Subsonic servers</h1>
+  <p class="meta">Your Navidrome library on the phone, on your hi-fi and in the car.</p>
+
+  <p>Navidrome, Gonic, Airsonic and other servers that speak the Subsonic API work with Minstrel through <a href="launchpad#subsonic">the launchpad's Subsonic bridge</a>. Add a server and an account once, on the launchpad's web console, and the account appears in the app as a music server of its own, with Artists, Albums, Composers, Genres and Playlists.</p>
+
+  <h2 id="why">What the bridge adds</h2>
+  <ul>
+    <li><strong>Network players at home.</strong> Send a Navidrome queue to your streamer, amplifier or any UPnP/DLNA or OpenHome player. The player fetches the music from the bridge, not through the phone.</li>
+    <li><strong>The car.</strong> Android Auto and CarPlay browse and play the same library, at home and away.</li>
+    <li><strong>Composers.</strong> The bridge gathers a Composers list from each song's composer credits, so a classical library can be browsed by composer.</li>
+    <li><strong>One door from outside.</strong> Away from home, the app reaches Navidrome through the launchpad's pinned, paired connection. Navidrome itself needn't be exposed to the internet, and with a <a href="satellite">satellite</a> nothing at home is opened at all.</li>
+    <li><strong>Passwords stay at home.</strong> Accounts live on the launchpad. Phones and players never see the password, and no link handed out carries it.</li>
+    <li><strong>Every DLNA app, if you like.</strong> Announce a read-only account and it is also an ordinary DLNA server on your home network, for any player or app that knows DLNA.</li>
+  </ul>
+
+  <div class="shots phones">
+    <figure>
+      <a href="shots/phone-navidrome-home.jpg" title="Open full size"><img src="shots/phone-navidrome-home.jpg" width="720" height="1600" loading="lazy"
+           alt="Minstrel's main screen listing a Navidrome server as 'Subsonic bridge via Home', next to MinimServer and Gerbera servers and a Cambridge Audio player"></a>
+      <figcaption>Navidrome in the app, next to the home's UPnP servers, ready to play on the streamer.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-navidrome-composers.jpg" title="Open full size"><img src="shots/phone-navidrome-composers.jpg" width="720" height="1600" loading="lazy"
+           alt="Navidrome's library browsed by composer in Minstrel, each composer with an album cover"></a>
+      <figcaption>Navidrome's library by composer, gathered by the bridge from each song's composer credits.</figcaption>
+    </figure>
+  </div>
+
+  <div class="shots wide">
+    <figure>
+      <img src="shots/launchpad-subsonic.jpg" width="834" height="702" loading="lazy"
+           alt="The Subsonic servers card: bridge port 7445, a Navidrome server with a Family account for ticked devices and a read-only Guests account announced at home, both working">
+      <figcaption>A Navidrome server with two accounts on the launchpad console: Family for chosen devices, and Guests, read-only and announced to every player at home.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="setup">Setting it up</h2>
+  <ol>
+    <li>Run <a href="launchpad">minstrel-launchpad</a> at home: one small program or a Docker container, on Linux, FreeBSD, macOS or Windows. It can sit next to Navidrome, or anywhere that reaches it, including a VPS over https.</li>
+    <li>On its console, under <em>Media servers → Subsonic servers</em>, add Navidrome's address and one or more accounts.</li>
+    <li>Pair your phone by scanning the code the console shows, and tick which devices may use each account.</li>
+  </ol>
+  <p>Each account then shows whether it's working, with the server's version and library size.</p>
+
+  <h2 id="playlists">Playlists</h2>
+  <p>Your Navidrome playlists show up in the app and in the car. With <em>Edit server playlists</em> turned on in the app's settings, you can create playlists and add tracks to them. Read-only accounts refuse changes from anyone.</p>
+
+  <p>Details, ports and options: <a href="launchpad#subsonic">Launchpad → Subsonic servers</a>.</p>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

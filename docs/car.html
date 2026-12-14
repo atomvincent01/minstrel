@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play your NAS music in CarPlay and Android Auto — Minstrel Player</title>
+<meta name="description" content="Play the music on your own NAS or home server in Android Auto and CarPlay: MinimServer, Plex, Jellyfin, Navidrome or any UPnP/DLNA server, at home, away and with no signal.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Guide</p>
+  <h1>Your music library in the car</h1>
+  <p class="meta">Android Auto and CarPlay, from the server you already have at home.</p>
+
+  <p>Most car audio apps play a streaming service. Minstrel plays <em>your</em> library: the albums on your NAS or computer, served by MinimServer, Gerbera, Jellyfin, Plex, <a href="navidrome">Navidrome</a> or any other UPnP/DLNA or Subsonic server. Plug the phone into the car, or connect wirelessly, and Minstrel is among the car's audio apps.</p>
+
+  <h2 id="what">What you see on the car screen</h2>
+  <ul>
+    <li><strong>Recent</strong>: the albums and folders you played from, so the drive picks up where you left off.</li>
+    <li><strong>Library</strong>: your servers, with their own menus. If your server offers Composer, Conductor or Recently Added, so does the car (see <a href="classical">classical music</a>).</li>
+    <li><strong>Search and voice</strong>: “play <em>Goldberg Variations</em> on Minstrel”.</li>
+    <li><strong>Now Playing</strong>: cover art, composer and performers, and the queue a tap away.</li>
+  </ul>
+
+  <div class="shots car">
+    <figure>
+      <a href="shots/aa-sections.jpg" title="Open full size"><img src="shots/aa-sections.jpg" width="1280" height="760" loading="lazy"
+           alt="Android Auto listing Composer, Recently Added and Recently Played from the media server"></a>
+      <figcaption>The server's own menu, in the car.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/aa-albums.jpg" title="Open full size"><img src="shots/aa-albums.jpg" width="1280" height="757" loading="lazy"
+           alt="Android Auto showing eight Artur Schnabel albums with cover art, composer and performer"></a>
+      <figcaption>Albums with composer and performer, from your own tags.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/aa-playing.jpg" title="Open full size"><img src="shots/aa-playing.jpg" width="1280" height="757" loading="lazy"
+           alt="Android Auto playing Bach's Toccata BWV 911 with cover art and transport controls"></a>
+      <figcaption>Playing, with the queue a tap away.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="away">Leaving the house</h2>
+  <p>At home the phone talks to your server directly. On the road it reaches it through <a href="launchpad">minstrel-launchpad</a>, a small service that runs at home on a NAS, router, Raspberry Pi or computer. Either forward one port to it, or let it join a <a href="satellite">satellite</a> relay and open nothing at home. The app switches between the two by itself.</p>
+  <p>To go easy on mobile data, have the launchpad compress lossless files on the way out: Settings → <em>Away from home</em>, AAC at 128 to 320&nbsp;kbit/s. At home you always get the original.</p>
+
+  <h2 id="offline">No signal</h2>
+  <p>Turn on Settings → <em>Keep music on this device</em>, and the tracks you play at home are saved on the phone. They play in the car with no connection at all, covers included. To be sure an album is there before a trip, use <strong>Keep on this device</strong> or <strong>Keep and pin</strong> from its ⋮ menu. Pinned albums stay until you unpin them.</p>
+
+  <h2 id="notes">Good to know</h2>
+  <ul>
+    <li>Audio only. The car plays from the phone, not from your home players.</li>
+    <li>While the car is moving, the car limits how far you can scroll a long list. That's the car's safety rule, not the app's, which is why Recent and search matter.</li>
+    <li>Android Auto and CarPlay, wired or wireless, whichever your car supports.</li>
+  </ul>
+  <p>Install: <a href="https://apps.apple.com/app/id6824308327">App Store</a> · <a href="https://play.google.com/store/apps/details?id=org.minstrelplayer.minstrel">Google Play</a>. The rest of the app: <a href="app">Using the app</a>.</p>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

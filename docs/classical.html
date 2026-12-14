@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A classical music player for your own library — Minstrel Player</title>
+<meta name="description" content="Browse a classical music library by composer, work or conductor from MinimServer, Navidrome or any UPnP/DLNA server, with gapless playback on the phone, your hi-fi and in the car.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Guide</p>
+  <h1>Classical music, your way</h1>
+  <p class="meta">Browse by composer, work or performer, with every movement joined up.</p>
+
+  <p>Most music apps are built around artist, album and song. A classical library isn't: the composer matters more than the performer, a symphony is four tracks that belong together, and titles are long. Minstrel was built with classical listeners in mind, and it follows your tags rather than imposing its own idea of a library.</p>
+
+  <h2 id="tags">Your tags, your menus</h2>
+  <p>Minstrel shows your media server's own menu, at home, away and in the car. So whatever your server can index, you can browse: Composer, Work, Conductor, Orchestra, Soloist, Ensemble, Period, Instrument or anything else you tag.</p>
+  <ul>
+    <li><strong>MinimServer</strong> is the most flexible: list the tags you want in its <code>indexTags</code> setting and each becomes a menu, with the ability to narrow down from one to the next, such as a composer, then the conductor, then the recording.</li>
+    <li><strong>Navidrome and other Subsonic servers</strong>, through the <a href="navidrome">launchpad's bridge</a>, get Artists, Albums, Genres, Playlists and a Composers list built from each song's composer credits.</li>
+    <li><strong>Other UPnP servers</strong> offer what they offer. Many have at least Composer or a folder view, and folders work well with a library sorted by composer.</li>
+  </ul>
+
+  <div class="shots phones">
+    <figure>
+      <a href="shots/phone-composers.jpg" title="Open full size"><img src="shots/phone-composers.jpg" width="800" height="1778" loading="lazy"
+           alt="Minstrel browsing a composer list, each entry with a small album thumbnail"></a>
+      <figcaption>The server's Composer index, with a cover for each.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-playing.jpg" title="Open full size"><img src="shots/phone-playing.jpg" width="800" height="1778" loading="lazy"
+           alt="The player showing Shostakovich's Symphony 15 with cover art, playing to a network player"></a>
+      <figcaption>Composer, work, performers and album on Now Playing, with the format underneath.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-trackinfo.jpg" title="Open full size"><img src="shots/phone-trackinfo.jpg" width="800" height="1778" loading="lazy"
+           alt="Track details: artist, composer, album, genre, format, sample rate, bit depth and bitrate"></a>
+      <figcaption>Every tag the server sends, from the &#9432; button.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="lists">Lists made for long titles</h2>
+  <ul>
+    <li><strong>Choose the second line.</strong> Under each track title, show the artist, the album, the composer, or any mix of them (Settings → <em>Second line in lists</em>).</li>
+    <li><strong>Long titles are readable.</strong> They wrap in lists, with the track number, duration and menu lined up with the first line, and scroll in the mini player.</li>
+    <li><strong>Play from here.</strong> Tap a movement and the whole work, or the whole album, plays from there, and Previous goes back through it.</li>
+  </ul>
+
+  <h2 id="gapless">Gapless</h2>
+  <p>Minstrel has been gapless from the start. Movements that run into each other, live recordings and operas play without a gap or a click, on the phone and on your network players (if the player supports it<a href="#fn-gapless" id="ref-gapless"><sup>*</sup></a>). Lossless files are sent as they are, at their own sample rate and bit depth.</p>
+
+  <h2 id="everywhere">The same library everywhere</h2>
+  <p>The menus you browse at home are the ones you get <a href="car">in the car</a>, on your hi-fi and away from home. Keep albums on the phone for flights and places with no signal.</p>
+
+  <p>Install: <a href="https://apps.apple.com/app/id6824308327">App Store</a> · <a href="https://play.google.com/store/apps/details?id=org.minstrelplayer.minstrel">Google Play</a>.</p>
+
+  <p class="note" id="fn-gapless"><sup>*</sup> On a network player, Minstrel hands over the next track in advance (UPnP <em>next track</em>, or an OpenHome playlist), and the player joins the two itself. A player that takes only one track at a time can't, and leaves a short pause between tracks. Away from home, if the launchpad compresses lossless files to save mobile data, AAC can leave a slight gap where tracks meet. Choose <em>Original quality</em> under Settings → <em>Away from home</em> for unbroken works. <a href="#ref-gapless">↩</a></p>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
