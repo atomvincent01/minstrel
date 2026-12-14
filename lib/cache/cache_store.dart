@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -201,7 +202,7 @@ class CacheStore extends ChangeNotifier {
 
   /// Names in [dir] that are bookkeeping rather than cached music, and so
   /// are not swept away as strays.
-  static const reserved = {'index.json', 'wanted.json'};
+  static const reserved = {'index.json', 'artwork-index.json', 'wanted.json'};
 
   CacheStore(this.dir, {Future<StorageSpace?> Function()? space})
       : space = space ?? DeviceStorage.space;
@@ -251,7 +252,7 @@ class CacheStore extends ChangeNotifier {
     return sha256.convert(utf8.encode(stable.removeFragment().toString())).toString();
   }
 
-  /// Tracks and images update the same index. Serialize mutations, never
+  /// Tracks and images share a budget. Serialize mutations, never
   /// the network requests, so two simultaneous downloads cannot overspend.
   Future<void> _writing = Future.value();
 
@@ -277,9 +278,8 @@ class CacheStore extends ChangeNotifier {
       final data = await File('${dir.path}/${art.file}').readAsBytes();
       if (data.length == art.bytes) {
         final now = artworkClock();
-        // Keep recency distinct from validation. Avoid rewriting the whole
-        // music index on every thumbnail hit while scrolling.
-        if (now.difference(art.used).inHours >= 1) _saveSoon();
+        // A fresh hit changes eviction order, not the validation deadline.
+        if (now.difference(art.used).inHours >= 1) _artworkChanged();
         art.used = now;
         return (bytes: data, tag: art.tag, modified: art.modified, digest: art.digest,
             lifetime: art.lifetime, age: now.difference(art.checked).inSeconds);
@@ -287,10 +287,9 @@ class CacheStore extends ChangeNotifier {
     } on FileSystemException {
       // The file was reclaimed or is unreadable. Re-fetch on the next visit.
     }
-    if (_artwork[key] == art) {
-      _artwork.removeWhere((_, a) => a.file == art.file);
-      _saveSoon();
-    }
+    await _edit(() async {
+      if (_artwork[key] == art) await _dropArtwork({art.file});
+    });
     return null;
   }
 
@@ -298,14 +297,14 @@ class CacheStore extends ChangeNotifier {
     final art = _artwork[artworkKeyFor(uri)];
     if (art == null) return;
     art.checked = artworkClock();
-    await _save();
+    _artworkChanged();
   });
 
   Future<void> removeArtwork(Uri uri) => _edit(() async {
     final art = _artwork.remove(artworkKeyFor(uri));
     if (art == null) return;
     await _deleteUnused(art.file);
-    await _save();
+    _artworkChanged();
     notifyListeners();
   });
 
@@ -339,7 +338,7 @@ class CacheStore extends ChangeNotifier {
     final now = artworkClock();
     _artwork[key] = _Artwork(name, data.length, now, now, lifetime, tag, modified, digest);
     if (old != null && old.file != name) await _deleteUnused(old.file);
-    await _save();
+    _artworkChanged();
     notifyListeners();
     return true;
   });
@@ -607,6 +606,7 @@ class CacheStore extends ChangeNotifier {
   Future<void> _dropArtwork(Set<String> names) async {
     if (names.isEmpty) return;
     _artwork.removeWhere((_, a) => names.contains(a.file));
+    _artworkChanged();
     for (final name in names) {
       await _delete(File('${dir.path}/$name'));
     }
@@ -640,6 +640,7 @@ class CacheStore extends ChangeNotifier {
       }
       final kept = _coversOf(_entries.values);
       await _dropArtwork({for (final a in _artwork.values) if (!kept.contains(a.file)) a.file});
+      await _flushArtwork();
       await _save();
       notifyListeners();
       return before - bytes;
@@ -654,6 +655,7 @@ class CacheStore extends ChangeNotifier {
         await _remove(e);
       }
       await _dropArtwork({for (final a in _artwork.values) a.file});
+      await _flushArtwork();
       await _save();
       notifyListeners();
     });
@@ -690,50 +692,101 @@ class CacheStore extends ChangeNotifier {
   }
 
   File get _index => File('${dir.path}/index.json');
+  File get _artworkIndex => File('${dir.path}/artwork-index.json');
 
   Future<void> load() async {
     _entries.clear();
     _artwork.clear();
+    Object? legacyArtwork;
+    var musicLoaded = false;
     try {
       final j = jsonDecode(await _index.readAsString()) as Map<String, Object?>;
       for (final row in (j['entries'] as List? ?? const [])) {
         final e = CacheEntry.fromJson((row as Map).cast<String, Object?>());
         if (e != null) _entries[e.key] = e;
       }
-      if (j['artwork'] case final Map<String, dynamic> images) {
+      _nextFile = (j['nextFile'] as num?)?.toInt() ?? 1;
+      legacyArtwork = j['artwork'];
+      musicLoaded = true;
+    } on Object {
+      // Browsing artwork can exist before the first track is kept.
+      _nextFile = 1;
+    }
+    try {
+      final separate = await _artworkIndex.exists();
+      final rows = separate ? jsonDecode(await _artworkIndex.readAsString()) : legacyArtwork;
+      if (rows case final Map<String, dynamic> images) {
         for (final entry in images.entries) {
           if (_Artwork.fromJson(entry.value) case final art?) _artwork[entry.key] = art;
         }
+        if (!separate) _artworkChanged();
       }
-      _nextFile = (j['nextFile'] as num?)?.toInt() ?? 1;
     } on Object {
-      // No index yet, or one we can't read. The files without it are
-      // anonymous, so start over rather than leave them to accumulate.
-      _nextFile = 1;
-      await _forgetStrays();
+      // An unreadable artwork index must never invalidate music or pins.
+      _artwork.clear();
     }
+    await _forgetStrays(artworkOnly: musicLoaded);
     notifyListeners();
   }
 
-  /// Files the index doesn't name are unreachable and would never be
-  /// evicted, so they go.
-  Future<void> _forgetStrays() async {
+  /// A crash between an image write and the next index flush can leave
+  /// orphaned images or rows whose files have already been evicted.
+  Future<void> _forgetStrays({required bool artworkOnly}) async {
     if (!await dir.exists()) return;
-    final named = {for (final e in _entries.values) e.file, for (final a in _artwork.values) a.file, ...reserved};
+    final missing = {for (final a in _artwork.values) a.file};
+    final named = {for (final e in _entries.values) e.file, ...reserved};
     await for (final f in dir.list()) {
-      if (f is File && !named.contains(f.uri.pathSegments.last)) await _delete(f);
+      if (f is! File) continue;
+      final name = f.uri.pathSegments.last;
+      if (missing.remove(name) || named.contains(name)) continue;
+      if (!artworkOnly || name.endsWith('.art') || name.endsWith('.art.tmp')) await _delete(f);
     }
+    await _dropArtwork(missing);
   }
 
-  Future<void> _save() async {
+  Future<void> _writeIndex(File file, Object rows) async {
     await dir.create(recursive: true);
-    final tmp = File('${_index.path}.tmp');
-    await tmp.writeAsString(jsonEncode({
-      'nextFile': _nextFile,
-      'entries': [for (final e in _entries.values) e.toJson()],
-      if (_artwork.isNotEmpty) 'artwork': _artwork,
-    }));
-    await tmp.rename(_index.path);
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(rows));
+    await tmp.rename(file.path);
+  }
+
+  Future<void> _save() => _writeIndex(_index, {
+        'nextFile': _nextFile,
+        'entries': [for (final e in _entries.values) e.toJson()],
+      });
+
+  Timer? _artworkTimer;
+  bool _artworkDirty = false;
+
+  // Keep the first deadline even when more images arrive while scrolling.
+  void _artworkChanged() {
+    _artworkDirty = true;
+    _artworkTimer ??= Timer(const Duration(seconds: 3), flushArtwork);
+  }
+
+  @override
+  void dispose() {
+    _artworkTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Drain earlier edits before saving on suspend or shutdown. Clear already
+  /// holds the write queue and calls the same flush directly.
+  Future<void> flushArtwork() => _edit(_flushArtwork);
+
+  Future<void> _flushArtwork() async {
+    if (!_artworkDirty) return;
+    _artworkTimer?.cancel();
+    _artworkTimer = null;
+    _artworkDirty = false;
+    try {
+      await _writeIndex(_artworkIndex, _artwork);
+    } on FileSystemException catch (error) {
+      // Retry on the next change or lifecycle flush, without a busy loop.
+      _artworkDirty = true;
+      debugPrint('Could not save artwork index: $error');
+    }
   }
 
   /// For changes not worth an await, such as a play touching an entry.

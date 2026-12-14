@@ -266,10 +266,14 @@ class AppServices with AppPreferences {
       _pruneQueueSoon();
     });
     registry.changes.listen((_) => _pruneQueueSoon());
-    AppLifecycleListener(onResume: () {
-      unawaited(cacheFetcher.pump());
-      _pruneQueueSoon();
-    });
+    AppLifecycleListener(
+      onResume: () {
+        unawaited(cacheFetcher.pump());
+        _pruneQueueSoon();
+      },
+      onHide: cache.flushArtwork,
+      onDetach: cache.flushArtwork,
+    );
     unawaited(cacheFetcher.pump());
 
     // The demo is for when there is nothing else; once there is, it goes.

@@ -1,5 +1,6 @@
 // The rules of the offline cache: what it keeps, what it refuses, and what
 // it throws away first.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -47,7 +48,14 @@ void main() {
     await store.load();
   });
 
-  tearDown(() => root.delete(recursive: true));
+  tearDown(() async {
+    await store.flushArtwork();
+    await root.delete(recursive: true);
+  });
+
+  File artworkIndex() => File('${store.dir.path}/artwork-index.json');
+  Future<Map<String, dynamic>> artworkRows() async =>
+      jsonDecode(await artworkIndex().readAsString()) as Map<String, dynamic>;
 
   /// A freshly fetched file of [size] bytes, as the fetcher would hand it over.
   Future<File> fetched(int size) async {
@@ -168,6 +176,45 @@ void main() {
     final icon = homeUrl('server.png');
     final image = Uint8List.fromList([1, 2, 3, 4]);
 
+    test('a lifecycle flush includes queued artwork without rewriting the music index', () async {
+      final track = (await keep('a.flac', 10, cover: cover))!;
+      await store.setPinned(track.key, true);
+      final music = File('${store.dir.path}/index.json');
+      final before = await music.lastModified();
+      final pending = store.keepArtwork(cover, image);
+      await store.flushArtwork();
+      expect(await pending, isTrue);
+      expect(await artworkRows(), hasLength(1));
+
+      final later = DateTime.now().add(const Duration(hours: 2));
+      store.artworkClock = () => later;
+      await store.readArtwork(cover);
+      await store.validateArtwork(cover);
+      await store.keepArtwork(icon, image);
+      await store.removeArtwork(icon);
+      await store.flushArtwork();
+      final rows = await artworkRows();
+      expect(rows.values.single['used'], later.millisecondsSinceEpoch);
+      expect(rows.values.single['checked'], later.millisecondsSinceEpoch);
+      expect(await music.lastModified(), before);
+      expect(jsonDecode(await music.readAsString()), isNot(contains('artwork')));
+      await store.load();
+      expect(store.pinnedBytes, 14);
+    });
+
+    test('a broken artwork index cannot take pinned music with it', () async {
+      final track = (await keep('a.flac', 10, cover: cover))!;
+      await store.setPinned(track.key, true);
+      await store.keepArtwork(cover, image);
+      await store.flushArtwork();
+      await artworkIndex().writeAsString('{');
+      await store.load();
+      expect(store.entry(track.key)?.pinned, isTrue);
+      expect(store.pinnedBytes, 10);
+      expect(await store.readArtwork(cover), isNull);
+      expect(await store.dir.list().where((f) => f.path.endsWith('.art')).isEmpty, isTrue);
+    });
+
     test('a shared cover counts once and remains protected by either pin after restart', () async {
       final a = (await keep('a.flac', 10, cover: cover))!;
       final b = (await keep('b.flac', 20, cover: cover))!;
@@ -179,12 +226,14 @@ void main() {
       await store.setPinned(a.key, false);
       await store.keepArtwork(icon, Uint8List(4));
 
+      await store.flushArtwork();
       store = CacheStore(store.dir, space: () async => space)..budget = 38;
       await store.load();
       expect(store.bytes, 38);
       expect(store.pinnedBytes, 24);
       expect(store.roomForBatch, 14);
       expect(await store.clearUnpinned(), 14);
+      expect(await artworkRows(), hasLength(1));
       expect(store.bytes, 24);
       expect(await store.readArtwork(icon), isNull);
       expect((await store.readArtwork(cover.replace(port: 51000)))?.bytes, image);
@@ -241,6 +290,7 @@ void main() {
       expect(store.storageLimit, 128 * mb);
       expect(await store.keepArtwork(icon, image), isTrue);
       expect(await keep('a.flac', 10), isNull);
+      await store.flushArtwork();
       await store.load();
       expect((await store.readArtwork(icon))?.bytes, image);
       expect(store.bytes, image.length);
@@ -432,6 +482,7 @@ void main() {
 
       await store.clear();
       expect(store.bytes, 0);
+      expect(await artworkRows(), isEmpty);
       expect(await store.readArtwork(cover), isNull);
       expect(store.entries, isEmpty);
       expect(await store.dir.list().where((f) => !f.path.endsWith('index.json')).isEmpty, isTrue);

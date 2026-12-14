@@ -137,6 +137,7 @@ void main() {
     );
 
     Future<void> restart({int budget = 1024 * 1024}) async {
+      await artworkCache.store?.flushArtwork();
       store = CacheStore(folder, space: () async => null)..budget = budget;
       await store.load();
       artworkCache = ArtworkCache(
@@ -155,10 +156,21 @@ void main() {
       folder = Directory('${root.path}/music-cache');
       final previous = artworkCache;
       addTearDown(() async {
+        store.dispose();
         artworkCache = previous;
         await root.delete(recursive: true);
       });
       await restart();
+    });
+
+    testWidgets('a grid of covers is saved in one delayed artwork index without a music index', (tester) async {
+      final index = File('${folder.path}/artwork-index.json');
+      final urls = List.generate(16, (i) => url('/grid-$i'));
+      await tester.runAsync(() => Future.wait(urls.map(read)));
+      expect(index.existsSync(), isFalse);
+      await until(tester, index.existsSync);
+      expect(jsonDecode(index.readAsStringSync()), hasLength(urls.length));
+      expect(File('${folder.path}/index.json').existsSync(), isFalse);
     });
 
     test('reuses one download across sizes, restarts and proxy ports, keeping homes and queries separate', () async {
@@ -169,7 +181,7 @@ void main() {
       expect(methods, ['GET']);
       final file = await images().single;
       expect(file.path, isNot(contains('secret')));
-      expect(await File('${folder.path}/index.json').readAsString(), isNot(contains('secret')));
+      expect(await File('${folder.path}/artwork-index.json').readAsString(), isNot(contains('secret')));
       await read(uri.replace(path: '/h/second/u/server/icon', port: 1));
       await read(uri.replace(query: 'key=other'));
       await expectLater(read(uri.replace(path: '/h/removed/u/server/icon')), throwsA(isA<NetworkImageLoadException>()));
@@ -324,6 +336,15 @@ void main() {
       return uri;
     }
 
+    // Let disk I/O and Flutter's test clock progress together before
+    // the binding checks for outstanding timers.
+    Future<void> flushArtwork(WidgetTester tester) async {
+      var done = false;
+      final saved = store.flushArtwork().whenComplete(() => done = true);
+      await until(tester, () => done);
+      await saved;
+    }
+
     testWidgets('an unavailable home leaves the last good artwork on screen and on disk', (tester) async {
       final uri = await staleCover(tester);
       replies[uri.path] = [503];
@@ -331,6 +352,7 @@ void main() {
       await waitForResponse(tester, 2);
       await until(tester, () => decoded.evaluate().isNotEmpty);
       expect(methods, ['GET', 'HEAD']);
+      await flushArtwork(tester);
       expect(await tester.runAsync(() => images().length), 1);
       expect(tester.takeException(), isNull);
     });
@@ -352,6 +374,7 @@ void main() {
       await until(tester, () => artworkCache.imageKey(uri) != before && decoded.evaluate().length == 2);
       expect(await tester.runAsync(() => read(uri)), other);
       expect(methods, ['GET', 'HEAD', 'GET']);
+      await flushArtwork(tester);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
     testWidgets('clearing the store invalidates decoded artwork on the next visit', (tester) async {
@@ -364,6 +387,7 @@ void main() {
       await show(tester, CoverArt(uri));
       await until(tester, () => decoded.evaluate().isNotEmpty);
       expect(requests, ['/icon', '/icon']);
+      await flushArtwork(tester);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   });
 
