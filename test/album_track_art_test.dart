@@ -116,6 +116,12 @@ class _Speaker extends Fake implements MediaRenderer {
   Future<int?> volume() async => level;
   @override
   Future<void> setVolume(int v) async => level = v;
+  @override
+  Future<VolumeRange> volumeRange() async => (min: 0, max: 100);
+  @override
+  String get udn => 'uuid:speaker';
+  @override
+  int? get volumeUnity => null;
 }
 
 class _Car extends Fake implements CarLibrary {

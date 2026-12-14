@@ -139,6 +139,13 @@ class OhVolume extends _ServiceClient {
 
   Future<int?> volume() async => int.tryParse((await call('Volume'))['Value'] ?? '');
   Future<void> setVolume(int v) => call('SetVolume', {'Value': v});
+
+  /// The top of the scale, from `Characteristics`, and the level at which
+  /// the renderer applies no gain (0 dB). The bottom is always 0.
+  Future<({int? max, int? unity})> characteristics() async {
+    final r = await call('Characteristics');
+    return (max: int.tryParse(r['VolumeMax'] ?? ''), unity: int.tryParse(r['VolumeUnity'] ?? ''));
+  }
 }
 
 /// Cambridge Audio StreamMagic `PlaylistExtension:1`: a renderer-side list

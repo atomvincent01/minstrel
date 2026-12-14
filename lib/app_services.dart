@@ -117,6 +117,7 @@ class AppServices with AppPreferences {
   static const _rememberedKey = 'rememberedDevices';
   static const _qualityKey = 'quality';
   static const _compressionKey = 'awayCompression';
+  static const _volumeOffKey = 'volumeOff';
   static const _cacheOnKey = 'cacheEnabled';
   static const _cacheBudgetKey = 'cacheBudget';
   static const _preloadKey = 'preloadTracks';
@@ -156,6 +157,7 @@ class AppServices with AppPreferences {
       ),
     );
     final prefs = await SharedPreferences.getInstance();
+    RendererOutput.volumeOff.value = {...?prefs.getStringList(_volumeOffKey)};
     player.preference = QualityPreference.values
             .where((q) => q.name == prefs.getString(_qualityKey))
             .firstOrNull ??
@@ -564,6 +566,17 @@ class AppServices with AppPreferences {
     registry.removeManual(location);
     await prefs.setStringList(
         _manualKey, manualDevices.where((u) => u != location.toString()).toList());
+  }
+
+  /// Whether Minstrel shows and changes this renderer's volume. Off suits a
+  /// renderer at a fixed level, so nothing changes it by accident.
+  bool volumeControl(String udn) => !RendererOutput.volumeOff.value.contains(udn);
+
+  Future<void> setVolumeControl(String udn, bool on) async {
+    final off = {...RendererOutput.volumeOff.value};
+    on ? off.remove(udn) : off.add(udn);
+    await prefs.setStringList(_volumeOffKey, off.toList()..sort());
+    RendererOutput.volumeOff.value = off;
   }
 
   /// Output for a given id: `local` or a renderer UDN.

@@ -313,12 +313,19 @@ class PlaybackVolume extends StatelessWidget {
 
 /// One slider for both layouts. The mini player opens it above the speaker.
 class _VolumeControl extends StatelessWidget {
-  final Slider slider;
-  final int? level;
+  final Widget slider;
+  final double value;
+  final String? level;
   final bool compact;
   final VoidCallback? onOpen;
 
-  const _VolumeControl({required this.slider, required this.compact, this.level, this.onOpen});
+  const _VolumeControl({
+    required this.slider,
+    required this.value,
+    required this.compact,
+    this.level,
+    this.onOpen,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -330,8 +337,8 @@ class _VolumeControl extends StatelessWidget {
         ],
         builder: (context, controller, _) => PlayerShortcut(
           onPressed: controller.isOpen ? controller.close : controller.open,
-          icon: Icon(slider.value == 0 ? Icons.volume_off : Icons.volume_up, semanticLabel: 'Volume'),
-          label: Text(level?.toString() ?? '${(slider.value * 100).round()}%'),
+          icon: Icon(value == 0 ? Icons.volume_off : Icons.volume_up, semanticLabel: 'Volume'),
+          label: Text(level ?? '${(value * 100).round()}%'),
         ),
       );
     }
@@ -340,8 +347,55 @@ class _VolumeControl extends StatelessWidget {
         const Icon(Icons.volume_down),
         Expanded(child: slider),
         const Icon(Icons.volume_up),
-        if (level != null) SizedBox(width: 32, child: Text('$level', textAlign: TextAlign.end)),
+        if (level != null) SizedBox(width: 40, child: Text(level!, textAlign: TextAlign.end)),
       ],
+    );
+  }
+}
+
+/// The usual track with a tick where the renderer applies no gain (0 dB),
+/// [at] being that point's place along the slider, 0 to 1.
+class _UnityTrackShape extends RoundedRectSliderTrackShape {
+  final double at;
+  final Color color;
+
+  const _UnityTrackShape(this.at, this.color);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isDiscrete = false,
+    bool isEnabled = false,
+    double additionalActiveTrackHeight = 2,
+  }) {
+    super.paint(context, offset,
+        parentBox: parentBox,
+        sliderTheme: sliderTheme,
+        enableAnimation: enableAnimation,
+        textDirection: textDirection,
+        thumbCenter: thumbCenter,
+        secondaryOffset: secondaryOffset,
+        isDiscrete: isDiscrete,
+        isEnabled: isEnabled,
+        additionalActiveTrackHeight: additionalActiveTrackHeight);
+    final track = getPreferredRect(
+        parentBox: parentBox, offset: offset, sliderTheme: sliderTheme, isEnabled: isEnabled, isDiscrete: isDiscrete);
+    final fraction = textDirection == TextDirection.rtl ? 1 - at : at;
+    final x = track.left + track.width * fraction.clamp(0, 1);
+    final half = track.height / 2 + 5;
+    context.canvas.drawLine(
+      Offset(x, track.center.dy - half),
+      Offset(x, track.center.dy + half),
+      Paint()
+        ..color = color
+        ..strokeWidth = 2,
     );
   }
 }
@@ -370,14 +424,28 @@ class _VolumeState extends State<_Volume> {
     valueListenable: widget.output.volume,
     builder: (context, volume, _) {
       if (volume == null) return const SizedBox.shrink();
+      final out = widget.output;
+      final value = RendererOutput.volumeToSlider(volume);
+      final unity = out.unity;
+      Widget slider = Slider(
+        value: value,
+        onChanged: (v) => out.setVolume(RendererOutput.sliderToVolume(v)),
+      );
+      if (unity != null) {
+        slider = SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackShape: _UnityTrackShape(
+                RendererOutput.volumeToSlider(unity), Theme.of(context).colorScheme.onSurface),
+          ),
+          child: slider,
+        );
+      }
       return _VolumeControl(
         compact: widget.compact,
-        level: volume,
-        onOpen: widget.output.readVolume,
-        slider: Slider(
-          value: RendererOutput.volumeToSlider(volume),
-          onChanged: (v) => widget.output.setVolume(RendererOutput.sliderToVolume(v)),
-        ),
+        value: value,
+        level: out.atUnity ? '0 dB' : '${out.volumeLevel ?? volume}',
+        onOpen: out.readVolume,
+        slider: slider,
       );
     },
   );
@@ -421,6 +489,7 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
     if (_volume == null) return const SizedBox.shrink();
     return _VolumeControl(
       compact: widget.compact,
+      value: _volume!.clamp(0, 1),
       slider: Slider(
         value: _volume!.clamp(0, 1),
         onChangeStart: (_) => _dragging = true,
