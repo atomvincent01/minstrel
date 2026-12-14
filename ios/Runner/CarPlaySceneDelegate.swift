@@ -52,6 +52,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     interface = nil
     tabBar = nil
     tabs = [:]
+    // A step cut off mid-transition may never hear back; release the queue
+    // so the steps still waiting run, find no interface and finish at once.
+    // Its late answer, if any, belongs to an old generation and is ignored.
+    navigationGeneration += 1
+    navigating = false
+    nextNavigation()
   }
 
   private func changed(_ id: String) {
@@ -164,12 +170,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   }
 
   private func showNowPlaying() {
-    let playing = CPNowPlayingTemplate.shared
-    guard let interface, interface.topTemplate !== playing else { return }
-    if interface.templates.contains(where: { $0 === playing }) {
-      interface.pop(to: playing, animated: true, completion: nil)
-    } else {
-      push(playing) {}
+    navigate { [weak self] done in
+      guard let self, let interface = self.interface else { return done() }
+      let playing = CPNowPlayingTemplate.shared
+      if interface.topTemplate === playing { return done() }
+      if interface.templates.contains(where: { $0 === playing }) {
+        interface.pop(to: playing, animated: true) { _, _ in done() }
+      } else {
+        self.pushNow(playing, done)
+      }
     }
   }
 
@@ -180,17 +189,54 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   /// Pushes a template; at the depth limit the top one gives way to it, so
   /// Back skips that level instead of the car closing the app.
   private func push(_ template: CPTemplate, _ completion: @escaping () -> Void) {
-    guard let interface else { return completion() }
+    navigate { [weak self] done in
+      guard let self else { done(); return completion() }
+      self.pushNow(template) { done(); completion() }
+    }
+  }
+
+  /// The push itself, run as one navigation step. The depth is read from
+  /// `templates`, which counts a push only once it has finished; running one
+  /// step at a time is what keeps that count true.
+  private func pushNow(_ template: CPTemplate, _ done: @escaping () -> Void) {
+    guard let interface else { return done() }
     let pushIt = { [weak self] in
-      guard self?.interface === interface, interface.templates.count < Self.maxDepth else { return completion() }
-      interface.pushTemplate(template, animated: true) { _, _ in completion() }
+      guard self?.interface === interface, interface.templates.count < Self.maxDepth else { return done() }
+      interface.pushTemplate(template, animated: true) { _, _ in done() }
     }
     if interface.templates.count >= Self.maxDepth {
       interface.popTemplate(animated: false) { success, _ in
-        if success { pushIt() } else { completion() }
+        if success { pushIt() } else { done() }
       }
     } else {
       pushIt()
+    }
+  }
+
+  /// Pushes and pops finish asynchronously, and a second one started before
+  /// the first has finished sees a stale depth: two pushes can both find room
+  /// and together pass the limit, which ends the app. So navigation runs one
+  /// step at a time; each step calls `done` when its transition has finished.
+  private var navigating = false
+  private var navigationGeneration = 0
+  private var pendingNavigation: [(@escaping () -> Void) -> Void] = []
+
+  private func navigate(_ step: @escaping (@escaping () -> Void) -> Void) {
+    pendingNavigation.append(step)
+    nextNavigation()
+  }
+
+  private func nextNavigation() {
+    guard !navigating, !pendingNavigation.isEmpty else { return }
+    navigating = true
+    let step = pendingNavigation.removeFirst()
+    let generation = navigationGeneration
+    var finished = false
+    step { [weak self] in
+      guard let self, !finished, generation == self.navigationGeneration else { return }
+      finished = true
+      self.navigating = false
+      self.nextNavigation()
     }
   }
 
