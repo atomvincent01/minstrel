@@ -1077,12 +1077,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     var fromPhone = false;
     void toPhone() {
       final v = out.volume.value;
-      if (v != null && !fromPhone) unawaited(SystemVolume.set(RendererOutput.volumeToSlider(v)));
+      if (v != null && !fromPhone) unawaited(SystemVolume.set(out.toSlider(v)));
     }
 
     final sub = SystemVolume.changes.listen((v) {
       fromPhone = true;
-      out.setVolume(RendererOutput.sliderToVolume(v));
+      out.setVolume(out.fromSlider(v));
       fromPhone = false;
     });
     out.volume.addListener(toPhone);

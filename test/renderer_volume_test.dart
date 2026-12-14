@@ -5,7 +5,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 class _Renderer extends Fake implements MediaRenderer {
   _Renderer(this.range, this.level, {this.unity});
 
-  final VolumeRange range;
+  final VolumeRange? range;
   final int? unity;
   int? level;
   final sent = <int>[];
@@ -13,7 +13,7 @@ class _Renderer extends Fake implements MediaRenderer {
   @override
   String get udn => 'uuid:renderer';
   @override
-  Future<VolumeRange> volumeRange() async => range;
+  Future<VolumeRange?> volumeRange() async => range;
   @override
   int? get volumeUnity => unity;
   @override
@@ -57,6 +57,28 @@ void main() {
     out.stepVolume(-1);
     await pumpEventQueue();
     expect(r.level, lessThan(r.sent.first));
+  });
+
+  test('a declared range gets a straight slider, a press a sixteenth of it', () async {
+    final r = _Renderer((min: 0, max: 100), 41);
+    final out = await _output(r);
+    expect(out.toSlider(50), 0.5);
+    expect(out.fromSlider(0.25), 25);
+    out.stepVolume(1);
+    await pumpEventQueue();
+    expect(r.sent, [47]);
+    expect(out.volume.value, 47);
+  });
+
+  test('no declared range: 0 to 100 with the low levels given most of the slider', () async {
+    final r = _Renderer(null, 25);
+    final out = await _output(r);
+    expect(out.volume.value, 25);
+    expect(out.toSlider(25), 0.5);
+    out.setVolume(out.fromSlider(0.5));
+    out.setVolume(out.fromSlider(1));
+    await pumpEventQueue();
+    expect(r.sent, [100]);
   });
 
   test('a scale that does not start at zero', () async {

@@ -117,7 +117,7 @@ class _Speaker extends Fake implements MediaRenderer {
   @override
   Future<void> setVolume(int v) async => level = v;
   @override
-  Future<VolumeRange> volumeRange() async => (min: 0, max: 100);
+  Future<VolumeRange?> volumeRange() async => (min: 0, max: 100);
   @override
   String get udn => 'uuid:speaker';
   @override
@@ -841,7 +841,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Slider));
     await tester.pumpAndSettle();
-    expect(speaker.level, closeTo(RendererOutput.sliderToVolume(0.5), 1));
+    expect(speaker.level, closeTo(50, 1));
     expect(find.text('${speaker.level}'), findsOneWidget);
     expect(find.byType(NowPlayingPage), findsNothing);
     player.outputListenable.value = phone;

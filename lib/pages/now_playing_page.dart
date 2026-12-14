@@ -425,17 +425,17 @@ class _VolumeState extends State<_Volume> {
     builder: (context, volume, _) {
       if (volume == null) return const SizedBox.shrink();
       final out = widget.output;
-      final value = RendererOutput.volumeToSlider(volume);
+      final value = out.toSlider(volume);
       final unity = out.unity;
       Widget slider = Slider(
         value: value,
-        onChanged: (v) => out.setVolume(RendererOutput.sliderToVolume(v)),
+        onChanged: (v) => out.setVolume(out.fromSlider(v)),
       );
       if (unity != null) {
         slider = SliderTheme(
           data: SliderTheme.of(context).copyWith(
             trackShape: _UnityTrackShape(
-                RendererOutput.volumeToSlider(unity), Theme.of(context).colorScheme.onSurface),
+                out.toSlider(unity), Theme.of(context).colorScheme.onSurface),
           ),
           child: slider,
         );

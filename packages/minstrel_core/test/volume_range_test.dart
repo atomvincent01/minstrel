@@ -70,16 +70,20 @@ void main() {
       expect(reads, 1);
     });
 
-    test('RenderingControl: 0 to 100 when the description says nothing, and a failure is retried', () async {
+    test('RenderingControl: null when the description says nothing, and a failure is retried', () async {
       var fail = true;
+      var reads = 0;
       final client = MockClient((req) async {
+        reads++;
         if (fail) throw Exception('offline');
         return http.Response(_scpd(''), 200);
       });
       final r = _renderer('urn:schemas-upnp-org:service:RenderingControl:1', client);
-      expect(await r.volumeRange(), (min: 0, max: 100));
+      expect(await r.volumeRange(), isNull);
       fail = false;
-      expect(await r.volumeRange(), (min: 0, max: 100));
+      expect(await r.volumeRange(), isNull);
+      expect(await r.volumeRange(), isNull);
+      expect(reads, 2);
     });
 
     test('OpenHome: the top from Characteristics', () async {
