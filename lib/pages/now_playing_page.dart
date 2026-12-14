@@ -117,12 +117,14 @@ class NowPlayingPage extends StatelessWidget {
 
 class QueueButton extends StatelessWidget {
   final bool showLabel;
+  final ValueChanged<Widget>? onOpen;
 
-  const QueueButton({super.key, this.showLabel = false});
+  const QueueButton({super.key, this.showLabel = false, this.onOpen});
 
   @override
   Widget build(BuildContext context) {
-    void open() => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _QueuePage()));
+    void push(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+    void open() => (onOpen ?? push)(const _QueuePage());
     const icon = Icon(Icons.queue_music);
     if (!showLabel) return IconButton(tooltip: 'Queue', icon: icon, onPressed: open);
     return PlayerShortcut(onPressed: open, icon: icon, label: const Text('Queue'));
@@ -496,6 +498,7 @@ class _QueuePage extends StatelessWidget {
       ),
       onDismissed: (_) => player.removeQueueItemAt(index),
       child: TrackTile(
+        dense: true,
         title: item.title,
         subtitle: item.displaySubtitle ?? item.artist,
         number: index + 1,

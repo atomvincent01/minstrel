@@ -111,6 +111,17 @@ class HomeProxy {
 
   HttpServer? _server;
   final _links = <String, _Link>{};
+  late final _artToken = _newToken();
+  final _art = <String, Future<List<int>?> Function()>{};
+
+  /// Native car lists fetch a thumbnail on demand. Only the app can register
+  /// a source. No media server address or credentials go into the car URL.
+  Uri carArtwork(String id, Future<List<int>?> Function() read) {
+    _art.remove(id);
+    if (_art.length >= 4096) _art.remove(_art.keys.first);
+    _art[id] = read;
+    return Uri.http('127.0.0.1:$port', '/art/$_artToken/$id');
+  }
 
   /// The compression profile to ask launchpads for (`aac-192` and so on),
   /// or null for the original files. Only for this device's own playback
@@ -466,6 +477,7 @@ class HomeProxy {
       l.close();
     }
     _links.clear();
+    _art.clear();
     await closeRelay();
     await _server?.close(force: true);
     await _changes.close();
@@ -565,6 +577,16 @@ class HomeProxy {
         if (local.startsWith('/c/')) {
           return await _serveCopy(req, res, local.substring('/c/'.length));
         }
+      } else if (req.uri.pathSegments case ['art', final token, final id]) {
+        if (req.method != 'GET' || !_sameToken(token, _artToken)) return _deny(res, HttpStatus.notFound);
+        final bytes = await _art[id]?.call();
+        if (bytes == null) return _deny(res, HttpStatus.notFound);
+        res.headers.contentType = ContentType('image', 'png');
+        res.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        res.contentLength = bytes.length;
+        res.add(bytes);
+        await res.close();
+        return;
       } else if (req.uri.pathSegments.firstOrNull == 'r') {
         // Relay URLs are not served on loopback: they carry no home id of
         // their own until the prefix is checked above.

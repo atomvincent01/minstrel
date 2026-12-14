@@ -82,7 +82,8 @@ class MiniPlayer extends StatelessWidget {
 
   Widget _track(BuildContext context) {
     final player = AppServices.instance.player;
-    void open(Widget page) => pushKeepingScrollPosition(context, page);
+    void push(Widget page) => pushKeepingScrollPosition(context, page);
+    final open = onOpen ?? push;
     return StreamBuilder<MediaItem?>(
       stream: player.mediaItem,
       builder: (context, snap) {
@@ -97,7 +98,7 @@ class MiniPlayer extends StatelessWidget {
             top: false,
             child: InkWell(
               key: const ValueKey('mini-player'),
-              onTap: () => (onOpen ?? open)(const NowPlayingPage()),
+              onTap: () => open(const NowPlayingPage()),
               child: ValueListenableBuilder<bool>(
                 valueListenable: AppServices.instance.largerMiniPlayer(context),
                 builder: (context, larger, _) => LayoutBuilder(builder: (context, constraints) {
@@ -183,7 +184,7 @@ class MiniPlayer extends StatelessWidget {
                                     ),
                                   if (larger) const SizedBox(width: 132, child: output),
                                   if (shortcuts) ...[
-                                    const QueueButton(showLabel: true),
+                                    QueueButton(showLabel: true, onOpen: open),
                                     ListenableBuilder(
                                       listenable: player.outputListenable,
                                       builder: (context, _) => PlaybackVolume(output: player.output, compact: true),

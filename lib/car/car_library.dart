@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
-import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals, visibleForTesting;
 import 'package:minstrel_core/minstrel_core.dart';
 
 /// One entry in the car's menus: a folder to open, a track to play, or both.
@@ -12,9 +13,10 @@ class CarNode {
   final Uri? art;
   final bool browsable;
   final bool playable;
+  final bool current;
 
   const CarNode(this.id, this.title,
-      {this.subtitle, this.art, this.browsable = false, this.playable = false});
+      {this.subtitle, this.art, this.browsable = false, this.playable = false, this.current = false});
 
   @override
   String toString() => 'CarNode($id, $title)';
@@ -35,12 +37,16 @@ abstract class CarSource {
   Future<List<DidlItem>> tracks(String udn, String containerId);
 }
 
+typedef CarQueue = ({List<QueueEntry> entries, int? current});
+
 /// What the car library controls.
 abstract class CarPlayer {
+  CarQueue get queue;
+  Stream<void> get queueChanges;
   Future<void> playItems(List<DidlItem> items, int start);
 
-  /// Resumes the current queue; false when there is none.
-  Future<bool> resume();
+  /// Resumes the current queue, optionally starting at a selected row.
+  Future<bool> resume({int? index});
 }
 
 /// Places played from, for the car's History tab.
@@ -52,11 +58,11 @@ abstract class CarHistoryStore {
 /// The library as Android Auto and CarPlay show it: a short, driving-safe
 /// menu over the media servers, with audio only.
 ///
-/// Node ids carry everything needed to act on them, so a car can ask for a
-/// node after a restart:
+/// Library ids survive a restart. Queue rows belong to one live queue.
 ///
 /// ```text
-/// history, library          the tabs
+/// history, library, queue   the tabs
+/// q|<occurrence>            an entry still in the queue
 /// c|<udn>|<container id>    a server folder (0 is a server's top)
 /// t|<udn>|<parent>|<item>|<row>   a track in a folder or playlist
 /// a|<udn>|<object id>       a search result: an album plays whole
@@ -67,6 +73,7 @@ class CarLibrary {
   static const top = '';
   static const history = 'history';
   static const library = 'library';
+  static const queue = 'queue';
 
   /// Lists longer than this are cut short; the phone app and search are
   /// there for the rest. Android Auto asks for a whole list at once, so
@@ -87,13 +94,21 @@ class CarLibrary {
       _servers = now;
       _changed.add(library);
     });
+    var previous = player.queue;
+    player.queueChanges.listen((_) {
+      final now = player.queue;
+      if (now.current == previous.current && listEquals(now.entries, previous.entries)) return;
+      if (now.entries.isEmpty != previous.entries.isEmpty) _changed.add(top);
+      previous = now;
+      _changed.add(queue);
+    });
   }
 
   final _changed = StreamController<String>.broadcast();
   late String _servers;
 
   /// Ids whose children have changed, for the car to ask again: [top],
-  /// [library] or [history].
+  /// [library], [history] or [queue].
   Stream<String> get changed => _changed.stream;
 
   String _serverIds() => [for (final s in source.servers) '${s.udn}|${s.name}|${s.via}'].join('\n');
@@ -102,7 +117,30 @@ class CarLibrary {
   List<CarNode> roots() => [
         if (store.load().isNotEmpty) const CarNode(history, 'Recent', browsable: true),
         const CarNode(library, 'Library', browsable: true),
+        if (player.queue.entries.isNotEmpty) const CarNode(queue, 'Queue', browsable: true),
       ];
+
+  // An entry keeps its id through a reorder. Removing it invalidates a
+  // stale car row even when another occurrence has the same URL and title.
+  final _queueIds = Expando<String>();
+  int _nextQueueId = DateTime.now().microsecondsSinceEpoch;
+
+  List<CarNode> _queue(int? page, int? pageSize) {
+    final (:entries, :current) = player.queue;
+    final count = min(pageSize ?? maxItems, maxItems);
+    if (count <= 0 || (page ?? 0) < 0) return const [];
+    // CarPlay can show only one short list. Keep the current row in view.
+    // An explicit Android page always starts at its absolute offset.
+    final length = page == null ? entries.length : min(entries.length, maxItems);
+    final start = page == null && current != null && length > count
+        ? (current - count ~/ 2).clamp(0, length - count)
+        : (page ?? 0) * count;
+    final end = min(start + count, length);
+    return [
+      for (var i = start; i < end; i++)
+        _track(_queueIds[entries[i]] ??= _id(['q', '${_nextQueueId++}']), entries[i].item, current: i == current),
+    ];
+  }
 
   /// Folders that wouldn't load, by the id the car shows them under, each
   /// with the folder it stands for. Tried again in the background, and the
@@ -123,6 +161,7 @@ class CarLibrary {
 
   Future<List<CarNode>> _children(String id, {required String shownAs, int? page, int? pageSize}) async {
     if (id == history) return _history();
+    if (id == queue) return _queue(page, pageSize);
     if (id == library) {
       return [
         for (final s in source.servers)
@@ -211,8 +250,7 @@ class CarLibrary {
       for (final t in r.tracks) {
         final id = _id(['a', s.udn, t.id]);
         hits[id] = t;
-        out.add(CarNode(id, t.title,
-            subtitle: t.artistAndAlbum, art: t.albumArt, playable: true));
+        out.add(_track(id, t));
       }
     }
     _lastSearch = hits;
@@ -223,6 +261,9 @@ class CarLibrary {
   Future<void> play(String id) async {
     final parts = _parts(id);
     switch (parts) {
+      case ['q', _]:
+        final at = player.queue.entries.indexWhere((e) => _queueIds[e] == id);
+        if (at >= 0) await player.resume(index: at);
       case ['t', final udn, final parent, final item, ...final row]:
         final objects = await _listing(udn, parent);
         final tracks = objects.whereType<DidlItem>().where((i) => i.isAudio).toList();
@@ -329,6 +370,9 @@ class CarLibrary {
       return null;
     }
   }
+
+  static CarNode _track(String id, DidlItem item, {bool current = false}) =>
+      CarNode(id, item.title, subtitle: item.artistAndAlbum, art: item.albumArt, playable: true, current: current);
 
   CarNode? _node(String udn, String parent, DidlObject o, int row) => switch (o) {
         DidlContainer c when _isAudioContainer(c) => CarNode(_id(['c', udn, c.id]), c.title,

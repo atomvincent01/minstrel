@@ -92,6 +92,11 @@ class _Player extends LibraryTestPlayer {
   @override
   Future<void> skipToQueueItem(int index) async => report(index);
 
+  void pauseAt(int index) {
+    report(index, playing: false);
+    mediaItem.add(queue.value[index]);
+  }
+
   @override
   List<DidlItem> get needRelay => const [];
   @override
@@ -464,6 +469,13 @@ void main() {
     });
   }
 
+  void queueTracks(Iterable<DidlItem> tracks) {
+    final player = services.player;
+    player.loadTracks(tracks);
+    addTearDown(() => player.loadTracks(const []));
+    queueItem(player.queue.value.first);
+  }
+
   Future<void> showMiniPlayer(WidgetTester tester, MediaItem item) async {
     queueItem(item);
     await tester.pumpWidget(const MaterialApp(home: Scaffold(bottomNavigationBar: MiniPlayer())));
@@ -525,9 +537,9 @@ void main() {
   }
 
   for (final view in ['album', 'search', 'servers', 'on this device']) {
-    testWidgets('returning from Now Playing restores $view after a resize and track change', (tester) async {
+    Future<void> checkReturn(WidgetTester tester, String destination) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      queueItem(const MediaItem(id: 'one', title: 'First'));
+      queueTracks(directory.tracks.whereType<DidlItem>().take(2));
       if (view == 'servers') {
         services.registry.servers.addAll(List.filled(25, server));
         addTearDown(services.registry.servers.clear);
@@ -545,16 +557,21 @@ void main() {
       final top = tester.getTopLeft(last).dy;
       expect(offset, greaterThan(0));
 
-      await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('First')));
+      final queue = destination == 'Queue';
+      await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text(queue ? 'Queue' : 'First')));
       await tester.pump();
       // A taller viewport during the transition shortens the list's scroll range.
       await tester.binding.setSurfaceSize(const Size(800, 900));
       await tester.pumpAndSettle();
-      expect(find.byType(NowPlayingPage), findsOneWidget);
+      expect(queue ? find.byTooltip('Clear queue') : find.byType(NowPlayingPage), findsOneWidget);
       expect(list.position.pixels, lessThan(offset));
-      services.player.mediaItem.add(const MediaItem(id: 'two', title: 'Second'));
+      services.player.pauseAt(1);
       await tester.pumpAndSettle();
       expect(find.text('Second'), findsOneWidget);
+      if (queue) {
+        expect(find.descendant(of: find.widgetWithText(TrackTile, 'Second'), matching: find.byType(PlayingBars)),
+            findsOneWidget);
+      }
       // The old viewport can still be in use when the pop starts.
       await startBackTransition(tester);
       await tester.binding.setSurfaceSize(null);
@@ -563,10 +580,16 @@ void main() {
       expect(Scrollable.of(tester.element(last)), same(list));
       expect(tester.getTopLeft(last).dy, closeTo(top, 0.1));
       expect(directory.starts, view == 'album' ? [0, 0] : isEmpty);
-    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+    }
+
+    for (final destination in ['Now Playing', 'Queue']) {
+      testWidgets('returning from $destination restores $view after a resize and track change',
+          (tester) => checkReturn(tester, destination),
+          variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+    }
   }
 
-  testWidgets('returning from Now Playing keeps a short album in place across a mini player gap', (tester) async {
+  testWidgets('returning from Queue via Now Playing keeps a short album in place across a mini player gap', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1194, 834));
     for (final pref in [services.serverPlaylists, services.trackArtwork, services.trackDetails.enabled]) {
@@ -578,9 +601,7 @@ void main() {
       ..clear()
       ..addAll(didl([for (var i = 1; i <= 9; i++) track('$i', 'Song $i')], serverUdn: server.udn));
     final player = services.player;
-    player.loadTracks(directory.tracks.cast<DidlItem>());
-    addTearDown(() => player.loadTracks(const []));
-    queueItem(player.queue.value.first);
+    queueTracks(directory.tracks.cast<DidlItem>());
     await browse(tester);
     await tap(tester, 'The album');
     expect(find.text('Select tracks'), findsOneWidget);
@@ -589,15 +610,21 @@ void main() {
     await tester.pumpAndSettle();
     final offset = list.position.pixels;
     expect(offset, greaterThan(0));
+    final lastTile = find.widgetWithText(TrackTile, 'Song 9');
+    final height = tester.getSize(lastTile).height;
     await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('Song 1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Queue'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(lastTile).height, height);
+    await tester.pageBack();
     await tester.pumpAndSettle();
     await startBackTransition(tester);
     player.mediaItem.add(null);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 30));
     expect(list.position.pixels, 0);
-    player.report(1, playing: false);
-    player.mediaItem.add(player.queue.value[1]);
+    player.pauseAt(1);
     await tester.pumpAndSettle();
     expect(list.position.pixels, closeTo(offset, 0.1));
     expect(directory.starts, [0, 0]);
@@ -867,6 +894,7 @@ void main() {
     expect(tester.widget<ListTile>(row(3)).tileColor, primary.withValues(alpha: 0.08));
     expect(find.byIcon(Icons.drag_handle), findsNWidgets(2));
     expect(find.descendant(of: active, matching: find.byIcon(Icons.drag_handle)), findsNothing);
+    expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 40));
 
     await services.trackArtwork.setEnabled(true);
     await tester.pumpAndSettle();
@@ -900,7 +928,7 @@ void main() {
     expect(row(3), findsNothing);
     expect(find.text('Second'), findsOneWidget);
     expect(find.byType(CoverArt), findsNWidgets(2));
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {
     final player = services.player;

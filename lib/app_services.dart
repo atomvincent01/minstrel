@@ -123,6 +123,15 @@ class AppServices with AppPreferences {
   static const _preloadNetwork = EventChannel('org.minstrelplayer/preloadNetwork');
   static const _multicast = MethodChannel('org.minstrelplayer/multicast');
 
+  /// Now Playing reads the same file as browsing and offline playback.
+  static Future<String?> artworkFile(Uri uri) async {
+    final cache = artworkCache;
+    final store = cache.store;
+    if (store == null) return null;
+    await cache.keep(uri);
+    return store.artworkPath(uri);
+  }
+
   static Future<void> init() async {
     final client = http.Client();
     // Music playback: keeps playing in the background and with the screen
@@ -130,6 +139,8 @@ class AppServices with AppPreferences {
     await (await AudioSession.instance).configure(const AudioSessionConfiguration.music());
     final player = await AudioService.init(
       builder: MinstrelAudioHandler.new,
+      artworkFile: artworkFile,
+      queueArtwork: Platform.isAndroid ? carArt : null,
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'org.minstrelplayer.playback',
         androidNotificationChannelName: 'Playback',
@@ -236,6 +247,7 @@ class AppServices with AppPreferences {
 
     artworkCache = ArtworkCache(
       store: cache,
+      proxy: homes.proxy,
       resolveHome: (uri) {
         final id = uri.pathSegments.elementAtOrNull(1);
         return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;

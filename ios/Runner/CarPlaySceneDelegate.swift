@@ -1,25 +1,36 @@
 import CarPlay
 import UIKit
 
-/// The CarPlay screen: Recent and Library tabs over the Dart car library,
+/// The CarPlay screen: Recent, Library and Queue over the Dart car library,
 /// which keeps it to audio. Playback itself is the app's usual Now Playing.
-final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
+  CPNowPlayingTemplateObserver, CPTabBarTemplateDelegate {
   private let bridge = CarPlayBridge.shared
   private var interface: CPInterfaceController?
   private var tabBar: CPTabBarTemplate?
   /// The tab lists, by node id, so they can be refreshed in place.
   private var tabs: [String: CPListTemplate] = [:]
+  private weak var queueList: CPListTemplate?
   private let images = NSCache<NSURL, UIImage>()
+  private var pending: [URL: [CPListItem]] = [:]
+  private var session: URLSession?
 
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController
   ) {
     interface = interfaceController
+    session = URLSession(configuration: .ephemeral)
+    images.countLimit = 120
+    let playing = CPNowPlayingTemplate.shared
+    playing.add(self)
+    playing.upNextTitle = "Queue"
+    playing.isUpNextButtonEnabled = false
     bridge.connected = true
     bridge.onChanged = { [weak self] id in self?.changed(id) }
     bridge.onModes = { [weak self] in self?.showModes() }
     showModes()
     let tabBar = CPTabBarTemplate(templates: [loadingList()])
+    tabBar.delegate = self
     self.tabBar = tabBar
     interfaceController.setRootTemplate(tabBar, animated: false, completion: nil)
     loadTabs()
@@ -28,6 +39,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene, didDisconnectInterfaceController interfaceController: CPInterfaceController
   ) {
+    guard interface === interfaceController else { return }
+    CPNowPlayingTemplate.shared.remove(self)
+    session?.invalidateAndCancel()
+    session = nil
+    pending.removeAll()
+    images.removeAllObjects()
+    queueList = nil
     bridge.connected = false
     bridge.onChanged = nil
     bridge.onModes = nil
@@ -39,28 +57,38 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   private func changed(_ id: String) {
     if id.isEmpty {
       loadTabs()
-    } else if let list = tabs[id] {
-      fill(list, id)
+    } else {
+      if let list = tabs[id], id != "queue" || tabBar?.selectedTemplate === list { fill(list, id) }
+      if id == "queue", let queueList { fill(queueList, id) }
     }
   }
 
   private func loadTabs() {
-    bridge.nodes("roots") { [weak self] roots in
-      guard let self, let tabBar = self.tabBar else { return }
+    bridge.nodes("roots") { [weak self, weak tabBar] roots in
+      guard let self, let tabBar, self.tabBar === tabBar, !roots.isEmpty else { return }
       var tabs: [String: CPListTemplate] = [:]
       let templates = roots.map { root -> CPListTemplate in
         let list = self.tabs[root.id] ?? self.list(for: root)
         list.tabTitle = root.title
-        list.tabImage = UIImage(systemName: root.id == "history" ? "clock" : "music.note.list")
+        let icon = ["history": "clock", "queue": "list.bullet"][root.id] ?? "music.note.list"
+        list.tabImage = UIImage(systemName: icon)
         tabs[root.id] = list
         return list
       }
       let fresh = templates.filter { list in !self.tabs.values.contains { $0 === list } }
       self.tabs = tabs
+      CPNowPlayingTemplate.shared.isUpNextButtonEnabled = tabs["queue"] != nil
       tabBar.updateTemplates(templates)
-      for (id, list) in tabs where fresh.contains(where: { $0 === list }) {
+      for (id, list) in tabs where id != "queue" && fresh.contains(where: { $0 === list }) {
         self.fill(list, id)
       }
+    }
+  }
+
+  // Don't download a long queue's covers just because the car connected.
+  func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectedTemplate: CPTemplate) {
+    if tabBarTemplate === tabBar, let list = tabs["queue"], selectedTemplate === list {
+      fill(list, "queue")
     }
   }
 
@@ -77,8 +105,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   }
 
   private func fill(_ list: CPListTemplate, _ id: String) {
-    bridge.nodes("children", id: id) { [weak self] nodes in
-      guard let self else { return }
+    bridge.nodes("children", id: id, limit: CPListTemplate.maximumItemCount) {
+      [weak self, weak interface, weak list] nodes in
+      guard let self, let list, let interface, self.interface === interface else { return }
       let shown = nodes.prefix(CPListTemplate.maximumItemCount)
       list.emptyViewTitleVariants = [id == "library" ? "No music servers found" : "Nothing here"]
       list.updateSections([CPListSection(items: shown.map(self.item))])
@@ -87,6 +116,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
   private func item(_ node: CarNode) -> CPListItem {
     let item = CPListItem(text: node.title, detailText: node.subtitle)
+    item.isPlaying = node.current
     if node.browsable { item.accessoryType = .disclosureIndicator }
     item.handler = { [weak self] _, completion in
       self?.select(node, completion) ?? completion()
@@ -96,15 +126,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   }
 
   private func select(_ node: CarNode, _ completion: @escaping () -> Void) {
-    guard interface != nil else { return completion() }
+    guard let interface else { return completion() }
     if node.browsable {
       let list = list(for: node)
       fill(list, node.id)
       push(list) { completion() }
     } else if node.playable {
-      bridge.call("play", ["id": node.id]) { [weak self] _ in
+      bridge.call("play", ["id": node.id]) { [weak self, weak interface] _ in
         completion()
-        self?.showNowPlaying()
+        guard let self, let interface, self.interface === interface else { return }
+        self.showNowPlaying()
       }
     } else {
       completion()
@@ -123,9 +154,23 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     CPNowPlayingTemplate.shared.updateNowPlayingButtons(buttons)
   }
 
+  func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+    guard interface?.topTemplate === nowPlayingTemplate, tabs["queue"] != nil else { return }
+    // A tab template cannot also be on the navigation stack.
+    let list = CPListTemplate(title: "Queue", sections: [])
+    queueList = list
+    fill(list, "queue")
+    push(list) {}
+  }
+
   private func showNowPlaying() {
-    guard let interface, interface.topTemplate !== CPNowPlayingTemplate.shared else { return }
-    push(CPNowPlayingTemplate.shared) {}
+    let playing = CPNowPlayingTemplate.shared
+    guard let interface, interface.topTemplate !== playing else { return }
+    if interface.templates.contains(where: { $0 === playing }) {
+      interface.pop(to: playing, animated: true, completion: nil)
+    } else {
+      push(playing) {}
+    }
   }
 
   /// CarPlay lets an audio app stack at most this many templates, the tab
@@ -136,9 +181,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   /// Back skips that level instead of the car closing the app.
   private func push(_ template: CPTemplate, _ completion: @escaping () -> Void) {
     guard let interface else { return completion() }
-    let pushIt = { interface.pushTemplate(template, animated: true) { _, _ in completion() } }
+    let pushIt = { [weak self] in
+      guard self?.interface === interface, interface.templates.count < Self.maxDepth else { return completion() }
+      interface.pushTemplate(template, animated: true) { _, _ in completion() }
+    }
     if interface.templates.count >= Self.maxDepth {
-      interface.popTemplate(animated: false) { _, _ in pushIt() }
+      interface.popTemplate(animated: false) { success, _ in
+        if success { pushIt() } else { completion() }
+      }
     } else {
       pushIt()
     }
@@ -149,12 +199,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       item.setImage(image)
       return
     }
-    URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      guard let self, let data, let image = UIImage(data: data) else { return }
-      let scaled = Self.scaled(image, to: CPListItem.maximumImageSize)
+    guard let session else { return }
+    pending[url, default: []].append(item)
+    guard pending[url]?.count == 1 else { return }
+    let size = CPListItem.maximumImageSize
+    session.dataTask(with: url) { [weak self, weak session] data, _, _ in
+      let scaled = data.flatMap { UIImage(data: $0) }.map { Self.scaled($0, to: size) }
       DispatchQueue.main.async {
+        guard let self, let session, self.session === session,
+              let items = self.pending.removeValue(forKey: url), let scaled else { return }
         self.images.setObject(scaled, forKey: url as NSURL)
-        item.setImage(scaled)
+        for item in items { item.setImage(scaled) }
       }
     }.resume()
   }

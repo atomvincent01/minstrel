@@ -152,6 +152,8 @@ class _Artwork {
 
   _Artwork(this.file, this.bytes, this.checked, this.used, this.lifetime, this.tag, this.modified, this.digest);
 
+  String pathIn(Directory dir) => '${dir.path}/$file';
+
   Map<String, Object?> toJson() => {
         'file': file, 'bytes': bytes, 'checked': checked.millisecondsSinceEpoch,
         'used': used.millisecondsSinceEpoch, 'lifetime': lifetime,
@@ -269,13 +271,16 @@ class CacheStore extends ChangeNotifier {
   @visibleForTesting
   DateTime Function() artworkClock = DateTime.now;
 
+  /// The indexed file for native playback controls after the cover is loaded.
+  String? artworkPath(Uri uri) => _artwork[artworkKeyFor(uri)]?.pathIn(dir);
+
   Future<CachedArtwork?> readArtwork(Uri uri) async {
     if (_artworkGeneration > 0) await _writing;
     final key = artworkKeyFor(uri);
     final art = _artwork[key];
     if (art == null) return null;
     try {
-      final data = await File('${dir.path}/${art.file}').readAsBytes();
+      final data = await File(art.pathIn(dir)).readAsBytes();
       if (data.length == art.bytes) {
         final now = artworkClock();
         // A fresh hit changes eviction order, not the validation deadline.

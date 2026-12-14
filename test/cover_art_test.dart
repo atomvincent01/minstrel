@@ -4,15 +4,22 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/artwork_cache.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
+import 'package:minstrel/car/cache_source.dart';
+import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/car/car_services.dart';
+import 'package:minstrel/car/carplay.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'http_binding.dart';
-import 'library_fixtures.dart' show didl, track;
+import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, didl, track;
 
 // A 50-pixel blue square. Rendering a frame exercises the real image decoder.
 final _png = base64Decode(
@@ -136,12 +143,13 @@ void main() {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     );
 
-    Future<void> restart({int budget = 1024 * 1024}) async {
+    Future<void> restart({int budget = 1024 * 1024, HomeProxy? proxy}) async {
       await artworkCache.store?.flushArtwork();
       store = CacheStore(folder, space: () async => null)..budget = budget;
       await store.load();
       artworkCache = ArtworkCache(
         store: store,
+        proxy: proxy,
         resolveHome: (uri) => uri.pathSegments[1] == 'removed' ? null : uri.replace(port: server.port),
       );
     }
@@ -171,6 +179,68 @@ void main() {
       await until(tester, index.existsSync);
       expect(jsonDecode(index.readAsStringSync()), hasLength(urls.length));
       expect(File('${folder.path}/index.json').existsSync(), isFalse);
+    });
+
+    test('phone, CarPlay, Android Auto and Now Playing share covers across satellite restarts and clears', () async {
+      final proxy = HomeProxy();
+      await proxy.start(port: 0);
+      addTearDown(proxy.close);
+      await restart(proxy: proxy);
+      final uri = url('/h/first/u/server/icon').replace(query: 'key=secret');
+      final player = CarTestPlayer();
+      addTearDown(player.dispose);
+      player.loadTracks(didl([track('1', 'First'), track('2', 'Second', artwork: uri)]).cast<DidlItem>());
+      player.report(1);
+      final menus = CarLibrary(CacheSource(), PhonePlayer(player), MemoryHistory());
+      final modes = ValueNotifier(false);
+      addTearDown(modes.dispose);
+      const channel = MethodChannel('org.minstrelplayer/carplay');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() {
+        channel.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      await CarPlayBridge(menus, player, modes).start();
+      const call = MethodCall('children', {'id': CarLibrary.queue, 'limit': 1});
+      final result = await messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(call), null);
+      final row = (channel.codec.decodeEnvelope(result!) as List).single as Map;
+      expect(row['title'], 'Second');
+      expect(row['current'], isTrue);
+      final car = Uri.parse(row['art'] as String);
+      final android = carMediaItem((await menus.children(CarLibrary.queue)).last).artUri!;
+      expect(android.scheme, 'content');
+      expect(android.queryParameters['u'], car.toString());
+      expect(car.host, '127.0.0.1');
+      expect(car.toString(), isNot(contains('secret')));
+      expect(requests, isEmpty);
+      final thumbnail = http.get(car);
+      final playing = AppServices.artworkFile(uri);
+      expect(await read(uri), _png);
+      final response = await thumbnail;
+      expect(response.statusCode, 200);
+      expect(response.headers['content-type'], startsWith('image/png'));
+      expect(response.bodyBytes.take(8), _png.take(8));
+      final file = await images().single;
+      expect(await playing, file.path);
+      expect(methods, ['GET']);
+
+      await restart(proxy: proxy);
+      final moved = uri.replace(port: 1);
+      final again = artworkCache.carUrl(moved)!;
+      replies[uri.path] = [503];
+      expect((await http.get(again)).bodyBytes, response.bodyBytes);
+      expect(await AppServices.artworkFile(moved), file.path);
+      expect(methods, ['GET']);
+      await store.clear();
+      expect((await http.get(again)).statusCode, 404);
+      expect(store.artworkPath(moved), isNull);
+      expect(methods, ['GET']);
+      final fresh = artworkCache.carUrl(moved)!;
+      expect(fresh, isNot(again));
+      replies.remove(uri.path);
+      expect((await http.get(fresh)).statusCode, 200);
+      expect(methods, ['GET', 'GET']);
     });
 
     test('reuses one download across sizes, restarts and proxy ports, keeping homes and queries separate', () async {

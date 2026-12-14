@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'library_fixtures.dart';
@@ -50,32 +51,9 @@ class FakeSource implements CarSource {
       (tree[containerId] ?? const []).whereType<DidlItem>().where((i) => i.isAudio).toList();
 }
 
-class FakePlayer implements CarPlayer {
-  List<String> played = const [];
-  int start = -1;
-  bool resumed = false;
-
-  @override
-  Future<void> playItems(List<DidlItem> items, int start) async {
-    played = [for (final i in items) i.title];
-    this.start = start;
-  }
-
-  @override
-  Future<bool> resume() async => resumed = true;
-}
-
-class MemoryHistory implements CarHistoryStore {
-  List<String> entries = [];
-  @override
-  List<String> load() => entries;
-  @override
-  Future<void> save(List<String> e) async => entries = e;
-}
-
 void main() {
   late FakeSource source;
-  late FakePlayer player;
+  late CarTestPlayer player;
   late MemoryHistory history;
   late CarLibrary car;
   late ValueNotifier<bool> wholeList;
@@ -94,11 +72,12 @@ void main() {
         track('t3', 'Allegro'),
       ]),
     });
-    player = FakePlayer();
+    player = CarTestPlayer();
+    addTearDown(player.dispose);
     history = MemoryHistory();
     wholeList = ValueNotifier(false);
     addTearDown(wholeList.dispose);
-    car = CarLibrary(source, player, history)..playFromHereOnTap = wholeList;
+    car = CarLibrary(source, PhonePlayer(player), history)..playFromHereOnTap = wholeList;
   });
 
   test('top level is the library, plus Recent once something was played', () async {
@@ -107,6 +86,64 @@ void main() {
     expect(servers.single.title, 'MinimServer');
     expect(servers.single.subtitle, 'via Home');
     expect(servers.single.browsable, isTrue);
+  });
+
+  test('Queue follows the live list and current occurrence even when the network is down', () async {
+    final seen = <String>[];
+    car.changed.listen(seen.add);
+    source.failWith = const SocketException('No network');
+    final tracks = source.tree['pastorale']!.whereType<DidlItem>().where((t) => t.isAudio);
+    player.loadTracks(tracks);
+    player.report(0);
+    await pumpEventQueue();
+    expect(seen, [CarLibrary.top, CarLibrary.queue]);
+    final tab = car.roots().last;
+    expect(tab.title, 'Queue');
+    expect(tab.browsable, isTrue);
+    expect(tab.playable, isFalse);
+    final rows = await car.children(tab.id);
+    expect(rows.map((n) => n.title), player.played);
+    expect(rows.every((n) => n.playable && !n.browsable), isTrue);
+    expect(rows.first.subtitle, tracks.first.artistAndAlbum);
+    expect(rows.first.art, tracks.first.albumArt);
+    expect(rows.map((n) => n.current), [true, false, false]);
+
+    seen.clear();
+    player.report(0, playing: false);
+    player.queue.add(player.queue.value); // Android Auto reconnected.
+    await pumpEventQueue();
+    expect(seen, isEmpty);
+    player.report(2);
+    await pumpEventQueue();
+    expect(seen, [CarLibrary.queue]);
+    expect((await car.children(tab.id)).map((n) => n.current), [false, false, true]);
+
+    player.loadTracks(tracks.toList().reversed);
+    await pumpEventQueue();
+    expect(seen, [CarLibrary.queue, CarLibrary.queue], reason: 'replacement at the same position');
+    seen.clear();
+    player.loadTracks(const []);
+    await pumpEventQueue();
+    expect(seen, [CarLibrary.top, CarLibrary.queue]);
+    expect(car.roots().map((n) => n.id), [CarLibrary.library]);
+    expect(await car.children(tab.id), isEmpty);
+  });
+
+  test('Queue centers a short CarPlay list but respects absolute Android Auto pages', () async {
+    final track = source.tree['pastorale']!.first as DidlItem;
+    player.loadTracks(List.filled(CarLibrary.maxItems + 10, track));
+    player.report(CarLibrary.maxItems + 4);
+    final window = await car.children(CarLibrary.queue, pageSize: 5);
+    expect(window.map((n) => n.current), [false, false, true, false, false]);
+    expect(window.map((n) => n.id).toSet(), hasLength(5));
+    expect(await car.children(CarLibrary.queue), hasLength(CarLibrary.maxItems));
+    expect(await car.children(CarLibrary.queue, page: 1, pageSize: CarLibrary.maxItems - 1), hasLength(1));
+    expect(await car.children(CarLibrary.queue, page: 1, pageSize: CarLibrary.maxItems), isEmpty);
+    player.report(3);
+    final page = await car.children(CarLibrary.queue, page: 1, pageSize: 2);
+    expect(page.map((n) => n.current), [false, true]);
+    player.report(player.entries.length - 1);
+    expect((await car.children(CarLibrary.queue, pageSize: 3)).map((n) => n.current), [false, false, true]);
   });
 
   test('browsing shows audio only', () async {
@@ -187,7 +224,7 @@ void main() {
     expect(player.played, album.map((t) => t.title));
     expect(player.start, 1);
 
-    expect(car.roots().map((n) => n.id), [CarLibrary.history, CarLibrary.library]);
+    expect(car.roots().map((n) => n.id), [CarLibrary.history, CarLibrary.library, CarLibrary.queue]);
     final recent = await car.children(CarLibrary.history);
     expect(recent.single.title, 'Album');
     expect(recent.single.browsable, isTrue);

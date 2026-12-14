@@ -1,6 +1,7 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
@@ -65,6 +66,29 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
     await playbackState.close();
     await queue.close();
   }
+}
+
+class CarTestPlayer extends LibraryTestPlayer {
+  List<String> get played => [for (final entry in entries) entry.item.title];
+  int? get start => playbackState.value.queueIndex;
+  bool resumed = false;
+
+  @override
+  Future<void> playItems(List<DidlItem> items, int start) async {
+    loadTracks(items);
+    report(start);
+  }
+
+  @override
+  Future<void> play() async => resumed = true;
+}
+
+class MemoryHistory implements CarHistoryStore {
+  List<String> entries = [];
+  @override
+  List<String> load() => entries;
+  @override
+  Future<void> save(List<String> e) async => entries = e;
 }
 
 String container(String id, String title, {String cls = 'object.container.album.musicAlbum', String tags = ''}) =>

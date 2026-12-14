@@ -604,24 +604,16 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       }
       _unshuffled = u..insertAll(pos, r.entries);
     }
-    _setEntries([..._entries]..insertAll(at, r.entries));
-    if (_loaded) {
-      await _output.insert(at, r.entries);
-    } else if (at <= _pendingIndex) {
-      _pendingIndex += r.entries.length;
-    }
+    _setEntries([..._entries]..insertAll(at, r.entries), keepPending: true);
+    if (_loaded) await _output.insert(at, r.entries);
     return r.entries.length;
   }
 
   @override
   Future<void> removeQueueItemAt(int index) async {
     if (index < 0 || index >= _entries.length) return;
-    _setEntries([..._entries]..removeAt(index));
-    if (_loaded) {
-      await _output.removeAt(index);
-    } else if (index < _pendingIndex || _pendingIndex >= _entries.length) {
-      _pendingIndex--;
-    }
+    _setEntries([..._entries]..removeAt(index), keepPending: true);
+    if (_loaded) await _output.removeAt(index);
     if (_entries.isEmpty) await clearQueue();
   }
 
@@ -660,13 +652,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     to = to.clamp(0, _entries.length - 1);
     final list = [..._entries];
     list.insert(to, list.removeAt(from));
-    _setEntries(list);
-    if (_loaded) {
-      await _output.move(from, to);
-    } else {
-      if (from < _pendingIndex) _pendingIndex--;
-      if (to <= _pendingIndex) _pendingIndex++;
-    }
+    _setEntries(list, keepPending: true);
+    if (_loaded) await _output.move(from, to);
   }
 
   Future<void> clearQueue() async {
@@ -718,7 +705,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     return _Resolved(entries, index, unplayable, needRelay);
   }
 
-  void _setEntries(List<QueueEntry> entries) {
+  void _setEntries(List<QueueEntry> entries, {bool keepPending = false}) {
+    final pending = keepPending && hasPendingQueue ? _currentEntry : null;
     _entries = entries;
     // Entries are made anew when moving to another output; the order to
     // go back to follows them, and loses what was removed.
@@ -728,6 +716,15 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     relay?.setQueue(entries);
     queue.add([for (final e in entries) _mediaItem(e)]);
     _saveSoon();
+    // A restored queue has no output reporting the new position after an
+    // edit. Follow the same occurrence or the next row if it was removed.
+    if (pending != null) {
+      final index = entries.indexOf(pending);
+      if (index == _pendingIndex) return;
+      _pendingIndex = index >= 0 ? index : math.min(_pendingIndex, entries.length - 1);
+      if (index < 0) _pendingPosition = Duration.zero;
+      _publish(_output.state, refreshItem: index < 0);
+    }
   }
 
   /// Moves playback to [next], carrying over the queue and position.
