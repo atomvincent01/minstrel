@@ -19,6 +19,7 @@ class RendererOutput implements Output {
   DateTime _statusAt = DateTime.now();
 
   RendererOutput(this.renderer) {
+    volumeOff.addListener(_volumeOffChanged);
     unawaited(readVolume());
   }
 
@@ -278,31 +279,88 @@ class RendererOutput implements Output {
   @override
   Future<void> skipTo(int index) async => _session?.skipTo(index);
 
-  /// The renderer's volume, 0 to 100; null until read, or if it has no
-  /// volume control. The Now Playing slider and, on Android, the side
-  /// buttons both change it. Not disposed with the output: listeners may
-  /// still be detaching.
+  /// Renderers whose volume control the user turned off, by UDN: their
+  /// slider is hidden and the phone's buttons leave their volume alone.
+  /// Loaded from and saved to preferences by the app.
+  static final volumeOff = ValueNotifier<Set<String>>(const {});
+
+  bool get _volumeOff => volumeOff.value.contains(id);
+
+  void _volumeOffChanged() {
+    if (_volumeOff) {
+      volume.value = null;
+      _level = null;
+    } else if (volume.value == null) {
+      unawaited(readVolume());
+    }
+  }
+
+  /// The renderer's volume as a share of its range, 0 to 100; null until
+  /// read, or if it has no volume control, a fixed volume, or the user
+  /// turned volume control off for it. The Now Playing slider and the
+  /// phone's buttons both change it. Not disposed with the output:
+  /// listeners may still be detaching.
   final volume = ValueNotifier<int?>(null);
+
+  /// The same volume on the renderer's own scale, as its display shows it.
+  int? get volumeLevel => _level;
+  int? _level;
+
+  /// Where the renderer applies no gain (0 dB), as a share of its range;
+  /// only OpenHome renderers report it. At that level a renderer with
+  /// digital volume passes the samples unchanged.
+  int? get unity => _unity == null ? null : _percentOf(_unity!);
+  int? _unity;
+
+  /// Whether the volume sits at [unity].
+  bool get atUnity => _unity != null && _level == _unity;
+  VolumeRange _range = (min: 0, max: 100);
   int? _volumeToSend;
   bool _sendingVolume = false;
 
+  int _percentOf(int level) => _range.max == _range.min
+      ? 0
+      : ((level - _range.min) * 100 / (_range.max - _range.min)).round().clamp(0, 100);
+  int _levelOf(int percent) =>
+      (_range.min + percent * (_range.max - _range.min) / 100).round().clamp(_range.min, _range.max);
+
   Future<void> readVolume() async {
+    if (_volumeOff) return;
     try {
+      final range = await renderer.volumeRange();
+      _range = range;
+      _unity = renderer.volumeUnity;
+      // A single-point range: the renderer's volume is fixed.
+      if (range.min == range.max) {
+        volume.value = null;
+        return;
+      }
       final v = await renderer.volume();
       // A change being sent is newer than what the renderer reports.
-      if (v != null && !_sendingVolume) volume.value = v.clamp(0, 100);
+      if (v == null || _sendingVolume || _volumeOff) return;
+      final level = v.clamp(range.min, range.max);
+      _level = level;
+      volume.value = _percentOf(level);
     } on Object {
       // No volume control; the slider stays hidden.
     }
   }
 
-  /// Sets the volume. While one request is out, newer values replace each
-  /// other, so a quick run of changes sends only the last.
-  void setVolume(int v) {
-    v = v.clamp(0, 100);
-    if (v == volume.value) return;
-    volume.value = v;
-    _volumeToSend = v;
+  /// Sets the volume, 0 to 100 of the renderer's range. While one request
+  /// is out, newer values replace each other, so a quick run of changes
+  /// sends only the last. Does nothing while the volume is unknown, fixed
+  /// or turned off.
+  void setVolume(int percent) {
+    percent = percent.clamp(0, 100);
+    _apply(percent, _levelOf(percent));
+  }
+
+  void _apply(int percent, int level) {
+    if (volume.value == null || _volumeOff) return;
+    volume.value = percent;
+    if (level == _level) return;
+    _level = level;
+    _volumeToSend = level;
     if (!_sendingVolume) unawaited(_sendVolume());
   }
 
@@ -327,11 +385,14 @@ class RendererOutput implements Output {
   /// phone's own volume, so steps follow the slider's curve.
   void stepVolume(int direction) {
     final v = volume.value;
-    if (v == null) return;
-    var next = sliderToVolume((volumeToSlider(v) + direction / 16).clamp(0, 1));
-    // Near zero the curve is flat; still move.
-    if (next == v) next = v + direction.sign;
-    setVolume(next);
+    final current = _level;
+    if (v == null || current == null) return;
+    final next = sliderToVolume((volumeToSlider(v) + direction / 16).clamp(0, 1));
+    var level = _levelOf(next);
+    // Near zero the curve is flat, and a short scale has few levels; still
+    // move by one.
+    if (level == current) level = (current + direction.sign).clamp(_range.min, _range.max);
+    _apply(level == _levelOf(next) ? next : _percentOf(level), level);
   }
 
   /// Amplifiers are usually loud enough at 10 to 30, so the slider follows
@@ -342,6 +403,7 @@ class RendererOutput implements Output {
 
   @override
   Future<void> dispose() async {
+    volumeOff.removeListener(_volumeOffChanged);
     _tick?.cancel();
     await _sub?.cancel();
     await _session?.dispose();

@@ -5,6 +5,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../demo/demo_music.dart';
+import '../playback/renderer_output.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import 'offline_page.dart';
@@ -201,6 +202,7 @@ class _ServersPageState extends State<ServersPage> {
                   if (r.device.manufacturer != null) r.device.manufacturer!,
                   r.device.location.host,
                 ].join(' · '),
+                renderer: true,
               ),
           ],
         ),
@@ -286,18 +288,46 @@ class _OutputTile extends StatelessWidget {
   final IconData icon;
   final String? detail;
 
-  const _OutputTile({required this.id, required this.name, required this.icon, this.detail});
+  /// A network player, with a menu of its own settings.
+  final bool renderer;
+
+  const _OutputTile({
+    required this.id,
+    required this.name,
+    required this.icon,
+    this.detail,
+    this.renderer = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final app = AppServices.instance;
     return ListenableBuilder(
-      listenable: app.player.outputListenable,
+      listenable: Listenable.merge([app.player.outputListenable, RendererOutput.volumeOff]),
       builder: (context, _) => ListTile(
         leading: Icon(icon),
         title: Text(name),
         subtitle: detail == null ? null : Text(detail!),
-        trailing: app.player.output.id == id ? const Icon(Icons.check) : null,
+        trailing: !renderer
+            ? (app.player.output.id == id ? const Icon(Icons.check) : null)
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (app.player.output.id == id) const Icon(Icons.check),
+                  PopupMenuButton<void>(
+                    tooltip: 'More',
+                    itemBuilder: (context) => [
+                      // Off for a player at a fixed level: no slider, and
+                      // the phone's buttons leave its volume alone.
+                      CheckedPopupMenuItem(
+                        checked: app.volumeControl(id),
+                        onTap: () => unawaited(app.setVolumeControl(id, !app.volumeControl(id))),
+                        child: const Text('Volume control'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
         onTap: () async {
           final out = app.outputFor(id);
           if (out != null) await switchOutputAsking(context, out);

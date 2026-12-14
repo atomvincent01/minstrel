@@ -9,6 +9,9 @@ import 'soap.dart';
 import 'upnp_time.dart';
 import 'xml_util.dart';
 
+/// A renderer's volume scale. When [min] equals [max] the volume is fixed.
+typedef VolumeRange = ({int min, int max});
+
 typedef PlaylistDestination = ({DidlContainer folder, List<DidlContainer> ancestors, bool canCreate});
 
 class BrowseResult {
@@ -604,6 +607,25 @@ class RenderingControl {
 
   Future<int?> volume() async => int.tryParse((await _call('GetVolume'))['CurrentVolume'] ?? '');
   Future<void> setVolume(int v) => _call('SetVolume', {'DesiredVolume': v});
+
+  /// The range the `Volume` state variable declares in a service
+  /// description, or null if it declares none. Many renderers use 0 to
+  /// 100, but not all: a Cambridge CXNv2 goes from 0 to 30.
+  static VolumeRange? volumeRangeIn(String scpd) {
+    try {
+      final doc = XmlDocument.parse(scpd);
+      for (final v in doc.rootElement.descendants$('stateVariable')) {
+        if (v.childText('name')?.trim() != 'Volume') continue;
+        final range = v.child('allowedValueRange');
+        final min = int.tryParse(range?.childText('minimum')?.trim() ?? '');
+        final max = int.tryParse(range?.childText('maximum')?.trim() ?? '');
+        return min == null || max == null || max < min ? null : (min: min, max: max);
+      }
+    } on Object {
+      // Unreadable; the caller falls back to 0 to 100.
+    }
+    return null;
+  }
   Future<bool> mute() async => (await _call('GetMute'))['CurrentMute'] == '1';
   Future<void> setMute(bool m) => _call('SetMute', {'DesiredMute': m ? '1' : '0'});
 }
