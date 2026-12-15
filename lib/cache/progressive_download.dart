@@ -42,6 +42,7 @@ class ProgressiveDownload {
   String? get mimeType => part.mimeType;
   int? get length => part.length;
   bool _playing = false;
+  Completer<bool>? _promoted;
   bool _suspended = false;
   late final Future<bool> kept;
 
@@ -53,9 +54,15 @@ class ProgressiveDownload {
   bool get playing => _playing;
   bool get suspended => _suspended;
 
+  /// A handoff frees the preload worker while the same writer keeps playing.
+  Future<bool> get keptOrPromoted => playing
+      ? Future.value(true)
+      : Future.any([kept, (_promoted ??= Completer<bool>()).future]);
+
   void promote() {
     if (_playing) return;
     _playing = true;
+    _promoted?.complete(true);
     retryNow();
   }
 
@@ -141,6 +148,7 @@ class ProgressiveDownload {
   Future<bool> write({
     Future<void> Function(PartialTrack)? remember,
     Future<bool> Function()? confirmMissing,
+    void Function()? onInterrupted,
   }) async {
     RandomAccessFile? writer;
     try {
@@ -269,6 +277,7 @@ class ProgressiveDownload {
         if (part.digest != null && part.bytes > 0 && _seek == null) _verifyFrom ??= part.endAt(0);
         if (_suspended || _seek != null) continue;
         if (cancelled) return false;
+        if (playing) onInterrupted?.call();
         if (part.bytes > before) delay = const Duration(milliseconds: 500);
         _retry = Completer<void>();
         await _retry!.future.timeout(delay, onTimeout: () {});

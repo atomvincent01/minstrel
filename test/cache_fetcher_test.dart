@@ -543,11 +543,28 @@ void main() {
       await response.flush();
     }
 
+    Future<Socket> prefixSocket(HttpResponse response) async {
+      response.contentLength = 6;
+      final socket = await response.detachSocket();
+      socket.add([1, 2, 3]);
+      await socket.flush();
+      return socket;
+    }
+
     Future<void> tail(HttpResponse response) async {
       response.statusCode = HttpStatus.partialContent;
       response.headers.set('content-range', 'bytes 3-5/6');
       response.add([4, 5, 6]);
       await response.close();
+    }
+
+    // Wait for the writer, not merely the server's socket flush.
+    Future<File> savedPrefix(QueueEntry entry) async {
+      final key = CacheStore.keyFor(entry.resource.uri)!;
+      while (store.partial(key)?.bytes != 3) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      return store.partial(key)!.file;
     }
 
     Future<List<int>> readRange(QueuedAudioSource source, int start, int end) async {
@@ -711,11 +728,7 @@ void main() {
         final response = request.response;
         response.headers.set('etag', '"same"');
         if (requests.length == 1) {
-          response.contentLength = 6;
-          final socket = await response.detachSocket();
-          socket.add([1, 2, 3]);
-          await socket.flush();
-          socket.destroy();
+          (await prefixSocket(response)).destroy();
         } else if (requests.length <= 5) {
           response.statusCode = requests.length.isEven ? 503 : 504;
           await response.close();
@@ -930,6 +943,110 @@ void main() {
       expect(store.bytes, 0);
     });
 
+    test('a native reader occupies the extra slot and its handoff resets the reserve', () async {
+      final next = local('next.flac');
+      final later = local('later.flac');
+      final paths = <String>[];
+      server.listen((request) async {
+        paths.add(request.uri.path);
+        await prefix(request.response);
+      });
+      fetcher.parallelDownloads = true;
+      fetcher.current(track);
+      final first = (await fetcher.open(track))!;
+      fetcher.playbackReserve = const Duration(seconds: 30);
+      fetcher.preload([next, later]);
+      await savedPrefix(next);
+      final prepared = (await fetcher.open(next))!;
+      await fetcher.pump();
+      expect(paths, ['/playing.flac', '/next.flac']);
+      fetcher.current(next);
+      fetcher.preload([later]);
+      await fetcher.pump();
+      expect(first.cancelled, isTrue);
+      expect(prepared.cancelled, isFalse);
+      expect(paths, ['/playing.flac', '/next.flac']);
+      fetcher.current(null);
+      await fetcher.saved;
+      expect(fetcher.hasWorkInFlight, isFalse);
+    });
+
+    for (final cause in ['shrinking reserve', 'disabled', 'manual request', 'interruption']) {
+      test('one adaptive preload yields to $cause and reuses its prefix', () async {
+        final next = local('next.flac');
+        final manual = local('manual.flac');
+        final paths = <String>[];
+        final working = <bool>[];
+        fetcher.addListener(() {
+          if (working.lastOrNull != fetcher.hasWorkInFlight) working.add(fetcher.hasWorkInFlight);
+        });
+        late Socket socket;
+        server.listen((request) async {
+          final response = request.response;
+          final path = request.uri.path;
+          paths.add(path);
+          response.headers.set('etag', '"same"');
+          if (path == '/playing.flac') {
+            if (request.headers.value('range') != null) return tail(response);
+            socket = await prefixSocket(response);
+          } else if (path == '/next.flac') {
+            if (request.headers.value('range') == null) return prefix(response);
+            expect(request.headers.value('range'), 'bytes=3-');
+            return tail(response);
+          } else {
+            response.add([7, 8, 9]);
+            await response.close();
+          }
+        });
+        fetcher.parallelDownloads = true;
+        fetcher.preload([track]);
+        await savedPrefix(track);
+        addTearDown(() => socket.destroy());
+        fetcher.current(track);
+        final playing = (await fetcher.open(track))!;
+        fetcher.preload([next, local('later.flac')]);
+        fetcher.playbackReserve = const Duration(seconds: 20);
+        await fetcher.pump();
+        expect(paths, ['/playing.flac']);
+        fetcher.playbackReserve = const Duration(seconds: 24);
+        final file = await savedPrefix(next);
+        expect(paths, ['/playing.flac', '/next.flac']);
+        switch (cause) {
+          case 'manual request':
+            fetcher.request([manual.item], pin: true);
+          case 'interruption':
+            socket.destroy();
+            expect(await playing.kept, isTrue);
+          default:
+            if (cause == 'disabled') {
+              fetcher.parallelDownloads = false;
+            } else {
+              fetcher.playbackReserve = const Duration(seconds: 21);
+              fetcher.playbackReserve = const Duration(seconds: 19);
+            }
+            await fetcher.pump();
+            expect(await file.readAsBytes(), [1, 2, 3]);
+            expect(paths, ['/playing.flac', '/next.flac']);
+            fetcher.parallelDownloads = true;
+            fetcher.playbackReserve = const Duration(seconds: 25);
+        }
+        await fetcher.pump();
+        expect(paths, [
+          '/playing.flac', '/next.flac',
+          if (cause == 'manual request') '/manual.flac',
+          if (cause == 'interruption') '/playing.flac',
+          '/next.flac', '/later.flac',
+        ]);
+        final kept = store.entry(CacheStore.keyFor(next.resource.uri)!)!;
+        expect(await store.fileOf(kept).readAsBytes(), [1, 2, 3, 4, 5, 6]);
+        expect(playing.cancelled, isFalse);
+        fetcher.current(null);
+        await fetcher.saved;
+        expect(working.first, isTrue);
+        expect(working.last, isFalse);
+      });
+    }
+
     for (final replace in [false, true]) {
       test('offline preload keeps the prefix until the next eligible window (replace: $replace)', () async {
         final requests = <String?>[];
@@ -949,13 +1066,9 @@ void main() {
         });
         fetcher.preload([track]);
         await started.future;
-        // Wait for the writer, not merely the server's socket flush.
-        final key = CacheStore.keyFor(track.resource.uri)!;
-        while (store.partial(key)?.bytes != 3) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-        final tmp = store.partial(key)!.file;
+        final tmp = await savedPrefix(track);
         fetcher.allowPreload = false;
+        expect(fetcher.hasWorkInFlight, isFalse);
         await Future<void>.delayed(const Duration(milliseconds: 600));
         expect(requests, [null]);
         expect(store.bytes, 3);

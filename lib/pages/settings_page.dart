@@ -191,6 +191,36 @@ class TrackDetailsSettings extends StatelessWidget {
       );
 }
 
+class DownloadSettings extends StatelessWidget {
+  final AppPreferences preferences;
+  final bool preloading;
+
+  const DownloadSettings({super.key, required this.preferences, required this.preloading});
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        if (preloading) ...[
+          PreferenceSwitch(
+            preference: preferences.preloadCellular,
+            title: 'Also preload on cellular',
+            subtitle: 'This can use a lot of mobile data, especially with lossless music.',
+          ),
+          PreferenceSwitch(
+            preference: preferences.parallelDownloads,
+            title: 'Parallel downloads',
+            subtitle: 'Preload the next track while the current one downloads. '
+                'Playback takes priority if the connection slows.',
+          ),
+        ],
+        PreferenceSwitch(
+          preference: preferences.backgroundDownloads,
+          title: 'Continue downloads in background',
+          subtitle: 'Keep downloading when you leave the app or disconnect from your car. '
+              'Your phone may limit how long downloads can run.',
+        ),
+      ]);
+}
+
 /// Music kept on this phone, so it plays away from home and when home
 /// can't be reached.
 class _OfflineCache extends StatefulWidget {
@@ -271,12 +301,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
               },
             ),
           ),
-          if (_app.preloadTracks > 0)
-            PreferenceSwitch(
-              preference: _app.preloadCellular,
-              title: 'Also preload on cellular',
-              subtitle: 'This can use a lot of mobile data, especially with lossless music.',
-            ),
+          DownloadSettings(preferences: _app, preloading: _app.preloadTracks > 0),
         ],
         ListTile(
           title: Text(on ? 'Room for music and artwork' : 'Room for artwork'),

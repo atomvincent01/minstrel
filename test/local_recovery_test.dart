@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -28,6 +29,10 @@ class _Player extends Fake implements AudioPlayer {
   Duration position = Duration.zero;
   @override
   Duration bufferedPosition = Duration.zero;
+  @override
+  Stream<Duration> get bufferedPositionStream => _events.map((_) => bufferedPosition);
+  @override
+  Stream<SequenceState> get sequenceStateStream => _events.map((_) => sequenceState);
   @override
   SequenceState get sequenceState => SequenceState(
         sequence: audioSources.cast<IndexedAudioSource>(),
@@ -113,6 +118,34 @@ void main() {
     }
     player.loads.clear();
     return (player, output);
+  }
+
+  for (final granted in [false, true]) {
+    test('a car pause can only keep the existing window with a grant ($granted)', () async {
+      final player = _Player()..bufferedPosition = const Duration(seconds: 30);
+      final output = LocalOutput(player: player)
+        ..sourceFor = ((entry) => entry.resource)
+        ..preloadClient = MockClient((_) => throw StateError('Unexpected HTTP request'));
+      final background = ValueNotifier(granted);
+      final windows = <List<QueueEntry>>[];
+      final sub = output.upcoming(3, background: background).listen(windows.add);
+      await output.load(entries, 0, play: false);
+      player.report(ProcessingState.ready);
+      await pumpEventQueue();
+      expect(windows.last, isEmpty);
+      player.report(ProcessingState.ready, active: true);
+      await pumpEventQueue();
+      expect(windows.last, [entries[1]]);
+      await output.pause();
+      await pumpEventQueue();
+      expect(windows.last, granted ? [entries[1]] : isEmpty);
+      await output.skipTo(1);
+      await pumpEventQueue();
+      expect(windows.last, isEmpty);
+      await sub.cancel();
+      background.dispose();
+      await output.dispose();
+    }, timeout: const Timeout(Duration(seconds: 10)));
   }
 
   testWidgets('a slow first load gets 30 seconds even at a saved position', (tester) async {

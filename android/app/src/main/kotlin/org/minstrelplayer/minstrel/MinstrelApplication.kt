@@ -34,6 +34,8 @@ import java.net.Inet4Address
  */
 class MinstrelApplication : Application() {
     private var multicastLock: WifiManager.MulticastLock? = null
+    internal lateinit var backgroundDownloads: BackgroundDownloadService.Controller
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -71,6 +73,7 @@ class MinstrelApplication : Application() {
         carConnectionChannel(engine.dartExecutor.binaryMessenger)
         volumeChannels(engine.dartExecutor.binaryMessenger)
         storageChannel(engine.dartExecutor.binaryMessenger)
+        backgroundDownloads = BackgroundDownloadService.Controller(this, engine.dartExecutor.binaryMessenger)
         EventChannel(engine.dartExecutor.binaryMessenger, "org.minstrelplayer/preloadNetwork")
             .setStreamHandler(PreloadNetwork(this))
         // Channels first, then Dart: main() asks for the lock straight away.
