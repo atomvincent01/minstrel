@@ -24,6 +24,19 @@ class NowPlayingPage extends StatelessWidget {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
+        title: ListenableBuilder(
+          listenable: Listenable.merge([player.outputListenable, player.localOutput.playingFromCache]),
+          builder: (context, _) {
+            final cached = player.localOutput.playingFromCache.value;
+            if (!player.output.isLocal || cached == null) return const SizedBox.shrink();
+            return Text(
+              cached ? 'Play from cache' : 'Play from internet',
+              style: theme.textTheme.labelLarge,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            );
+          },
+        ),
         actions: [
           StreamBuilder<PlaybackState>(
             stream: player.playbackState,

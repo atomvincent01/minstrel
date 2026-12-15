@@ -21,6 +21,7 @@ class FakeLaunchpad {
   final audio = Uint8List.fromList(List.generate(1 << 20, (i) => (i * 7) & 0xff));
   final requests = <HttpRequest>[];
   int dropsLeft = 0;
+  bool rejectResume = false;
   int stallsLeft = 0;
   bool stallInfo = false;
   String? nextResumeProfile;
@@ -91,6 +92,10 @@ class FakeLaunchpad {
       final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(req.headers.value('range') ?? '');
       if (m != null) {
         start = int.parse(m[1]!);
+        if (rejectResume && req.headers.value('if-range') != null) {
+          res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          return res.close();
+        }
         if (m[2]!.isNotEmpty) end = int.parse(m[2]!);
         res.statusCode = 206;
         res.headers.set('content-range', 'bytes $start-$end/${audio.length}');
@@ -263,6 +268,16 @@ void main() {
       expect(got.length, lp.audio.length);
       expect(got, lp.audio);
       expect(ranges(), ['bytes=300000-1048575', 'bytes=600000-1048575']);
+    });
+
+    test('a direct resume rejected with 416 replays only the remaining requested bytes', () async {
+      lp.dropsLeft = 1;
+      lp.rejectResume = true;
+      final got = await download('a.flac', range: 'bytes=100-500099');
+      expect(got, lp.audio.sublist(100, 500100));
+      expect(ranges(), ['bytes=100-500099', 'bytes=300100-500099']);
+      expect(lp.requests.last.headers.value('range'), isNull);
+      expect(lp.requests.last.headers.value('if-range'), isNull);
     });
 
     test('resumes a silent connection within the requested range', () async {

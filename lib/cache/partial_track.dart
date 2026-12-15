@@ -10,6 +10,9 @@ class PartialTrack {
   int? writingFrom;
   int? length;
   String? tag;
+  String? digest;
+  bool get canResume => profile == null && (tag != null || digest != null);
+  String? owner;
   String? profile;
   String? mimeType;
   void Function()? cancelWriter;
@@ -54,6 +57,8 @@ class PartialTrack {
       'ranges': [for (final (a, b) in _ranges) [a, b]],
     },
     if (tag != null) 'tag': tag,
+    if (digest != null) 'digest': digest,
+    if (owner != null) 'owner': owner,
     if (profile != null) 'profile': profile,
     if (mimeType != null) 'mime': mimeType,
   };
@@ -71,8 +76,14 @@ class PartialTrack {
     final part = PartialTrack(file)
       ..length = length as int?
       ..tag = row['tag'] as String?
+      ..digest = row['digest'] as String?
+      ..owner = row['owner'] as String?
       ..profile = row['profile'] as String?
       ..mimeType = row['mime'] as String?;
+    if (part.profile != null) {
+      part.tag = null;
+      part.digest = null;
+    }
     if (row.containsKey('ranges') || row.containsKey('writingFrom')) {
       final from = row['writingFrom'];
       final ranges = row['ranges'];

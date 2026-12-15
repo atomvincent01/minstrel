@@ -37,10 +37,33 @@ class LocalOutput implements Output {
             : pos,
         duration: dur,
       ),
-    ).listen((state) {
-      _states.add(state);
+    ).listen(_publish, onError: _reportError);
+  }
+
+  /// Null until the current track's source is known.
+  final playingFromCache = ValueNotifier<bool?>(null);
+
+  void _publish([OutputState? next]) {
+    if (_states.isClosed) return;
+    // A request can finish after a skip or while preparing the next track.
+    // Only the player's current source can change the label or end recovery.
+    final source = _player.sequenceState.currentSource;
+    playingFromCache.value = switch (source) {
+      QueuedAudioSource() => source.playingFromCache,
+      UriAudioSource(uri: Uri(scheme: 'file')) => true,
+      UriAudioSource(uri: Uri(scheme: 'http' || 'https')) => false,
+      _ => null,
+    };
+    if (source is QueuedAudioSource && source.blocked) {
+      _cancelRecovery();
+      final index = _player.currentIndex ?? -1;
+      if (state.index != index || state.error == null) {
+        _states.add(OutputState(error: 'Track unavailable', index: index));
+      }
+    } else if (next != null) {
+      _states.add(next);
       _watchProgress();
-    }, onError: _reportError);
+    }
   }
 
   void _reportError(Object error) => _states.add(OutputState(error: error.toString(), index: state.index));
@@ -80,7 +103,7 @@ class LocalOutput implements Output {
     final resolve = sourceFor;
     if (client != null && resolve != null && e.resource.isHttp &&
         e.resource.playlistExtension == null && !e.resource.uri.path.endsWith('.mpd')) {
-      return QueuedAudioSource(e, resolve, client, cache: cacheFetcher);
+      return QueuedAudioSource(e, resolve, client, cache: cacheFetcher, onSourceChanged: _publish);
     }
     return AudioSource.uri(resolve?.call(e).uri ?? e.resource.uri);
   }
@@ -126,7 +149,10 @@ class LocalOutput implements Output {
 
   // just_audio keeps playing true across network errors, including idle.
   // Its interruption handler, like a user pause, turns it off.
-  bool get _canRecover => preloadClient != null && _player.sequenceState.currentSource is QueuedAudioSource;
+  bool get _canRecover {
+    final source = _player.sequenceState.currentSource;
+    return preloadClient != null && source is QueuedAudioSource && !source.blocked;
+  }
   Timer? _stall;
   AudioSource? _track;
   Duration _position = Duration.zero;
@@ -177,6 +203,13 @@ class LocalOutput implements Output {
     final timer = _stall;
     _watchProgress();
     if (_stall != timer) return;
+    // Two reloads without progress on a complete local file cannot be
+    // fixed by waiting for the network. A user can still explicitly retry.
+    final source = _player.sequenceState.currentSource;
+    if (source is QueuedAudioSource && source.completeFile && _delay >= const Duration(seconds: 32)) {
+      source.stopRetries();
+      return;
+    }
     // Replacing the same playlist preserves play intent and gapless order.
     // Retain the timer as the attempt token until the native load finishes.
     _starting = false;
@@ -226,7 +259,7 @@ class LocalOutput implements Output {
   Future<void> _replace(int index, Duration position, {List<QueueEntry>? entries, required bool play}) async {
     final command = _beginCommand();
     _track = null;
-    if (_canRecover && _player.processingState == ProcessingState.loading) {
+    if (_player.sequenceState.currentSource is QueuedAudioSource && _player.processingState == ProcessingState.loading) {
       // just_audio ignores seeks during loading. Release a hung prepare
       // before applying a new target or replacing the queue.
       await _player.stop();
@@ -235,6 +268,12 @@ class LocalOutput implements Output {
     }
     if (command != _command) return;
     final playing = _player.playing;
+    if (entries != null) {
+      cacheFetcher?.retry(entries[index]);
+    } else {
+      final target = _player.audioSources.elementAtOrNull(index);
+      if (target is QueuedAudioSource) target.retry();
+    }
     await _setQueue(index, position, entries: entries);
     if (play && !playing && command == _command) _start();
   }
@@ -278,7 +317,8 @@ class LocalOutput implements Output {
   Future<void> play() async {
     final source = _player.sequenceState.currentSource;
     final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
-    if (cached || (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty)) {
+    if (cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
+        (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty)) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
       // home). The player may still count itself as playing, which makes
@@ -322,8 +362,11 @@ class LocalOutput implements Output {
   Future<void> skipTo(int index) => _seek(Duration.zero, index: index);
 
   Future<void> _seek(Duration position, {int? index}) async {
-    if (_canRecover && _player.processingState == ProcessingState.loading) {
-      return _replace(index ?? _player.currentIndex ?? 0, position, play: _player.playing);
+    final at = index ?? _player.currentIndex ?? 0;
+    final target = _player.audioSources.elementAtOrNull(at);
+    if ((target is QueuedAudioSource && target.blocked && !target.missing) ||
+        (_canRecover && _player.processingState == ProcessingState.loading)) {
+      return _replace(at, position, play: _player.playing);
     }
     final command = _beginCommand();
     _track = null;
@@ -339,5 +382,6 @@ class LocalOutput implements Output {
     await _sub.cancel();
     await _player.dispose();
     await _states.close();
+    playingFromCache.dispose();
   }
 }

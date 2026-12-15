@@ -14,6 +14,11 @@ class WantedTrack {
   final String key;
   final DidlResource resource;
   final String didl;
+  final String? serverUdn;
+  final String? objectId;
+  // The cache key alone can coincide across homes using the same private IP.
+  String get owner => jsonEncode([home, serverUdn, objectId]);
+  String? get home => HomeProxy.isHomeUrl(resource.uri) ? resource.uri.pathSegments.elementAtOrNull(1) : null;
 
   /// Asked for outright, rather than noted because it was played.
   ///
@@ -28,14 +33,23 @@ class WantedTrack {
     this.key,
     this.resource,
     this.didl, {
+    this.serverUdn,
+    this.objectId,
     this.requested = false,
     this.pin = false,
   });
+
+  factory WantedTrack.fromItem(String key, DidlResource resource, DidlItem item,
+          {bool requested = false, bool pin = false}) =>
+      WantedTrack(key, resource, item.toDidlLite(), serverUdn: item.serverUdn,
+          objectId: item.refId ?? item.id, requested: requested, pin: pin);
 
   Map<String, Object?> toJson() => {
         'key': key,
         'res': resourceToJson(resource),
         'didl': didl,
+        if (serverUdn != null) 'serverUdn': serverUdn,
+        if (objectId != null) 'objectId': objectId,
         if (requested) 'requested': true,
         if (pin) 'pin': true,
       };
@@ -46,6 +60,8 @@ class WantedTrack {
     final res = resourceFromJson(j['res']);
     if (key == null || didl == null || res == null) return null;
     return WantedTrack(key, res, didl,
+        serverUdn: j['serverUdn'] as String?,
+        objectId: j['objectId'] as String?,
         requested: j['requested'] == true,
         pin: j['pin'] == true);
   }
@@ -79,6 +95,7 @@ class CacheFetcher extends ChangeNotifier {
   final CacheStore store;
   final HomeProxy proxy;
   final Future<void> Function(Uri)? keepArtwork;
+  final ContentDirectory? Function(String home, String udn)? directoryFor;
 
   /// Seams for tests, which have no home and no network.
   @visibleForTesting
@@ -90,11 +107,26 @@ class CacheFetcher extends ChangeNotifier {
   /// worth of listening; past that the oldest wish is not worth keeping.
   static const maxWanted = 300;
 
-  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.onFreeConnection, this.download});
+  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
-  final Set<String> _deferred = {};
-  Timer? _retry;
+  final _deferred = <String, Timer>{};
+  final _failures = <String, int>{};
+
+  bool _exhausted(String? key) => (_failures[key] ?? 0) >= ProgressiveDownload.failureLimit;
+  bool blocked(QueueEntry entry) => _exhausted(CacheStore.keyFor(entry.resource.uri));
+  bool _waiting(String key) => _deferred.containsKey(key) || _exhausted(key);
+
+  /// Only a new user request can retry a repeatedly invalid resource.
+  void retry(QueueEntry entry) {
+    final key = CacheStore.keyFor(entry.resource.uri);
+    if (_exhausted(key)) _failures.remove(key);
+  }
+
+  final _missing = <(Uri, String?, String)>{};
+
+  bool isMissing(QueueEntry entry) => _missing.contains(
+      (entry.resource.uri, entry.item.serverUdn, entry.item.refId ?? entry.item.id));
   // A transient window, in playback order. It must never become a saved
   // request that could run on another network or with a different queue.
   final List<WantedTrack> _ahead = [];
@@ -160,8 +192,8 @@ class CacheFetcher extends ChangeNotifier {
     for (final entry in entries.take(3)) {
       final r = entry.resource;
       final key = CacheStore.keyFor(r.uri);
-      if (key == null || !_window.add(key) || _playable(key, r) || !store.wants(key, playbackQuality(r))) continue;
-      _ahead.add(WantedTrack(key, r, entry.item.toDidlLite()));
+      if (key == null || isMissing(entry) || !_window.add(key) || _playable(key, r) || !store.wants(key, playbackQuality(r))) continue;
+      _ahead.add(WantedTrack.fromItem(key, r, entry.item));
     }
     final active = _preloading;
     if (active != null) {
@@ -244,6 +276,14 @@ class CacheFetcher extends ChangeNotifier {
       {required bool requested, required bool pin}) {
     final key = CacheStore.keyFor(resource.uri);
     if (key == null) return _Wish.unplayable; // a relay URL, or our own copy
+    final identity = (resource.uri, item.serverUdn, item.refId ?? item.id);
+    if (requested) {
+      _missing.remove(identity);
+      _failures.remove(key);
+      _deferred.remove(key)?.cancel();
+    } else if (_missing.contains(identity)) {
+      return _Wish.unplayable;
+    }
     if (!store.wants(key, requested ? playbackQuality(resource) : resource)) {
       // Already held at this quality or better; pin it if that was asked.
       if (pin) unawaited(store.setPinned(key, true));
@@ -257,7 +297,7 @@ class CacheFetcher extends ChangeNotifier {
     final keepRequested = requested || (had >= 0 && _wanted[had].requested);
     if (had >= 0) _wanted.removeAt(had);
     _wanted.insert(
-        0, WantedTrack(key, resource, item.toDidlLite(), requested: keepRequested, pin: keepPin));
+        0, WantedTrack.fromItem(key, resource, item, requested: keepRequested, pin: keepPin));
     if (_wanted.length > maxWanted) {
       final oldest = _wanted.lastIndexWhere((w) => !w.requested && store.partial(w.key) == null);
       if (oldest >= 0) _wanted.removeAt(oldest);
@@ -275,7 +315,7 @@ class CacheFetcher extends ChangeNotifier {
 
   // A retrying or suspended preload must not block an explicit download.
   void _prioritizeRequests() {
-    if (_preloading != null && _wanted.any((w) => w.requested && !_deferred.contains(w.key))) {
+    if (_preloading != null && _wanted.any((w) => w.requested && !_waiting(w.key))) {
       final active = _preloading!;
       _cancelPreload();
       if (_allowPreload && _window.contains(active.key)) _ahead.insert(0, active);
@@ -294,13 +334,13 @@ class CacheFetcher extends ChangeNotifier {
       if (!await store.hasRoomOnDevice) return;
       if (_closed) return;
       final at = _nextIndex();
-      final ahead = _ahead.isNotEmpty && !_deferred.contains(_ahead.first.key) &&
-          (at < 0 || !_wanted[at].requested);
+      final next = _ahead.indexWhere((w) => !_waiting(w.key));
+      final ahead = next >= 0 && (at < 0 || !_wanted[at].requested);
       if (!ahead && at < 0) return;
       // Finish the foreground transfer first. It wakes the worker when
       // complete, even if the native player has a small read-ahead buffer.
       if (ahead && _downloads[_current]?.playing == true) return;
-      final want = ahead ? _ahead.removeAt(0) : _wanted[at];
+      final want = ahead ? _ahead.removeAt(next) : _wanted[at];
       if (ahead) _preloading = want;
       _fetching = want.key;
       notifyListeners();
@@ -315,12 +355,13 @@ class CacheFetcher extends ChangeNotifier {
       // the next queue window, without downloading it again on a timer.
       if (!held && !_closed && (ahead ? retryPreload : _wanted.contains(want))) {
         if (ahead) _ahead.add(want);
-        _deferred.add(want.key);
-        _retry ??= Timer(const Duration(seconds: 30), () {
-          _retry = null;
-          _deferred.clear();
-          unawaited(pump());
-        });
+        if (!_waiting(want.key)) {
+          final delay = transfer?.unavailable == true ? const Duration(minutes: 15) : const Duration(seconds: 30);
+          _deferred[want.key] = Timer(delay, () {
+            _deferred.remove(want.key);
+            unawaited(pump());
+          });
+        }
       }
       if (ahead) {
         _preloading = null;
@@ -355,10 +396,10 @@ class CacheFetcher extends ChangeNotifier {
   /// played that this network is the right one to fetch over.
   int _nextIndex() {
     for (var i = 0; i < _wanted.length; i++) {
-      if (_wanted[i].requested && !_deferred.contains(_wanted[i].key)) return i;
+      if (_wanted[i].requested && !_waiting(_wanted[i].key)) return i;
     }
     for (var i = 0; i < _wanted.length; i++) {
-      if (!_deferred.contains(_wanted[i].key) && _isFree(_wanted[i].resource.uri)) return i;
+      if (!_waiting(_wanted[i].key) && _isFree(_wanted[i].resource.uri)) return i;
     }
     return -1;
   }
@@ -400,16 +441,21 @@ class CacheFetcher extends ChangeNotifier {
     final r = entry.resource;
     final key = CacheStore.keyFor(r.uri);
     if (key == null || _closed || !store.enabled || store.budget <= 0) return null;
+    if (isMissing(entry) || blocked(entry)) throw const HttpException('Track unavailable');
+    final want = WantedTrack.fromItem(key, r, entry.item);
     var active = _downloads[key];
+    if (active != null && active.owner != want.owner) active = null;
     if (active?.suspended == true && key != _current && !_cachePlayback) return null;
     if (active == null || active.cancelled) {
       if (!_cachePlayback || !await store.hasRoomOnDevice) return null;
       // The output, network or cache can change during the storage query.
       if (!_cachePlayback || _closed || !store.wants(key, playbackQuality(r))) return null;
-      active = _start(WantedTrack(key, r, entry.item.toDidlLite()), true);
+      active = _start(want, true);
     }
     active.promote();
     if (!await active.ready || active.cancelled) {
+      await active.kept;
+      if (active.storageError case final error?) throw error;
       throw const HttpException('The cache download was interrupted');
     }
     return active;
@@ -418,13 +464,17 @@ class CacheFetcher extends ChangeNotifier {
   ProgressiveDownload _start(WantedTrack want, bool ahead) {
     final key = want.key;
     final existing = _downloads[key];
-    if (existing != null && !existing.cancelled) return existing;
+    if (existing != null && !existing.cancelled) {
+      if (existing.owner == want.owner) return existing;
+      existing.cancel();
+    }
     final tmp = File('${store.dir.path}/partial-${DateTime.now().microsecondsSinceEpoch}');
-    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget);
+    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget, owner: want.owner);
     _downloads[key] = transfer;
     // Include setup, adoption and final cleanup in the failure boundary.
     // The worker must always receive a result so it can clear its state.
     transfer.kept = _keep(want, ahead, transfer, existing?.kept).catchError((Object error) {
+      if (error is FileSystemException && !transfer.cancelled) transfer.storageError = error;
       transfer.cancel();
       return false;
     }).whenComplete(() {
@@ -434,12 +484,47 @@ class CacheFetcher extends ChangeNotifier {
     return transfer;
   }
 
+  // An HTTP status alone cannot distinguish a lost satellite route from
+  // a deleted track. Ask the original library about the underlying item,
+  // never a playlist reference or an object on another server.
+  Future<bool> _confirmedMissing(WantedTrack want) async {
+    final home = want.home;
+    final udn = want.serverUdn;
+    final id = want.objectId;
+    if (home == null || udn == null || udn.isEmpty || id == null || id.isEmpty || id == '0') return false;
+    final route = proxy.status(home);
+    if (!route.viaSatellite || route.state != HomeState.connected) return false;
+    final directory = directoryFor?.call(home, udn);
+    if (directory == null || directory.service.deviceUdn != udn) return false;
+    final control = directory.service.controlUrl;
+    if (!HomeProxy.isHomeUrl(control) || control.origin != proxy.base(home).origin ||
+        control.pathSegments.elementAtOrNull(1) != home || control.pathSegments.elementAtOrNull(2) != 'u') {
+      return false;
+    }
+    try {
+      await directory.metadata(id);
+    } on UpnpActionException catch (error) {
+      return error.action == 'Browse' && error.code == 701 && error.httpStatus == HttpStatus.internalServerError &&
+          identical(proxy.status(home), route) && identical(directoryFor?.call(home, udn), directory);
+    } on Exception {
+      // Unreachable, timed out or malformed. Keep every byte and retry.
+    }
+    return false;
+  }
+
   Future<bool> _keep(WantedTrack want, bool ahead, ProgressiveDownload transfer, Future<bool>? previous) async {
     // Let a cancelled writer close its descriptor before reopening the prefix.
     await previous;
     if (transfer.cancelled) return false;
     final partial = store.partial(want.key);
-    if (partial != null && partial.file.existsSync()) transfer.part = partial;
+    if (partial != null && partial.file.existsSync()) {
+      if (partial.owner == want.owner) {
+        transfer.part = partial;
+      } else {
+        await store.retirePartial(want.key, partial);
+        if (transfer.cancelled) return false;
+      }
+    }
     final part = transfer.part;
     part.cancelWriter = transfer.cancel;
     final tmp = part.file;
@@ -448,8 +533,36 @@ class CacheFetcher extends ChangeNotifier {
       if (transfer.cancelled) return false;
       final override = download;
       final complete = override == null
-          ? await transfer.write(remember: (p) => store.rememberPartial(want.key, p))
+          ? await transfer.write(
+              remember: (p) => store.rememberPartial(want.key, p),
+              confirmMissing: () => _confirmedMissing(want))
           : await override(transfer.uri, tmp);
+      // Only count conclusive response failures. Timeouts, lost routes,
+      // cancellation and suspensions never spend a track's retry budget.
+      if (!transfer.cancelled && !_closed) {
+        if (transfer.changed || transfer.unavailable || (override != null && !complete)) {
+          _failures.update(want.key, (count) => count + 1, ifAbsent: () => 1);
+        } else if (complete) {
+          _failures.remove(want.key);
+        }
+      }
+      if (transfer.changed && !transfer.cancelled && !_closed) {
+        await store.retirePartial(want.key, part);
+        transfer.cancel();
+        return false;
+      }
+      if (transfer.missing && !transfer.cancelled && !_closed) {
+        _missing.add((want.resource.uri, want.serverUdn, want.objectId!));
+        if (!_wanted.any((other) => other.key == want.key && other.owner != want.owner)) {
+          drop({want.key});
+        }
+        // A separate completed copy has no stored server UDN. Never infer
+        // its provenance from a matching URL, especially for pinned tracks.
+        if (part.owner == want.owner && store.partial(want.key) == part) {
+          await store.remove(want.key, partialOnly: true);
+        }
+        return false;
+      }
       if (!complete || transfer.cancelled || _closed ||
           (ahead && _preloading != want && !transfer.playing)) {
         transfer.cancel();
@@ -470,7 +583,7 @@ class CacheFetcher extends ChangeNotifier {
       part.cancelWriter = null;
       if (part.bytes > 0 && store.partial(want.key) == part) {
         await store.trim();
-      } else if (part.file == tmp) {
+      } else if (part.file == tmp && !transfer.changed) {
         await _discard(tmp);
       }
     }
@@ -546,8 +659,8 @@ class CacheFetcher extends ChangeNotifier {
 
   /// Forgets what is still wanted among [keys], leaving everything else.
   void drop(Set<String> keys) {
-    _deferred.removeAll(keys);
     for (final key in keys) {
+      _deferred.remove(key)?.cancel();
       _downloads[key]?.cancel();
     }
     _window.removeAll(keys);
@@ -561,8 +674,11 @@ class CacheFetcher extends ChangeNotifier {
   }
 
   void _cancelDownloads() {
-    _retry?.cancel();
-    _retry = null;
+    for (final timer in _deferred.values) {
+      timer.cancel();
+    }
+    _missing.clear();
+    _failures.clear();
     _deferred.clear();
     preload(const []);
     for (final transfer in _downloads.values) {

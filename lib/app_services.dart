@@ -255,7 +255,10 @@ class AppServices with AppPreferences {
         return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
       },
     );
-    cacheFetcher = CacheFetcher(cache, homes.proxy, keepArtwork: artworkCache.keep);
+    cacheFetcher = CacheFetcher(cache, homes.proxy,
+        keepArtwork: artworkCache.keep,
+        directoryFor: (home, udn) =>
+            registry.homeServers(home).where((s) => s.udn == udn).firstOrNull?.contentDirectory);
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
@@ -508,7 +511,7 @@ class AppServices with AppPreferences {
   Future<QueueSnapshot?> _restoreQueue() async {
     final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
     player.onSnapshot = (snap) {
-      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value)).catchError((Object _) => file);
+      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value || cache.enabled)).catchError((Object _) => file);
     };
     // iOS may kill a suspended app without warning, so save on the way out.
     AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);

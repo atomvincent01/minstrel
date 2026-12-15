@@ -112,11 +112,11 @@ class ArtworkCache extends AssetBundle {
       final copy = await cache.readArtwork(uri);
       if (copy != null) {
         if (generation != _generation) return copy.bytes;
+        if (copy.lifetime == 0) return _fetch(uri, target, generation, copy);
         if (copy.age >= 0 && copy.age < copy.lifetime) {
           _expires(uri, copy.lifetime - copy.age, generation);
-        } else if (copy.lifetime == 0 || _refreshing.add((generation, uri))) {
+        } else if (_refreshing.add((generation, uri))) {
           _expires(uri, 300, generation); // Retry a failed check on a later visit.
-          if (copy.lifetime == 0) return _revalidate(uri, target, generation, copy);
           unawaited(_refresh(uri, target, generation, copy));
         }
         return copy.bytes;
@@ -127,8 +127,12 @@ class ArtworkCache extends AssetBundle {
 
   Future<void> _refresh(Uri uri, Uri target, int generation, CachedArtwork copy) async {
     try {
-      final result = await _revalidate(uri, target, generation, copy);
+      final result = await _fetch(uri, target, generation, copy);
       if (listEquals(result, copy.bytes)) return;
+    } on NetworkImageLoadException catch (error) {
+      if (!_removed(error.statusCode)) return;
+    } on IOException {
+      return; // Keep a stale cover through a temporary outage.
     } finally {
       _refreshing.remove((generation, uri));
     }
@@ -137,18 +141,7 @@ class ArtworkCache extends AssetBundle {
     _changes.add(uri);
   }
 
-  Future<Uint8List> _revalidate(Uri uri, Uri target, int generation, CachedArtwork copy) async {
-    try {
-      return await _fetch(uri, target, generation, copy);
-    } on NetworkImageLoadException {
-      // A disconnected satellite can report a missing cover even for a known URL.
-      return copy.bytes;
-    } on IOException {
-      return copy.bytes;
-    } on TimeoutException {
-      return copy.bytes;
-    }
-  }
+  static bool _removed(int status) => const {401, 403, 404, 410}.contains(status);
 
   // Use normal parallelism until an artwork server drops a connection.
   Future<Uint8List> _fetch(Uri uri, Uri target, int generation, CachedArtwork? saved,
@@ -171,14 +164,14 @@ class ArtworkCache extends AssetBundle {
       final digest = headers['repr-digest']?.firstOrNull;
       if (head || status != HttpStatus.ok) {
         await response.drain<void>();
-        if (noStore && saved != null && (status == HttpStatus.ok || status == HttpStatus.notModified)) {
-          return saved.bytes;
+        if (cache != null && generation == _generation && (noStore || _removed(status))) {
+          await cache.removeArtwork(uri);
         }
         final same = head && status == HttpStatus.ok && (saved.digest != null
             ? digest == saved.digest
             : modified == saved.modified && response.contentLength == saved.bytes.length);
         if (saved != null && (status == HttpStatus.notModified || same)) {
-          if (cache != null && generation == _generation) {
+          if (!noStore && cache != null && generation == _generation) {
             await cache.validateArtwork(uri);
             _expires(uri, saved.lifetime, generation);
           }
@@ -192,7 +185,7 @@ class ArtworkCache extends AssetBundle {
       final bytes = await consolidateHttpClientResponseBytes(response);
       if (cache != null && generation == _generation) {
         if (noStore) {
-          return saved?.bytes ?? bytes;
+          await cache.removeArtwork(uri);
         } else if (await _isImage(bytes)) {
           final maxAge = RegExp(r'\bmax-age\s*=\s*(\d+)').firstMatch(directives)?.group(1);
           const day = Duration.secondsPerDay;

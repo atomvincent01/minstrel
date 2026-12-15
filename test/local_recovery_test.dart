@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -98,11 +99,12 @@ void main() {
       QueueEntry(item, item.resources.first),
   ];
 
-  Future<(_Player, LocalOutput)> start(WidgetTester tester, {bool preload = true, bool loading = false}) async {
+  Future<(_Player, LocalOutput)> start(WidgetTester tester,
+      {bool preload = true, bool loading = false, http.Client? client}) async {
     final player = _Player();
     final output = LocalOutput(player: player)
       ..sourceFor = ((entry) => entry.resource)
-      ..preloadClient = preload ? MockClient((_) async => throw StateError('Unexpected HTTP request')) : null;
+      ..preloadClient = preload ? client ?? MockClient((_) async => throw StateError('Unexpected HTTP request')) : null;
     await output.load(entries, 1, position: loading ? resume : Duration.zero);
     await tester.pump();
     if (!loading) {
@@ -162,8 +164,10 @@ void main() {
     await output.load(entries, 1, position: resume);
     await tester.pump();
     final remote = player.audioSources.last as QueuedAudioSource;
+    expect(output.playingFromCache.value, isNull);
     final response = await remote.request();
     expect(await response.stream.expand((b) => b).toList(), [1, 2, 3]);
+    expect(output.playingFromCache.value, isFalse);
     player.report(ProcessingState.ready, at: resume);
     await tester.pump();
     await output.pause();
@@ -174,6 +178,7 @@ void main() {
     await tester.pump();
     expect(player.loads.last, (1, resume));
     expect(player.audioSources.last, isNot(same(remote)));
+    expect(output.playingFromCache.value, isNull);
     for (var i = 1; i <= 30; i++) {
       player.report(ProcessingState.ready, at: resume + Duration(seconds: 5 * i));
       await tester.pump(const Duration(seconds: 5));
@@ -181,6 +186,85 @@ void main() {
     expect(player.loads, hasLength(2));
     await tester.runAsync(output.dispose);
   }, timeout: const Timeout(Duration(seconds: 15)));
+
+  testWidgets('a prepared track only supplies its source label when it becomes current', (tester) async {
+    final client = MockClient((_) async => http.Response.bytes([1], 200));
+    final (player, output) = await start(tester, client: client);
+    final prepared = player.audioSources.first as QueuedAudioSource;
+    final old = player.audioSources.last as QueuedAudioSource;
+    await (await prepared.request()).stream.drain<void>();
+    expect(output.playingFromCache.value, isNull);
+    await output.skipTo(0);
+    await tester.pump();
+    expect(output.playingFromCache.value, isFalse);
+    await output.load(entries, 1);
+    await tester.pump();
+    await (await old.request()).stream.drain<void>();
+    expect(output.playingFromCache.value, isNull);
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('a 404 without confirmation from the media server still allows recovery', (tester) async {
+    final client = MockClient((_) async => http.Response('', 404));
+    final (player, output) = await start(tester, client: client);
+    final current = player.audioSources.last as QueuedAudioSource;
+    // The HTTP client's cancelled response stream completes on the real event loop.
+    await tester.runAsync(() async {
+      await expectLater(current.request().timeout(const Duration(seconds: 4)), throwsA(isA<HttpException>()));
+    });
+    player.report(ProcessingState.idle, at: Duration.zero);
+    await tester.pump();
+    expect(output.state.buffering, isTrue);
+    await tester.pump(grace);
+    expect(player.loads.single, (1, resume));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('repeated bad direct responses stop the watchdog until explicit play', (tester) async {
+    var count = 0;
+    final client = MockClient((_) async => http.Response('', ++count <= 4 ? 503 : 404));
+    final (player, output) = await start(tester, client: client);
+    final current = player.audioSources.last as QueuedAudioSource;
+    await tester.runAsync(() async {
+      for (var i = 0; i < 8; i++) {
+        await expectLater(current.request().timeout(const Duration(seconds: 4)), throwsA(isA<HttpException>()));
+      }
+    });
+    expect(count, 7);
+    expect(output.state.error, 'Track unavailable');
+    await tester.pump(const Duration(minutes: 2));
+    expect(player.loads, isEmpty);
+    await output.play();
+    await tester.pump();
+    expect(current.blocked, isFalse);
+    expect(player.loads.single, (1, resume));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('a complete local file that stalls repeatedly stops reloading', (tester) async {
+    final player = _Player();
+    final output = LocalOutput(player: player)
+      ..preloadClient = MockClient((_) => throw StateError('Unexpected HTTP request'));
+    final file = await tester.runAsync(() async {
+      final dir = await Directory.systemTemp.createTemp('decoder-');
+      return File('${dir.path}/bad.flac').writeAsBytes([0, 0, 0]);
+    });
+    try {
+      output.sourceFor = (entry) => entry.resource.withUri(file!.uri);
+      await output.load(entries, 1);
+      await tester.pump();
+      final current = player.audioSources.last as QueuedAudioSource;
+      await tester.runAsync(() async => (await current.request()).stream.drain<void>());
+      for (final seconds in [30, 16, 32, 60]) {
+        await tester.pump(Duration(seconds: seconds));
+      }
+      expect(player.loads, hasLength(3));
+      expect(output.state.error, 'Track unavailable');
+    } finally {
+      await tester.runAsync(output.dispose);
+      await tester.runAsync(() => file!.parent.delete(recursive: true));
+    }
+  });
 
   testWidgets('retries survive repeated gaps of 30 seconds, two minutes and ten minutes', (tester) async {
     final (player, output) = await start(tester);
@@ -326,9 +410,14 @@ void main() {
 
   testWidgets('native sources remain untouched with preloading off', (tester) async {
     final (player, output) = await start(tester, preload: false);
+    expect(output.playingFromCache.value, isFalse);
     player.report(ProcessingState.idle);
     await tester.pump(const Duration(minutes: 2));
     expect(player.loads, isEmpty);
+    output.sourceFor = (entry) => entry.resource.withUri(Uri.file('/music/kept.flac'));
+    await output.load(entries, 1);
+    await tester.pump();
+    expect(output.playingFromCache.value, isTrue);
     await tester.runAsync(output.dispose);
   });
 }

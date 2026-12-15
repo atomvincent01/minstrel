@@ -3,12 +3,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/playback/audio_handler.dart';
+import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
-class _Output extends Fake implements Output {
+class _Output extends Fake implements LocalOutput {
+  @override
+  final playingFromCache = ValueNotifier<bool?>(null);
   @override
   String get id => 'local';
   @override
@@ -55,12 +58,15 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
     playbackState.add(PlaybackState(queueIndex: index, playing: playing, processingState: state));
   }
   @override
-  final outputListenable = ValueNotifier<Output>(_Output());
+  final LocalOutput localOutput = _Output();
+  @override
+  late final outputListenable = ValueNotifier<Output>(localOutput);
   @override
   Output get output => outputListenable.value;
 
   Future<void> dispose() async {
     outputListenable.dispose();
+    localOutput.playingFromCache.dispose();
     await positions.close();
     await mediaItem.close();
     await playbackState.close();

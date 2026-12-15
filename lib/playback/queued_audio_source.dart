@@ -22,7 +22,45 @@ class QueuedAudioSource extends StreamAudioSource {
   DidlResource? _playing;
   Future<ProgressiveDownload?>? _transfer;
 
-  QueuedAudioSource(this.entry, this.resolve, this.client, {this.cache});
+  final void Function()? onSourceChanged;
+  bool? _cached;
+  bool _storageFailed = false;
+  bool _needsRestart = false;
+
+  void _restart({required bool direct}) {
+    _needsRestart = true;
+    _storageFailed = direct;
+    _transfer = null;
+    _playing = null;
+    _report(null);
+  }
+  bool get missing => cache?.isMissing(entry) ?? false;
+  int _failures = 0;
+  bool get blocked => missing || _failures >= ProgressiveDownload.failureLimit || (cache?.blocked(entry) ?? false);
+  bool? get playingFromCache => blocked ? null : _cached;
+  bool get completeFile => _playing?.uri.isScheme('file') == true;
+
+  void stopRetries() {
+    _failures = ProgressiveDownload.failureLimit;
+    _report(null);
+  }
+
+  void retry() {
+    if (!blocked || missing) return;
+    cache?.retry(entry);
+    _failures = 0;
+    _needsRestart = false;
+    _playing = null;
+    _transfer = null;
+  }
+
+  QueuedAudioSource(this.entry, this.resolve, this.client, {this.cache, this.onSourceChanged});
+
+  void _report(bool? cached) {
+    if (_cached == cached && !blocked) return;
+    _cached = cached;
+    onSourceChanged?.call();
+  }
 
   Uri? get cachedOrigin =>
       _playing?.uri.isScheme('file') == true || _transfer != null ? entry.resource.uri : null;
@@ -33,64 +71,116 @@ class QueuedAudioSource extends StreamAudioSource {
 
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
-    if (_playing == null || start == null || start == 0) {
-      _playing = resolve(entry);
-      _transfer = _playing!.uri.isScheme('file') ? null : cache?.open(entry);
+    if (blocked) {
+      _report(null);
+      throw const HttpException('Track no longer available');
     }
-    var resource = _playing!;
+    if (_needsRestart && (start ?? 0) != 0) {
+      throw const HttpException('Reopen the track before switching representations');
+    }
+    _needsRestart = false;
+    if (_playing == null || start == null || start == 0) {
+      _playing = _storageFailed ? entry.resource : resolve(entry);
+      _transfer = _storageFailed || _playing!.uri.isScheme('file') ? null : cache?.open(entry);
+    }
     final pending = _transfer;
-    ProgressiveDownload? download;
+    var resource = _playing!;
     try {
-      download = await pending;
+      final download = await pending;
       if (download?.cancelled == true) throw const HttpException('Cancelled cache read');
+      // A preload can finish while the available disk space is checked.
+      if (pending != null && download == null && _transfer == pending) {
+        _transfer = null;
+        resource = _playing = resolve(entry);
+      }
+      final file = resource.uri.isScheme('file') ? File.fromUri(resource.uri) : null;
+      if (file != null || download != null) {
+        final length = file == null ? download!.length : await file.length();
+        // A conversion may not have a known length until it completes.
+        final from = length == null ? 0 : start ?? 0;
+        final to = length == null ? null : (end ?? length).clamp(0, length);
+        if (to != null && from >= to) throw const HttpException('Invalid playback range');
+        if (_playing == resource && _transfer == pending) _report(true);
+        return StreamAudioResponse(
+          rangeRequestsSupported: length != null,
+          sourceLength: length,
+          contentLength: to == null ? null : to - from,
+          offset: length == null ? null : start,
+          stream: _read(file?.openRead(from, to) ?? download!.read(from, to), pending),
+          contentType: download?.mimeType ?? resource.mimeType ?? 'application/octet-stream',
+        );
+      }
+    } on FileSystemException {
+      if (_transfer != pending || _playing != resource || !entry.resource.isHttp || missing) rethrow;
+      _restart(direct: true);
+      if ((start ?? 0) != 0) rethrow;
+      _needsRestart = false;
+      resource = _playing = entry.resource;
     } on Object {
       if (_transfer == pending) {
         _transfer = null;
         _playing = null;
+        _report(null);
       }
       rethrow;
-    }
-    // A preload can finish while the available disk space is checked.
-    if (pending != null && download == null && _transfer == pending) {
-      _transfer = null;
-      resource = _playing = resolve(entry);
-    }
-    final file = resource.uri.isScheme('file') ? File.fromUri(resource.uri) : null;
-    final type = resource.mimeType ?? 'application/octet-stream';
-    if (file != null || download != null) {
-      final length = file == null ? download!.length : await file.length();
-      // A conversion may not have a known length until it completes.
-      final from = length == null ? 0 : start ?? 0;
-      final to = length == null ? null : (end ?? length).clamp(0, length);
-      if (to != null && from >= to) throw const HttpException('Invalid playback range');
-      return StreamAudioResponse(
-        rangeRequestsSupported: length != null,
-        sourceLength: length,
-        contentLength: to == null ? null : to - from,
-        offset: length == null ? null : start,
-        stream: file?.openRead(from, to) ?? download!.read(from, to),
-        contentType: download?.mimeType ?? type,
-      );
     }
     final request = http.Request('GET', resource.uri);
     if (start != null) {
       request.headers[HttpHeaders.rangeHeader] = 'bytes=$start-${end == null ? '' : end - 1}';
     }
-    final response = await client.send(request);
+    var response = await client.send(request);
+    // HomeProxy already handles this for paired sources, including when
+    // the native player streams directly. A LAN URL bypasses that proxy.
+    if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable &&
+        start != null && !HomeProxy.isHomeUrl(resource.uri)) {
+      await response.stream.listen(null).cancel();
+      response = await client.send(http.Request('GET', resource.uri));
+    }
     final partial = response.statusCode == HttpStatus.partialContent;
     final span = AudioByteRange.parse(response.headers[HttpHeaders.contentRangeHeader], response.contentLength);
-    if (response.statusCode != HttpStatus.ok && (!partial || span == null)) {
+    final type = response.headers[HttpHeaders.contentTypeHeader];
+    if ((response.statusCode != HttpStatus.ok && (!partial || span == null || span.start != (start ?? 0))) ||
+        response.contentLength == 0 || ProgressiveDownload.errorDocument(type?.split(';').first.trim().toLowerCase())) {
+      if (!ProgressiveDownload.temporary(response.statusCode) && _playing == resource && _transfer == null) {
+        _failures++;
+        _report(null);
+      }
       await response.stream.listen(null).cancel();
       throw HttpException('Could not stream track (${response.statusCode})');
     }
     final from = partial ? span!.start : null;
+    if (_playing == resource && _transfer == null) {
+      _failures = 0;
+      _report(false);
+    }
     return StreamAudioResponse(
       rangeRequestsSupported: partial || response.headers[HttpHeaders.acceptRangesHeader] == 'bytes',
       sourceLength: partial ? span!.total : response.contentLength,
       contentLength: from == null ? response.contentLength : span!.end - from + 1,
       offset: from,
       stream: response.stream,
-      contentType: response.headers[HttpHeaders.contentTypeHeader] ?? type,
+      contentType: type ?? resource.mimeType ?? 'application/octet-stream',
     );
+  }
+
+  Stream<List<int>> _read(Stream<List<int>> data, Future<ProgressiveDownload?>? pending) async* {
+    try {
+      await for (final chunk in data) {
+        yield chunk;
+      }
+    } on Object catch (error) {
+      final transfer = await pending;
+      if (transfer != null && (transfer.missing || transfer.changed || transfer.unavailable)) await transfer.kept;
+      if (_transfer == pending) {
+        final direct = error is FileSystemException && entry.resource.isHttp && !missing &&
+            (transfer?.cancelled != true || transfer?.storageError != null);
+        if (direct || transfer?.changed == true) {
+          _restart(direct: direct);
+        } else {
+          _report(null);
+        }
+      }
+      rethrow;
+    }
   }
 }

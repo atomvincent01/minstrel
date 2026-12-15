@@ -605,7 +605,11 @@ class HomeProxy {
       }
       final seg = local.split('/')..removeWhere((s) => s.isEmpty);
       final link = seg.length >= 2 && seg[0] == 'h' ? _links[seg[1]] : null;
-      if (link == null) return _deny(res, HttpStatus.notFound);
+      if (link == null) {
+        final reconnecting = !onRelay && seg.length >= 2 && seg[0] == 'h' &&
+            req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1';
+        return _deny(res, reconnecting ? HttpStatus.serviceUnavailable : HttpStatus.notFound);
+      }
       final prefix = '/h/${seg[1]}';
       var path = local.substring(prefix.length);
       if (path.isEmpty) path = '/';
@@ -626,7 +630,10 @@ class HomeProxy {
       if (profile != null && !onRelay && req.method == 'GET' && path.startsWith('/u/')) {
         headers['x-minstrel-transcode'] = [profile];
       }
-      final up = await link.send(req.method, path, headers, body, base);
+      final cacheWriter = !onRelay && req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1';
+      final up = !onRelay && !cacheWriter && req.method == 'GET' && path.startsWith('/u/')
+          ? await link.getMedia(path, headers, base)
+          : await link.send(req.method, path, headers, body, base);
       res.statusCode = up.statusCode;
       up.headers.forEach((k, v) {
         if (!_hopByHop.contains(k)) {
@@ -639,7 +646,7 @@ class HomeProxy {
       started = true;
       if (req.method == 'HEAD') {
         await up.drain<void>();
-      } else if (!onRelay && req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1') {
+      } else if (cacheWriter) {
         // Never race the writer with a second retry loop in the proxy.
         // A broken chunked response must not be mistaken for a complete file.
         res.bufferOutput = false;
@@ -711,11 +718,11 @@ class HomeProxy {
         delay = Duration(milliseconds: min(delay.inMilliseconds * 2, 8000));
         try {
           final range = end == null ? 'bytes=$pos-' : 'bytes=$pos-$end';
-          final r = await link.send('GET', path, {
+          final r = await link.getMedia(path, {
             ...headers,
             HttpHeaders.rangeHeader: [range],
             if (etag != null && !etag.startsWith('W/')) HttpHeaders.ifRangeHeader: [etag],
-          }, null, base);
+          }, base);
           final same = r.headers.value('x-minstrel-transcoded') == profile &&
               (etag == null || r.headers.value(HttpHeaders.etagHeader) == etag);
           final part = r.statusCode == HttpStatus.partialContent ? AudioByteRange.of(r) : null;
@@ -725,8 +732,10 @@ class HomeProxy {
             total ??= part.total;
             end ??= total == null ? part.end : total - 1;
             skip = 0;
-          } else if (same && end == null && r.statusCode == HttpStatus.ok) {
-            // Converting again from the start; pass over what was played.
+          } else if (same && r.statusCode == HttpStatus.ok &&
+              (end == null || (etag != null && !etag.startsWith('W/') && r.contentLength == total))) {
+            // A full replay may replace a failed range. Keep the original
+            // representation and emit only the outstanding bytes.
             current = r;
             skip = pos;
           } else {
@@ -742,6 +751,7 @@ class HomeProxy {
       // stops reading must neither time out nor start another range request.
       final limit = end;
       var interrupted = false;
+      final replay = current.statusCode == HttpStatus.ok && skip > 0;
       yield* current.timeout(bodyIdleTimeout).transform(StreamTransformer<List<int>, List<int>>.fromHandlers(
         handleData: (chunk, sink) {
           if (chunk.length <= skip) {
@@ -751,12 +761,14 @@ class HomeProxy {
           if (skip > 0) chunk = chunk.sublist(skip);
           skip = 0;
           if (limit != null && pos + chunk.length > limit + 1) {
-            throw const HttpException('Launchpad exceeded the requested range');
+            if (!replay) throw const HttpException('Launchpad exceeded the requested range');
+            chunk = chunk.sublist(0, limit + 1 - pos);
           }
           pos += chunk.length;
           outage = null;
           delay = const Duration(milliseconds: 500);
           sink.add(chunk);
+          if (replay && limit != null && pos > limit) sink.close();
         },
         handleError: (_, _, sink) {
           interrupted = true;
@@ -937,6 +949,20 @@ class _Link {
           _probing = null;
         }
       }();
+
+  // A range rejection is an HTTP issue, even with no disk cache. Retry
+  // once as a full GET. The caller checks any already-started response.
+  Future<HttpClientResponse> getMedia(String path, Map<String, List<String>> headers, Uri base) async {
+    final response = await send('GET', path, headers, null, base);
+    if (response.statusCode != HttpStatus.requestedRangeNotSatisfiable ||
+        !headers.containsKey(HttpHeaders.rangeHeader)) {
+      return response;
+    }
+    await response.listen(null).cancel();
+    return send('GET', path, Map.of(headers)
+      ..remove(HttpHeaders.rangeHeader)
+      ..remove(HttpHeaders.ifRangeHeader), null, base);
+  }
 
   /// Sends a request to the launchpad, finding a working address first and
   /// trying again once on another if the connection fails.

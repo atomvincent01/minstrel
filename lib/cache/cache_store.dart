@@ -376,6 +376,15 @@ class CacheStore extends ChangeNotifier {
     await _save();
   });
 
+  /// A different representation now occupies this URL. Keep the old bytes
+  /// under their own file identity until a cache clear or budget pressure.
+  Future<void> retirePartial(String key, PartialTrack part) => _edit(() async {
+    if (_partials[key] != part) return;
+    _partials.remove(key);
+    _partials[':retired:${part.file.uri.pathSegments.last}'] = part;
+    await _save();
+  });
+
   Future<void> _removePartial(String key) async {
     final part = _partials.remove(key);
     if (part == null) return;
@@ -656,10 +665,10 @@ class CacheStore extends ChangeNotifier {
     notifyListeners();
   });
 
-  Future<void> remove(String key) => _edit(() async {
+  Future<void> remove(String key, {bool partialOnly = false}) => _edit(() async {
     final hasPartial = _partials.containsKey(key);
     await _removePartial(key);
-    final e = _entries[key];
+    final e = partialOnly ? null : _entries[key];
     if (e == null && !hasPartial) return;
     if (e != null) await _remove(e);
     await _save();

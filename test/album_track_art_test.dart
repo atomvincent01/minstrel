@@ -810,6 +810,38 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
+  testWidgets('Now Playing follows the phone source and hides it on a WiiM', (tester) async {
+    final player = services.player;
+    final phone = player.localOutput;
+    final speaker = RendererOutput(_Speaker());
+    addTearDown(() async {
+      player.outputListenable.value = phone;
+      phone.playingFromCache.value = null;
+      await speaker.dispose();
+    });
+    queueItem(const MediaItem(id: '1', title: 'First'));
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await tester.pumpAndSettle();
+    final cache = find.text('Play from cache');
+    final internet = find.text('Play from internet');
+    expect(cache, findsNothing);
+    expect(internet, findsNothing);
+    phone.playingFromCache.value = true;
+    await tester.pump();
+    expect(cache, findsOneWidget);
+    phone.playingFromCache.value = false;
+    await tester.pump();
+    expect(cache, findsNothing);
+    expect(internet, findsOneWidget);
+    player.outputListenable.value = speaker;
+    await tester.pumpAndSettle();
+    expect(internet, findsNothing);
+    expect(cache, findsNothing);
+    player.outputListenable.value = phone;
+    await tester.pumpAndSettle();
+    expect(internet, findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('the output button scrolls long speaker names and allows two lines when still', (tester) async {
     final player = services.player;
     final phone = player.output;
