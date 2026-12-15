@@ -7,17 +7,18 @@ import 'package:just_audio/just_audio.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
+import '../cache/cache_fetcher.dart';
 import 'output.dart';
 import 'queued_audio_source.dart';
 
 /// Plays on this device with just_audio. The whole queue is handed to the
 /// player as one playlist, which ExoPlayer and AVQueuePlayer play gaplessly.
 class LocalOutput implements Output {
-  final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _player;
   final _states = BehaviorSubject<OutputState>.seeded(OutputState.idle);
   late final StreamSubscription<void> _sub;
 
-  LocalOutput() {
+  LocalOutput({AudioPlayer? player}) : _player = player ?? AudioPlayer() {
     _sub = Rx.combineLatest4(
       _player.playerStateStream,
       _player.positionStream,
@@ -26,16 +27,20 @@ class LocalOutput implements Output {
       (PlayerState ps, Duration pos, Duration? dur, int? idx) => OutputState(
         playing: ps.playing && ps.processingState != ProcessingState.completed,
         buffering: ps.processingState == ProcessingState.loading ||
-            ps.processingState == ProcessingState.buffering,
+            ps.processingState == ProcessingState.buffering ||
+            (ps.processingState == ProcessingState.idle && ps.playing && _canRecover),
         completed: ps.processingState == ProcessingState.completed,
         index: idx ?? -1,
         position: pos,
         duration: dur,
       ),
-    ).listen(_states.add, onError: (Object e) {
-      _states.add(OutputState(error: e.toString(), index: _states.value.index));
-    });
+    ).listen((state) {
+      _states.add(state);
+      _watchProgress();
+    }, onError: _reportError);
   }
+
+  void _reportError(Object error) => _states.add(OutputState(error: error.toString(), index: state.index));
 
   @override
   String get id => 'local';
@@ -60,6 +65,7 @@ class LocalOutput implements Output {
   /// Only new progressive tracks need late binding. Leave playlist URLs
   /// and the default (preloading off) on the native player's normal path.
   http.Client? preloadClient;
+  CacheFetcher? cacheFetcher;
 
   Uri? get cachedOrigin {
     final source = _player.sequenceState.currentSource;
@@ -71,13 +77,16 @@ class LocalOutput implements Output {
     final resolve = sourceFor;
     if (client != null && resolve != null && e.resource.isHttp &&
         e.resource.playlistExtension == null && !e.resource.uri.path.endsWith('.mpd')) {
-      return QueuedAudioSource(e, resolve, client);
+      return QueuedAudioSource(e, resolve, client, cache: cacheFetcher);
     }
     return AudioSource.uri(resolve?.call(e).uri ?? e.resource.uri);
   }
 
   Stream<List<QueueEntry>> upcoming(int count) => Rx.combineLatest3(
-        _player.sequenceStateStream,
+        _player.sequenceStateStream.doOnData((q) {
+          final source = q.currentSource;
+          if (source is QueuedAudioSource) cacheFetcher?.current(source.entry);
+        }),
         states,
         _player.bufferedPositionStream,
         (SequenceState q, OutputState s, Duration b) => preloadWindow(q, s, b, count),
@@ -94,7 +103,9 @@ class LocalOutput implements Output {
     }
     final duration = state.duration;
     final complete = duration != null && duration > Duration.zero && buffered >= duration;
-    if (!complete && buffered - state.position < const Duration(seconds: 12)) return const [];
+    final current = queue.currentSource;
+    final caching = current is QueuedAudioSource && current.cachedOrigin != null;
+    if (!complete && !caching && buffered - state.position < const Duration(seconds: 12)) return const [];
     final result = <QueueEntry>[];
     final sources = queue.sequence;
     for (var offset = 1; offset <= count && offset < sources.length; offset++) {
@@ -110,16 +121,111 @@ class LocalOutput implements Output {
   @override
   OutputState get state => _states.value;
 
+  // just_audio keeps playing true across network errors, including idle.
+  // Its interruption handler, like a user pause, turns it off.
+  bool get _canRecover => preloadClient != null && _player.sequenceState.currentSource is QueuedAudioSource;
+  Timer? _stall;
+  AudioSource? _track;
+  Duration _position = Duration.zero;
+  static const _grace = Duration(seconds: 8);
+  Duration _delay = _grace;
+  int _command = 0;
+
+  int _beginCommand() {
+    _cancelRecovery();
+    return ++_command;
+  }
+
+  void _cancelRecovery() {
+    _stall?.cancel();
+    _stall = null;
+    _delay = _grace;
+  }
+
+  void _watchProgress() {
+    if (!_player.playing || _player.processingState == ProcessingState.completed || !_canRecover) {
+      _cancelRecovery();
+      return;
+    }
+    final source = _player.sequenceState.currentSource;
+    // The seek-bar clock can advance past the last buffered sample.
+    final buffered = _player.bufferedPosition;
+    final now = _player.position;
+    final ready = _player.processingState == ProcessingState.ready;
+    final position = ready && buffered > Duration.zero && now > buffered ? buffered : now;
+    // A failed reload may report zero. Only progress or an explicit
+    // change of track/position should move the resume point.
+    if (source != _track || position > _position || (ready && position > Duration.zero && position < _position)) {
+      _cancelRecovery();
+      _track = source;
+      _position = position;
+    }
+    _stall ??= Timer(_delay, _recover);
+  }
+
+  Future<void> _recover() async {
+    final timer = _stall;
+    _watchProgress();
+    if (_stall != timer) return;
+    // Replacing the same playlist preserves play intent and gapless order.
+    // Retain the timer as the attempt token until the native load finishes.
+    if (_delay < const Duration(seconds: 32)) _delay *= 2;
+    try {
+      await _setQueue(_player.currentIndex ?? 0, _position).timeout(_grace);
+    } on TimeoutException {
+      if (_stall == timer) _watchProgress();
+      if (_stall == timer) {
+        // A hung native prepare can block even another load. Stop invalidates
+        // it synchronously. Play reactivates the pending queue and offset.
+        unawaited(_player.stop());
+        _start();
+      }
+    } on PlayerException {
+      // Still offline. Keep the last known position across further retries.
+    } on PlayerInterruptedException {
+      // A newer command has taken over the queue.
+    } finally {
+      if (_stall == timer) {
+        _stall = null;
+        _watchProgress();
+      }
+    }
+  }
+
+  Future<void> _setQueue(int index, Duration position, {List<QueueEntry>? entries}) {
+    final queue = entries == null ? List.of(_player.audioSources) : [for (final e in entries) _source(e)];
+    final current = queue.elementAtOrNull(index);
+    if (current is QueuedAudioSource && current.canResumeFromFile) queue[index] = _source(current.entry);
+    return _player.setAudioSources(queue, initialIndex: index, initialPosition: position, preload: false);
+  }
+
+  void _start() {
+    final command = _command;
+    // play() completes only on pause or completion.
+    unawaited(_player.play().catchError((Object error) {
+      if (command == _command) _reportError(error);
+    }));
+  }
+
   @override
   Future<void> load(List<QueueEntry> entries, int index,
-      {Duration position = Duration.zero, bool play = true}) async {
-    await _player.setAudioSources(
-      [for (final e in entries) _source(e)],
-      initialIndex: index,
-      initialPosition: position,
-      preload: false,
-    );
-    if (play) unawaited(_player.play());
+      {Duration position = Duration.zero, bool play = true}) =>
+      _replace(index, position, entries: entries, play: play);
+
+  Future<void> _replace(int index, Duration position, {List<QueueEntry>? entries, required bool play}) async {
+    final command = _beginCommand();
+    _track = null;
+    if (_canRecover && _player.processingState == ProcessingState.loading) {
+      // just_audio ignores seeks during loading. Release a hung prepare
+      // before applying a new target or replacing the queue.
+      await _player.stop();
+    } else if (entries == null || !play) {
+      await _player.pause();
+    }
+    if (command != _command) return;
+    final playing = _player.playing;
+    await _setQueue(index, position, entries: entries);
+    if (play && !playing && command == _command) _start();
   }
 
   /// The local player never survives an app restart.
@@ -159,40 +265,66 @@ class LocalOutput implements Output {
 
   @override
   Future<void> play() async {
-    if (_player.processingState == ProcessingState.completed) {
-      await _player.seek(Duration.zero, index: 0);
-    } else if (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty) {
+    final source = _player.sequenceState.currentSource;
+    final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
+    if (cached || (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty)) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
       // home). The player may still count itself as playing, which makes
       // play() do nothing, so load the queue again where it was.
-      final index = _player.currentIndex ?? 0;
-      final position = _player.position;
-      await _player.pause();
-      await _player.setAudioSources(List.of(_player.audioSources),
-          initialIndex: index, initialPosition: position, preload: false);
+      final known = _track != null && _track == source;
+      return _replace(_player.currentIndex ?? 0, known ? _position : _player.position, play: true);
     }
-    unawaited(_player.play()); // completes only when playback pauses
+    final command = _beginCommand();
+    if (_player.processingState == ProcessingState.completed) {
+      _track = null;
+      await _player.seek(Duration.zero, index: 0);
+    }
+    if (command == _command) {
+      _start();
+      _watchProgress();
+    }
   }
 
   @override
-  Future<void> pause() => _player.pause();
-  @override
-  Future<void> stop() => _player.stop();
-  @override
-  Future<void> clear() async {
-    await _player.stop();
-    await _player.clearAudioSources();
+  Future<void> pause() {
+    _beginCommand();
+    return _player.pause();
   }
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> stop() {
+    _beginCommand();
+    cacheFetcher?.current(null);
+    return _player.stop();
+  }
   @override
-  Future<void> skipTo(int index) => _player.seek(Duration.zero, index: index);
+  Future<void> clear() async {
+    final command = _beginCommand();
+    cacheFetcher?.current(null);
+    _track = null;
+    await _player.stop();
+    if (command == _command) await _player.clearAudioSources();
+  }
+  @override
+  Future<void> seek(Duration position) => _seek(position);
+  @override
+  Future<void> skipTo(int index) => _seek(Duration.zero, index: index);
+
+  Future<void> _seek(Duration position, {int? index}) async {
+    if (_canRecover && _player.processingState == ProcessingState.loading) {
+      return _replace(index ?? _player.currentIndex ?? 0, position, play: _player.playing);
+    }
+    final command = _beginCommand();
+    _track = null;
+    await _player.seek(position, index: index);
+    if (command == _command) _watchProgress();
+  }
 
   Future<void> setVolume(double v) => _player.setVolume(v);
 
   @override
   Future<void> dispose() async {
+    _beginCommand();
     await _sub.cancel();
     await _player.dispose();
     await _states.close();

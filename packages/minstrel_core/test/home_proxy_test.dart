@@ -15,12 +15,15 @@ Uint8List pemToDer(String pem) => base64.decode(pem
     .join());
 
 /// A launchpad stand-in: pairing, info, and one audio file, optionally
-/// dropping the connection part way through.
+/// dropping the connection or going silent part way through.
 class FakeLaunchpad {
   late final HttpServer server;
   final audio = Uint8List.fromList(List.generate(1 << 20, (i) => (i * 7) & 0xff));
   final requests = <HttpRequest>[];
   int dropsLeft = 0;
+  int stallsLeft = 0;
+  bool stallInfo = false;
+  String? nextResumeProfile;
   int dropAfter = 300000;
   String? token;
 
@@ -32,6 +35,14 @@ class FakeLaunchpad {
       ..usePrivateKey('test/fixtures/launchpad-key.pem');
     server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, ctx);
     server.listen(_handle);
+  }
+
+  // Leave the socket open without sending any more bytes or a clean EOF.
+  Future<void> _stall(HttpResponse res, int start) {
+    stallsLeft--;
+    res.bufferOutput = false;
+    res.add(audio.sublist(start, start + dropAfter));
+    return res.flush();
   }
 
   Future<void> _handle(HttpRequest req) async {
@@ -54,6 +65,11 @@ class FakeLaunchpad {
     final base = req.headers.value('x-minstrel-base') ?? 'https://${req.headers.host}';
     if (req.uri.path == '/api/info') {
       res.headers.contentType = ContentType.json;
+      if (stallInfo) {
+        res.bufferOutput = false;
+        res.write('{');
+        return res.flush();
+      }
       res.write(jsonEncode({
         'name': 'Test home',
         'version': 'test',
@@ -81,8 +97,10 @@ class FakeLaunchpad {
       }
       res.headers
         ..contentType = ContentType('audio', 'flac')
+        ..set('etag', '"original"')
         ..set('accept-ranges', 'bytes');
       res.contentLength = end - start + 1;
+      if (stallsLeft > 0) return _stall(res, start);
       if (dropsLeft > 0) {
         dropsLeft--;
         final socket = await res.detachSocket();
@@ -99,6 +117,11 @@ class FakeLaunchpad {
       res.headers
         ..contentType = ContentType('audio', 'aac')
         ..set('x-minstrel-transcoded', 'aac-192');
+      if (req.headers.value('range') != null && nextResumeProfile != null) {
+        res.headers.set('x-minstrel-transcoded', nextResumeProfile!);
+        nextResumeProfile = null;
+      }
+      if (stallsLeft > 0) return _stall(res, 0);
       if (dropsLeft > 0) {
         dropsLeft--;
         // Chunked, as the launchpad sends it, and broken off mid-chunk.
@@ -156,7 +179,7 @@ void main() {
     setUp(() async {
       lp = FakeLaunchpad();
       await lp.start();
-      proxy = HomeProxy(maxOutage: const Duration(seconds: 10));
+      proxy = HomeProxy(maxOutage: const Duration(seconds: 10), bodyIdleTimeout: const Duration(milliseconds: 300));
       await proxy.start(port: 0);
     });
 
@@ -210,32 +233,60 @@ void main() {
       client.close();
     });
 
-    test('resumes a download when the connection drops', () async {
+    Future<List<int>> download(String file, {String? range}) async {
       final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
       proxy.add(home);
-      lp.dropsLeft = 2; // first response and first resume both break
       final client = HttpClient();
-      final resp = await (await client.getUrl(Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/a.flac'))).close();
-      final got = await resp.fold<List<int>>([], (a, b) => a..addAll(b));
-      expect(resp.statusCode, 200);
+      addTearDown(() => client.close(force: true));
+      final req = await client.getUrl(Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/$file'));
+      if (range != null) req.headers.set('range', range);
+      final resp = await req.close();
+      expect(resp.statusCode, range == null ? 200 : 206);
+      return resp.fold<List<int>>([], (a, b) => a..addAll(b));
+    }
+
+    List<String> ranges() => lp.requests.map((r) => r.headers.value('range')).whereType<String>().toList();
+
+    test('resumes a download when the connection drops', () async {
+      lp.dropsLeft = 2; // first response and first resume both break
+      final got = await download('a.flac');
       expect(got.length, lp.audio.length);
       expect(got, lp.audio);
-      final ranges = lp.requests.map((r) => r.headers.value('range')).whereType<String>().toList();
-      expect(ranges, ['bytes=300000-1048575', 'bytes=600000-1048575']);
-      client.close();
+      expect(ranges(), ['bytes=300000-1048575', 'bytes=600000-1048575']);
+    });
+
+    test('resumes a silent connection within the requested range', () async {
+      lp.stallsLeft = 1;
+      final got = await download('a.flac', range: 'bytes=100-500099');
+      expect(got, lp.audio.sublist(100, 500100));
+      expect(ranges(), ['bytes=100-500099', 'bytes=300100-500099']);
+      expect(lp.requests.last.headers.value('if-range'), '"original"');
     });
 
     test('resumes a compressed stream, passing over what was played', () async {
-      final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
-      proxy.add(home);
       lp.dropsLeft = 1;
-      final client = HttpClient();
-      final resp = await (await client.getUrl(Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/c.flac'))).close();
-      final got = await resp.fold<List<int>>([], (a, b) => a..addAll(b));
-      expect(resp.statusCode, 200);
+      final got = await download('c.flac');
       expect(got.length, lp.audio.length);
       expect(got, lp.audio);
-      client.close();
+    });
+
+    test('resumes a silent conversion only with the original profile', () async {
+      lp.stallsLeft = 1;
+      lp.nextResumeProfile = 'aac-128';
+      expect(await download('c.flac'), lp.audio);
+      expect(ranges(), ['bytes=300000-', 'bytes=300000-']);
+    });
+
+    test('a silent info response cannot hold the shared address probe open', () async {
+      final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
+      proxy.add(home);
+      lp.requests.clear();
+      lp.stallInfo = true;
+      await expectLater(Future.wait([proxy.info(home.id), proxy.info(home.id)]),
+          throwsA(isA<LaunchpadException>().having((e) => e.problem, 'problem', LaunchpadProblem.unreachable)));
+      expect(lp.requests, hasLength(1));
+      lp.stallInfo = false;
+      expect((await proxy.info(home.id)).name, 'Test home');
     });
 
     test('learns new addresses without dropping the connection', () async {

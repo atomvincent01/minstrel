@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'video_reach.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+
+import 'video_reach.dart';
 
 /// What a minstrel-launchpad's pairing QR code carries:
 /// `minstrel://pair?v=1&n=<name>&fp=<key hash>&c=<code>&a=<host:port>...&r=<host:port>...`,
@@ -270,6 +271,7 @@ Future<String> findLaunchpad(
   List<String> direct, {
   List<String> relays = const [],
   Duration relayDelay = const Duration(milliseconds: 1500),
+  Duration bodyIdleTimeout = const Duration(seconds: 10),
   String? token,
   bool Function()? mismatched,
 }) async {
@@ -307,7 +309,7 @@ Future<String> findLaunchpad(
         final rq = await client.getUrl(Uri.parse('https://$addr/api/info'));
         if (token != null) rq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         final resp = await rq.close().timeout(const Duration(seconds: 10));
-        await resp.drain<void>();
+        await resp.timeout(bodyIdleTimeout).drain<void>();
         final ok = token == null ? resp.statusCode == 404 : resp.statusCode == 200;
         if (ok) {
           if (!done.isCompleted) done.complete(addr);

@@ -2,6 +2,7 @@
 /// Pure Dart, so it also runs in a command-line client.
 library;
 
+export 'src/audio_byte_range.dart';
 export 'src/device.dart';
 export 'src/didl.dart';
 export 'src/discovery.dart';

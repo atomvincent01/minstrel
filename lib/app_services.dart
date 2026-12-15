@@ -259,6 +259,7 @@ class AppServices with AppPreferences {
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
+    player.localOutput.cacheFetcher = cacheFetcher;
     cache.playingKey = () {
       final uri = player.localOutput.cachedOrigin;
       return uri == null ? null : CacheStore.keyFor(uri);
@@ -361,17 +362,24 @@ class AppServices with AppPreferences {
   void _configurePreload() {
     unawaited(_preloading?.cancel());
     _preloading = null;
+    cacheFetcher.allowPreload = false;
     cacheFetcher.preload(const []);
     final local = player.localOutput;
     final count = preloadTracks;
     final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
     local.preloadClient = enabled ? http_ : null;
-    if (!enabled || !player.output.isLocal) return;
+    if (!enabled || !player.output.isLocal) {
+      cacheFetcher.current(null);
+      return;
+    }
     _preloading = preloadOnNetwork(
       local.upcoming(count),
       _preloadNetwork.receiveBroadcastStream(),
       cellular: preloadCellular.value,
-    ).listen(cacheFetcher.preload, onError: (Object _) => cacheFetcher.preload(const []));
+      onPermission: (allowed) => cacheFetcher.allowPreload = allowed,
+    ).listen((entries) {
+      if (cacheFetcher.allowPreload) cacheFetcher.preload(entries);
+    }, onError: (Object _) => cacheFetcher.preload(const []));
   }
 
   @visibleForTesting
@@ -379,10 +387,15 @@ class AppServices with AppPreferences {
     Stream<List<QueueEntry>> upcoming,
     Stream<dynamic> network, {
     required bool cellular,
-  }) => Rx.combineLatest2(upcoming, network.onErrorReturn('offline'), (List<QueueEntry> entries, dynamic connection) {
-    if (connection == 'wifi' || (cellular && connection == 'cellular')) return entries;
-    return const <QueueEntry>[];
-  });
+    void Function(bool)? onPermission,
+  }) {
+    final permission = network.onErrorReturn('offline').map((connection) =>
+        connection == 'wifi' || (cellular && connection == 'cellular'));
+    return Rx.combineLatest2(upcoming, permission, (List<QueueEntry> entries, bool allowed) {
+      onPermission?.call(allowed);
+      return allowed ? entries : const <QueueEntry>[];
+    });
+  }
 
   /// Where a track's server is: on this network, and answering at all.
   ///

@@ -255,7 +255,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
         if (on && (Platform.isIOS || Platform.isAndroid)) ...[
           ListTile(
             title: const Text('Preload upcoming tracks'),
-            subtitle: const Text('Save the next tracks on Wi-Fi to help with connection gaps. '
+            subtitle: const Text('Save the playing track and up to this many upcoming tracks on Wi-Fi. '
                 'Applies to new queues on this device.'),
             trailing: DropdownButton<int>(
               value: _app.preloadTracks,

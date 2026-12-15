@@ -4,9 +4,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/cache/device_storage.dart';
+import 'package:minstrel/cache/progressive_download.dart';
+import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 const mb = 1024 * 1024;
@@ -483,6 +486,184 @@ void main() {
       fetcher.preload(const []);
       await fetcher.pump();
       expect(fetched, isEmpty);
+    });
+  });
+
+  group('progressive playback', () {
+    late HttpServer server;
+    late QueueEntry track;
+    final client = MockClient((_) => throw StateError('Unexpected independent audio stream'));
+
+    QueueEntry local(String name) {
+      final r = res(name).withUri(Uri.http('127.0.0.1:${server.port}', '/$name'));
+      return QueueEntry(item(r), r);
+    }
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      track = local('playing.flac');
+      fetcher = CacheFetcher(store, proxy)..allowPreload = true;
+    });
+
+    tearDown(() => server.close(force: true));
+
+    Future<void> prefix(HttpResponse response) async {
+      response.bufferOutput = false;
+      response.contentLength = 6;
+      response.add([1, 2, 3]);
+      await response.flush();
+    }
+
+    test('a partial preload becomes the playing file and fills three more slots', () async {
+      final paths = <String>[];
+      final release = Completer<void>();
+      final started = Completer<void>();
+      server.listen((request) async {
+        paths.add(request.uri.path);
+        await prefix(request.response);
+        if (request.uri.path == '/playing.flac') {
+          started.complete();
+          await release.future;
+        }
+        request.response.add([4, 5, 6]);
+        await request.response.close();
+      });
+      fetcher.preload([track]);
+      await started.future;
+      fetcher.current(track);
+      final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      final first = await source.request(0, 3);
+      expect(first.sourceLength, 6);
+      expect(await first.stream.expand((b) => b).toList(), [1, 2, 3]);
+      final key = CacheStore.keyFor(track.resource.uri)!;
+      expect(store.entry(key), isNull);
+      fetcher.preload(['one', 'two', 'three', 'four'].map(local));
+      final tail = await source.request(2, 6);
+      final waiting = tail.stream.expand((b) => b).toList();
+      expect(paths, ['/playing.flac']);
+      release.complete();
+      expect(await waiting, [3, 4, 5, 6]);
+      await fetcher.pump();
+      expect(paths, ['/playing.flac', '/one', '/two', '/three']);
+      expect(store.fileOf(store.entry(key)!).readAsBytesSync(), [1, 2, 3, 4, 5, 6]);
+      final back = await source.request(1, 3);
+      expect(await back.stream.expand((b) => b).toList(), [2, 3]);
+      expect(paths.length, 4);
+    });
+
+    test('an opt-out prevents a foreground download on cellular', () async {
+      fetcher.allowPreload = false;
+      expect(await fetcher.open(track), isNull);
+      expect(store.bytes, 0);
+    });
+
+    for (final replace in [false, true]) {
+      test('offline preload keeps the prefix until the next eligible window (replace: $replace)', () async {
+        final requests = <String?>[];
+        final started = Completer<void>();
+        server.listen((request) async {
+          requests.add(request.headers.value('range'));
+          final response = request.response;
+          if (requests.length == 1) {
+            await prefix(response);
+            started.complete();
+            return;
+          }
+          if (!replace) {
+            response.statusCode = HttpStatus.partialContent;
+            response.headers.set('content-range', 'bytes 3-5/6');
+          }
+          response.add([4, 5, 6]);
+          await response.close();
+        });
+        fetcher.preload([track]);
+        await started.future;
+        // Wait for the writer, not merely the server's socket flush.
+        final tmp = store.dir.listSync().whereType<File>().singleWhere((f) => f.path.contains('fetching-'));
+        while (await tmp.length() < 3) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        fetcher.allowPreload = false;
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        expect(requests, [null]);
+        expect(store.bytes, 0);
+        final next = replace ? local('different.flac') : track;
+        fetcher.allowPreload = true;
+        fetcher.preload([next]);
+        await fetcher.pump();
+        expect(requests, [null, replace ? null : 'bytes=3-']);
+        final kept = store.entry(CacheStore.keyFor(next.resource.uri)!)!;
+        expect(await store.fileOf(kept).readAsBytes(), [if (!replace) ...[1, 2, 3], 4, 5, 6]);
+        expect(tmp.existsSync(), isFalse);
+      });
+    }
+
+    test('a stalled response resumes at the first missing byte with one writer', () async {
+      final requests = <String?>[];
+      final release = Completer<void>();
+      server.listen((request) async {
+        requests.add(request.headers.value('range'));
+        final response = request.response;
+        response.headers.set('etag', '"version"');
+        if (requests.length == 1) {
+          await prefix(response);
+          await release.future;
+          return;
+        }
+        final validator = request.headers.value('if-range');
+        response.statusCode = HttpStatus.partialContent;
+        response.headers.set('content-range', 'bytes 3-5/6');
+        response.add([4, 5, 6]);
+        await response.close();
+        expect(validator, '"version"');
+      });
+      final job = ProgressiveDownload(track.resource.uri, File('${root.path}/silent'), 100,
+          timeout: const Duration(milliseconds: 350))..promote();
+      addTearDown(job.cancel);
+      job.kept = job.write();
+      expect(await job.ready, isTrue);
+      expect(await job.read(0, 6).expand((b) => b).toList(), [1, 2, 3, 4, 5, 6]);
+      expect(await job.kept, isTrue);
+      release.complete();
+      expect(requests, [null, 'bytes=3-']);
+    });
+
+    for (final changed in [false, true]) {
+      test('a server ignoring Range must replay identical bytes (changed: $changed)', () async {
+        var requests = 0;
+        server.listen((request) async {
+          final response = request.response;
+          if (++requests == 1) {
+            await prefix(response);
+            return;
+          }
+          response.add([1, 2, changed ? 0 : 3, 4, 5, 6]);
+          await response.close();
+        });
+        final job = ProgressiveDownload(track.resource.uri, File('${root.path}/replay'), 100,
+            timeout: const Duration(milliseconds: 350), attempts: 2);
+        job.kept = job.write();
+        expect(await job.kept, !changed);
+        expect(requests, 2);
+        expect(await job.file.readAsBytes(), changed ? [1, 2, 3] : [1, 2, 3, 4, 5, 6]);
+      });
+    }
+
+    test('abandoning a track wakes waiting readers without keeping the prefix', () async {
+      final release = Completer<void>();
+      server.listen((request) async {
+        await prefix(request.response);
+        await release.future;
+      });
+      fetcher.current(track);
+      final job = (await fetcher.open(track))!;
+      expect(await job.read(0, 3).expand((b) => b).toList(), [1, 2, 3]);
+      final waiting = job.read(3, 6).toList();
+      fetcher.current(local('other'));
+      release.complete();
+      expect(await waiting, isEmpty);
+      expect(await job.kept, isFalse);
+      expect(store.bytes, 0);
     });
   });
 
