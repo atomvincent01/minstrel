@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'audio_byte_range.dart';
 import 'launchpad.dart';
@@ -79,6 +80,16 @@ bool _sameIPv6Subnet(List<int> a, List<int> b) {
     if (a[i] != b[i]) return false;
   }
   return true;
+}
+
+/// An opaque, short-lived handoff. Never serialize it to the queue or log
+/// the headers. The paired public key was verified on the live connection.
+final class SatelliteDownload {
+  final Uri url;
+  final Uint8List certificate;
+  final Map<String, String> headers;
+
+  SatelliteDownload(this.url, this.certificate, this.headers);
 }
 
 /// A local HTTP server that makes paired homes look like LAN servers to the
@@ -387,6 +398,30 @@ class HomeProxy {
     final s = status(parts.home);
     if (s.state != HomeState.connected || !s.atHome) return null;
     return parts.url;
+  }
+
+  /// Only the connected, paired relay can receive credentials. Never
+  /// derive the HTTPS authority from a track or use an old proxy port.
+  SatelliteDownload? satelliteDownload(Uri uri) {
+    final parts = lanParts(uri);
+    if (parts == null || uri.userInfo.isNotEmpty || uri.hasFragment) return null;
+    final link = _links[parts.home];
+    final address = link?.status.address;
+    final cert = link?.certificate;
+    if (link == null || address == null || cert == null ||
+        link.status.state != HomeState.connected || !link.status.viaSatellite ||
+        !link.home.relays.contains(address) || compressionFor(parts.home) != null) {
+      return null;
+    }
+    final local = base(parts.home);
+    final raw = uri.toString();
+    if (!raw.startsWith('$local/u/')) return null;
+    final target = Uri.tryParse('https://$address${raw.substring(local.toString().length)}');
+    if (target == null || target.userInfo.isNotEmpty || target.hasFragment ||
+        target.path != uri.path.substring(local.path.length) || target.query != uri.query) {
+      return null;
+    }
+    return SatelliteDownload(target, cert, link.headersFor(local));
   }
 
   /// Routes a home track's cover by the same path as its playable resource.
@@ -882,6 +917,13 @@ LaunchpadProblem? _problemFor(HttpClientResponse r) {
 /// One home's connection: which launchpad address works right now.
 class _Link {
   Home home;
+  Uint8List? certificate;
+
+  Map<String, String> headersFor(Uri base) => {
+    HttpHeaders.authorizationHeader: 'Bearer ${home.token}',
+    'x-minstrel-base': base.toString(),
+  };
+
   final void Function() _changed;
   final Duration _bodyIdleTimeout;
   bool _mismatch = false;
@@ -974,13 +1016,15 @@ class _Link {
         final rq = await _client.openUrl(method, Uri.parse('https://$addr$path'));
         rq.followRedirects = false;
         headers.forEach(rq.headers.set);
-        rq.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${home.token}');
-        rq.headers.set('X-Minstrel-Base', base.toString());
+        headersFor(base).forEach(rq.headers.set);
         if (body != null) {
           rq.contentLength = body.length;
           rq.add(body);
         }
         final resp = await rq.close().timeout(const Duration(seconds: 60));
+        // _client trusts only this home's pinned SPKI. Native clients
+        // narrow that further to the exact leaf on this working route.
+        if (status.viaSatellite) certificate = resp.certificate?.der;
         if (resp.statusCode == 401) {
           _set(const HomeStatus(HomeState.notPaired, problem: LaunchpadProblem.notPaired));
         }

@@ -260,6 +260,7 @@ class AppServices with AppPreferences {
       },
     );
     cacheFetcher = CacheFetcher(cache, homes.proxy,
+        background: _downloadTime,
         keepArtwork: artworkCache.keep,
         directoryFor: (home, udn) =>
             registry.homeServers(home).where((s) => s.udn == udn).firstOrNull?.contentDirectory);
@@ -276,6 +277,7 @@ class AppServices with AppPreferences {
     parallelDownloads.addListener(_setParallelDownloads);
     backgroundDownloads.addListener(_updateDownloadTime);
     cacheFetcher.addListener(_updateDownloadTime);
+    player.localOutput.states.map((s) => s.playing).distinct().listen((_) => _updateDownloadTime());
     _downloadTime.addListener(() {
       if (!_downloadTime.value && !player.localOutput.state.playing) cacheFetcher.preload(const []);
     });
@@ -298,10 +300,14 @@ class AppServices with AppPreferences {
     AppLifecycleListener(
       onResume: () {
         _downloadTime.resumed();
+        _updateDownloadTime();
         unawaited(cacheFetcher.pump());
         _pruneQueueSoon();
       },
-      onHide: cache.flushArtwork,
+      onHide: () {
+        cache.flushArtwork();
+        _updateDownloadTime();
+      },
       onDetach: cache.flushArtwork,
     );
     unawaited(cacheFetcher.pump());
@@ -377,6 +383,11 @@ class AppServices with AppPreferences {
   }
 
   void _updateDownloadTime() {
+    _downloadTime.setRoute(
+      paused: player.output.isLocal && !player.localOutput.state.playing &&
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed && cacheFetcher.allowPreload,
+      cellular: preloadCellular.value,
+    );
     _downloadTime.update(
       enabled: backgroundDownloads.value && cache.enabled && cache.budget > 0,
       hasWork: cacheFetcher.hasWorkInFlight,

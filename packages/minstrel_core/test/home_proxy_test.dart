@@ -214,6 +214,30 @@ void main() {
           throwsA(isA<LaunchpadException>().having((e) => e.problem, 'problem', LaunchpadProblem.badCode)));
     });
 
+    test('hands off only media on the pinned active satellite, preserving signed paths', () async {
+      final paired = await pairWithLaunchpad(invitation(), deviceName: 'phone');
+      final home = paired.copyWith(addresses: [], relays: [lp.address]);
+      proxy.add(home);
+      final base = proxy.base(home.id);
+      const path = '/u/192.168.1.9:9790/a%20b%2Fc.flac?k=x%2By%3D';
+      final url = Uri.parse('$base$path');
+      expect(proxy.satelliteDownload(url), isNull);
+      await proxy.info(home.id);
+      final route = proxy.satelliteDownload(url)!;
+      expect(route.url.toString(), 'https://${lp.address}$path');
+      expect(route.headers['authorization'], 'Bearer ${home.token}');
+      expect(route.headers['x-minstrel-base'], base.toString());
+      expect(spkiFingerprint(route.certificate), fixtureFingerprint);
+      expect(proxy.satelliteDownload(url.replace(port: 1)), isNull);
+      expect(proxy.satelliteDownload(Uri.parse('$base/api/info')), isNull);
+      expect(proxy.satelliteDownload(Uri.parse('$base/u/8.8.8.8:443/music')), isNull);
+      proxy.compression = 'aac-128';
+      expect(proxy.satelliteDownload(url), isNull);
+      proxy.compression = null;
+      proxy.remove(home.id);
+      expect(proxy.satelliteDownload(url), isNull);
+    });
+
     test('relays with the token and a loopback base', () async {
       final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
       proxy.add(home);
@@ -225,6 +249,7 @@ void main() {
 
       final url = Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/a.flac');
       expect(HomeProxy.isHomeUrl(url), isTrue);
+      expect(proxy.satelliteDownload(url), isNull);
       // Reached at a loopback address here, so not "at home": a renderer
       // seen from this device needn't be on the server's network.
       expect(proxy.lanUrlFor(url), isNull);

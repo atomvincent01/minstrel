@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import 'background_downloads.dart';
 import 'cache_store.dart';
 import 'progressive_download.dart';
 
@@ -94,6 +95,7 @@ enum _Wish {
 class CacheFetcher extends ChangeNotifier {
   final CacheStore store;
   final HomeProxy proxy;
+  final BackgroundDownloads? background;
   final Future<void> Function(Uri)? keepArtwork;
   final ContentDirectory? Function(String home, String udn)? directoryFor;
 
@@ -107,7 +109,8 @@ class CacheFetcher extends ChangeNotifier {
   /// worth of listening; past that the oldest wish is not worth keeping.
   static const maxWanted = 300;
 
-  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
+  CacheFetcher(this.store, this.proxy,
+      {this.background, this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
   final _deferred = <String, Timer>{};
@@ -183,7 +186,6 @@ class CacheFetcher extends ChangeNotifier {
   set allowPreload(bool allowed) {
     if (allowed == _allowPreload) return;
     _allowPreload = allowed;
-    final active = hasWorkInFlight;
     if (allowed) {
       _downloads[_current]?.retryNow();
     } else {
@@ -192,7 +194,7 @@ class CacheFetcher extends ChangeNotifier {
       _downloads[_preloading?.key]?.suspend();
       _prioritizeRequests();
     }
-    if (active != hasWorkInFlight) notifyListeners();
+    notifyListeners();
   }
 
   Future<void> _running = Future.value();
@@ -255,8 +257,11 @@ class CacheFetcher extends ChangeNotifier {
   void _cancelPreload({bool retry = false}) {
     final want = _preloading;
     if (want == null) return;
-    _preloading = null;
     final active = _downloads[want.key];
+    // Keep ownership through _keep if the grant expires as the last
+    // range lands. The digest check still precedes adoption.
+    if (active != null && active.part.bytes == active.length) return;
+    _preloading = null;
     if (active?.playing == true) return;
     active?.cancel();
     if (retry && _allowPreload && _window.contains(want.key)) _ahead.insert(0, want);
@@ -518,7 +523,8 @@ class CacheFetcher extends ChangeNotifier {
       existing.cancel();
     }
     final tmp = File('${store.dir.path}/partial-${DateTime.now().microsecondsSinceEpoch}');
-    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget, owner: want.owner);
+    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget,
+        owner: want.owner, background: background);
     final working = hasWorkInFlight;
     _downloads[key] = transfer;
     // Include setup, adoption and final cleanup in the failure boundary.
@@ -588,6 +594,7 @@ class CacheFetcher extends ChangeNotifier {
       final override = download;
       final complete = override == null
           ? await transfer.write(
+              satellite: proxy.satelliteDownload,
               remember: (p) => store.rememberPartial(want.key, p),
               confirmMissing: () => _confirmedMissing(want),
               onInterrupted: () {

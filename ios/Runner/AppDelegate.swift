@@ -13,6 +13,7 @@ import UIKit
 
   private lazy var downloadChannel = FlutterMethodChannel(
     name: "org.minstrelplayer/backgroundDownloads", binaryMessenger: engine.binaryMessenger)
+  private let ranges = BackgroundRangeDownload()
   private var downloadTask: (id: UIBackgroundTaskIdentifier, token: UUID)?
   private var downloadExpired = false
 
@@ -20,6 +21,7 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    ranges.reconnect()
     engine.run()
     GeneratedPluginRegistrant.register(with: engine)
     CarPlayBridge.shared.attach(engine.binaryMessenger)
@@ -28,8 +30,21 @@ import UIKit
       .setStreamHandler(PreloadNetwork())
     DeviceStorage.shared.attach(engine.binaryMessenger)
     downloadChannel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "setActive" else { result(FlutterMethodNotImplemented); return }
-      result(self?.setDownloadsActive(call.arguments as? Bool == true) ?? false)
+      guard let self else { result(nil); return }
+      switch call.method {
+      case "setActive":
+        result(self.setDownloadsActive(call.arguments as? Bool == true))
+      case "fetchRange":
+        self.ranges.fetch(call.arguments, result)
+      case "rangeConsumed":
+        self.ranges.consumed(call.arguments as? String)
+        result(nil)
+      case "cancelRange":
+        self.ranges.cancel(call.arguments as? String)
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
     }
     FlutterMethodChannel(name: "org.minstrelplayer/lan", binaryMessenger: engine.binaryMessenger)
       .setMethodCallHandler { call, result in
@@ -37,6 +52,18 @@ import UIKit
         result(Self.lanPrefixes())
       }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func application(
+    _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    if identifier == BackgroundRangeDownload.identifier {
+      ranges.backgroundCompletion = completionHandler
+    } else {
+      super.application(application, handleEventsForBackgroundURLSession: identifier,
+                        completionHandler: completionHandler)
+    }
   }
 
   /// Keep the Dart cache writer and home proxy running for as long as iOS allows.

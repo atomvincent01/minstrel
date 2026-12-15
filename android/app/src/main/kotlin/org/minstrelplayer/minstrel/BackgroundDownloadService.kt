@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -15,9 +17,11 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
-/** Keeps the existing Dart writer and home proxy running during an opted-in transfer. */
+/** Keeps the Dart writer running and stages paired satellite ranges during its grant. */
 class BackgroundDownloadService : Service() {
     private companion object {
         const val CHANNEL = "org.minstrelplayer.downloads"
@@ -35,6 +39,11 @@ class BackgroundDownloadService : Service() {
         init {
             channel.setMethodCallHandler { call, result ->
                 when {
+                    call.method == "fetchRange" -> running?.fetchRange(call, result) ?: result.success(null)
+                    call.method == "cancelRange" -> {
+                        running?.transfer?.takeIf { it.file.path == call.arguments }?.cancel()
+                        result.success(null)
+                    }
                     call.method != "setActive" -> result.notImplemented()
                     call.arguments != true -> {
                         running?.stopSelf()
@@ -67,6 +76,7 @@ class BackgroundDownloadService : Service() {
         // A transfer can end before onStartCommand. Always promote promptly,
         // but only grant the request if Dart still has work for us.
         fun complete(service: BackgroundDownloadService?) {
+            if (service == null) running?.transfer?.cancel()
             running = service
             for (result in pending) result.success(service != null)
             pending.clear()
@@ -74,22 +84,63 @@ class BackgroundDownloadService : Service() {
 
         val requested get() = pending.isNotEmpty()
 
-        fun destroyed(service: BackgroundDownloadService) {
+        fun expired(service: BackgroundDownloadService) {
             if (running !== service) return
-            running = null
+            complete(null)
             channel.invokeMethod("expired", null)
         }
     }
 
     private val controller get() = (application as MinstrelApplication).backgroundDownloads
     private val main = Handler(Looper.getMainLooper())
+    private val timeout = Runnable { expire() }
     private var wakeLock: PowerManager.WakeLock? = null
+    private var transfer: SatelliteRange? = null
+
+    private fun fetchRange(call: MethodCall, result: MethodChannel.Result) {
+        val path = (call.arguments as? Map<*, *>)?.get("file") as? String
+        if (path == null || !path.endsWith(".range") || transfer != null) return result.success(null)
+        val task = SatelliteRange(File(path))
+        transfer = task
+        Thread {
+            val headers = try {
+                download(task, call)
+            } catch (_: Exception) {
+                // Permissions and network availability can change during handoff.
+                null
+            }
+            main.post {
+                transfer = null
+                result.success(headers)
+            }
+        }.start()
+    }
+
+    private fun download(task: SatelliteRange, call: MethodCall): Map<String, String>? {
+        if (task.file.canonicalFile.parentFile != File(filesDir, "music-cache").canonicalFile) return null
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = manager.activeNetwork ?: return null
+        if (call.argument<Boolean>("cellular") != true) {
+            val caps = manager.getNetworkCapabilities(network) ?: return null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            ) return null
+        }
+        // Bind to the checked route so a Wi-Fi loss cannot silently switch to mobile data.
+        return task.fetch(
+            call.argument<String>("url") ?: return null,
+            call.argument<Map<String, String>>("headers") ?: return null,
+            call.argument<ByteArray>("certificate") ?: return null,
+            call.argument<Number>("length")?.toLong() ?: return null,
+            network::openConnection,
+        )
+    }
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            stopSelf()
+            expire()
         } else if (wakeLock == null) {
             try {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -98,7 +149,7 @@ class BackgroundDownloadService : Service() {
                     wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Minstrel:Downloads").apply {
                         acquire(LIMIT_MS)
                     }
-                    main.postDelayed({ stopSelf() }, LIMIT_MS)
+                    main.postDelayed(timeout, LIMIT_MS)
                     controller.complete(this)
                 } else {
                     stopSelf()
@@ -112,12 +163,18 @@ class BackgroundDownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+    override fun onTimeout(startId: Int, fgsType: Int) = expire()
+
+    private fun expire() {
+        controller.expired(this)
+        stopSelf()
+    }
 
     override fun onDestroy() {
-        main.removeCallbacksAndMessages(null)
+        // Keep the worker's final channel reply even if the service has ended.
+        main.removeCallbacks(timeout)
         wakeLock?.let { if (it.isHeld) it.release() }
-        controller.destroyed(this)
+        controller.expired(this)
         super.onDestroy()
     }
 
