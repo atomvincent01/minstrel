@@ -48,6 +48,7 @@ mixin AppPreferences {
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
+  late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
 
   // Use the short side so rotating a phone does not change its default.
   BoolPreference? _largerMiniPlayer;
@@ -269,6 +270,7 @@ class AppServices with AppPreferences {
     };
     player.outputListenable.addListener(_configurePreload);
     preloadCellular.addListener(_configurePreload);
+    parallelDownloads.addListener(_setParallelDownloads);
     _configurePreload();
     player.copyForRenderer = _copyForRenderer;
     homes.proxy.localCopies = (name) {
@@ -360,6 +362,11 @@ class AppServices with AppPreferences {
 
   StreamSubscription<List<QueueEntry>>? _preloading;
 
+  void _setParallelDownloads() {
+    cacheFetcher.parallelDownloads = parallelDownloads.value && player.localOutput.preloadClient != null &&
+        player.output.isLocal;
+  }
+
   /// Follow the actual device network. A direct URL, a reachable home
   /// or a VPN alone cannot tell us whether this transfer uses mobile data.
   void _configurePreload() {
@@ -371,6 +378,7 @@ class AppServices with AppPreferences {
     final count = preloadTracks;
     final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
     local.preloadClient = enabled ? http_ : null;
+    _setParallelDownloads();
     cacheFetcher.preloadCellular = enabled && player.output.isLocal && preloadCellular.value;
     if (!enabled || !player.output.isLocal) {
       cacheFetcher.current(null);

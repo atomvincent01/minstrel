@@ -132,7 +132,12 @@ class LocalOutput implements Output {
         }),
         states,
         _player.bufferedPositionStream,
-        (SequenceState q, OutputState s, Duration b) => preloadWindow(q, s, b, count),
+        (SequenceState q, OutputState s, Duration b) {
+          final window = preloadWindow(q, s, b, count);
+          // The reserve can change even when the upcoming tracks stay the same.
+          cacheFetcher?.playbackReserve = window.isEmpty ? Duration.zero : b - s.position;
+          return window;
+        },
       ).distinct(listEquals);
 
   /// The audio handler physically reorders the sequence for shuffle. A

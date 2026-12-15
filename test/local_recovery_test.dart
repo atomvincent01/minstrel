@@ -5,12 +5,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'library_fixtures.dart';
+
+class _Reserve extends Fake implements CacheFetcher {
+  @override
+  void current(QueueEntry? entry) {}
+  @override
+  Duration playbackReserve = Duration.zero;
+}
 
 class _Player extends Fake implements AudioPlayer {
   final _events = BehaviorSubject.seeded(PlayerState(false, ProcessingState.idle));
@@ -28,6 +36,10 @@ class _Player extends Fake implements AudioPlayer {
   Duration position = Duration.zero;
   @override
   Duration bufferedPosition = Duration.zero;
+  @override
+  Stream<Duration> get bufferedPositionStream => _events.map((_) => bufferedPosition);
+  @override
+  Stream<SequenceState> get sequenceStateStream => _events.map((_) => sequenceState);
   @override
   SequenceState get sequenceState => SequenceState(
         sequence: audioSources.cast<IndexedAudioSource>(),
@@ -114,6 +126,29 @@ void main() {
     player.loads.clear();
     return (player, output);
   }
+
+  testWidgets('reserve follows playback even when the preload window is unchanged', (tester) async {
+    final (player, output) = await start(tester);
+    final cache = _Reserve();
+    output.cacheFetcher = cache;
+    player.bufferedPosition = const Duration(seconds: 30);
+    await player.seek(Duration.zero, index: 0);
+    await tester.pump();
+    final windows = <List<QueueEntry>>[];
+    final sub = output.upcoming(3).listen(windows.add);
+    await tester.pump();
+    expect(cache.playbackReserve, const Duration(seconds: 30));
+    player.report(ProcessingState.ready, at: const Duration(seconds: 5));
+    await tester.pump();
+    expect(cache.playbackReserve, const Duration(seconds: 25));
+    expect(windows.single, [entries[1]]);
+    await output.pause();
+    await tester.pump();
+    expect(cache.playbackReserve, Duration.zero);
+    expect(windows.last, isEmpty);
+    await tester.runAsync(sub.cancel);
+    await tester.runAsync(output.dispose);
+  }, timeout: const Timeout(Duration(seconds: 10)));
 
   testWidgets('a slow first load gets 30 seconds even at a saved position', (tester) async {
     final (player, output) = await start(tester, loading: true);

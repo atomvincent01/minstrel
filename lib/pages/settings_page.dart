@@ -271,12 +271,19 @@ class _OfflineCacheState extends State<_OfflineCache> {
               },
             ),
           ),
-          if (_app.preloadTracks > 0)
+          if (_app.preloadTracks > 0) ...[
             PreferenceSwitch(
               preference: _app.preloadCellular,
               title: 'Also preload on cellular',
               subtitle: 'This can use a lot of mobile data, especially with lossless music.',
             ),
+            PreferenceSwitch(
+              preference: _app.parallelDownloads,
+              title: 'Parallel downloads',
+              subtitle: 'Preload the next track while the current one downloads. '
+                  'Playback takes priority if the connection slows.',
+            ),
+          ],
         ],
         ListTile(
           title: Text(on ? 'Room for music and artwork' : 'Room for artwork'),

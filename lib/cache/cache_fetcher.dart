@@ -136,8 +136,57 @@ class CacheFetcher extends ChangeNotifier {
   String? _current;
   bool _allowPreload = false;
   bool preloadCellular = false;
+  Completer<bool>? _promoted;
+  bool _parallelDownloads = false;
+  bool _sharing = false;
+  Duration _reserve = Duration.zero;
 
   bool get allowPreload => _allowPreload;
+
+  /// Let the existing serial preload worker overlap the current transfer.
+  /// A falling reserve gives the current track the connection back.
+  set parallelDownloads(bool enabled) {
+    if (_parallelDownloads == enabled) return;
+    _parallelDownloads = enabled;
+    if (enabled) {
+      _releasePreloadWorker();
+    } else {
+      _yieldToPlayback();
+    }
+  }
+
+  // A speculative writer can become the player's writer before or after
+  // parallel downloads are enabled. Serial mode always waits for completion.
+  void _releasePreloadWorker() {
+    if (!_parallelDownloads || _downloads[_fetching]?.playing != true) return;
+    _promoted?.complete(true);
+    _promoted = null;
+  }
+
+  set playbackReserve(Duration reserve) {
+    if (!_parallelDownloads || !_allowPreload || _closed || _current == null) return;
+    final previous = _reserve;
+    // Measure a gradual decline from the high point, not just the last tick.
+    if (_sharing && previous - reserve >= const Duration(seconds: 5)) _yieldToPlayback();
+    if (!_sharing || reserve > previous) _reserve = reserve;
+    if (!_sharing && reserve > previous && reserve >= const Duration(seconds: 24) &&
+        _downloads[_current]?.playing == true) {
+      _sharing = true;
+      if (_ahead.isNotEmpty) unawaited(pump());
+    }
+  }
+
+  void _yieldToPlayback() {
+    if (!_sharing) return;
+    _sharing = false;
+    if (_downloads[_current]?.playing == true) _cancelPreload(retry: true);
+  }
+
+  bool get _canPreload {
+    if (_parallelDownloads && !_allowPreload) return false;
+    // A native gapless reader may already be fetching the next track.
+    return _downloads.entries.every((e) => !e.value.playing || (e.key == _current && _sharing));
+  }
 
   // When either network is allowed, an initial or temporary "offline"
   // report must not send a new playback request down the direct path.
@@ -149,6 +198,7 @@ class CacheFetcher extends ChangeNotifier {
     if (allowed) {
       _downloads[_current]?.retryNow();
     } else {
+      _sharing = false;
       _ahead.clear();
       _downloads[_preloading?.key]?.suspend();
       _prioritizeRequests();
@@ -197,7 +247,7 @@ class CacheFetcher extends ChangeNotifier {
     }
     final active = _preloading;
     if (active != null) {
-      if (_ahead.firstOrNull?.resource == active.resource) {
+      if (_canPreload && _ahead.firstOrNull?.resource == active.resource) {
         _ahead.removeAt(0);
         _downloads[active.key]?.retryNow();
       } else {
@@ -207,10 +257,14 @@ class CacheFetcher extends ChangeNotifier {
     if (_ahead.isNotEmpty) unawaited(pump());
   }
 
-  void _cancelPreload() {
-    final active = _downloads[_preloading?.key];
+  void _cancelPreload({bool retry = false}) {
+    final want = _preloading;
+    if (want == null) return;
     _preloading = null;
-    if (active != null && !active.playing) active.cancel();
+    final active = _downloads[want.key];
+    if (active?.playing == true) return;
+    active?.cancel();
+    if (retry && _allowPreload && _window.contains(want.key)) _ahead.insert(0, want);
   }
 
   /// Asks for [items] to be kept on this device, whether or not they are
@@ -316,9 +370,7 @@ class CacheFetcher extends ChangeNotifier {
   // A retrying or suspended preload must not block an explicit download.
   void _prioritizeRequests() {
     if (_preloading != null && _wanted.any((w) => w.requested && !_waiting(w.key))) {
-      final active = _preloading!;
-      _cancelPreload();
-      if (_allowPreload && _window.contains(active.key)) _ahead.insert(0, active);
+      _cancelPreload(retry: true);
     }
   }
 
@@ -337,16 +389,22 @@ class CacheFetcher extends ChangeNotifier {
       final next = _ahead.indexWhere((w) => !_waiting(w.key));
       final ahead = next >= 0 && (at < 0 || !_wanted[at].requested);
       if (!ahead && at < 0) return;
-      // Finish the foreground transfer first. It wakes the worker when
-      // complete, even if the native player has a small read-ahead buffer.
-      if (ahead && _downloads[_current]?.playing == true) return;
+      if (ahead && !_canPreload) return;
       final want = ahead ? _ahead.removeAt(next) : _wanted[at];
       if (ahead) _preloading = want;
       _fetching = want.key;
       notifyListeners();
       final quality = ahead || want.requested ? playbackQuality(want.resource) : want.resource;
       final transfer = store.wants(want.key, quality) ? _start(want, ahead) : null;
-      final held = await transfer?.kept ?? true;
+      final bool held;
+      if (ahead && transfer != null) {
+        final promoted = _promoted = Completer<bool>();
+        _releasePreloadWorker();
+        held = await Future.any([transfer.kept, promoted.future]);
+        _promoted = null;
+      } else {
+        held = await transfer?.kept ?? true;
+      }
       final retryPreload = _preloading == want && transfer?.cancelled == true;
       _fetching = null;
       // Transport failures retry in the writer. For other failures (such
@@ -431,7 +489,11 @@ class CacheFetcher extends ChangeNotifier {
     final previous = _downloads[_current];
     if (previous != null && previous.playing) previous.cancel();
     _current = key;
+    _sharing = false;
+    _reserve = Duration.zero;
     _downloads[key]?.promote();
+    _releasePreloadWorker();
+    if (_parallelDownloads) preload(const []);
   }
 
   /// Attach the native player's range requests to the same writer as the
@@ -453,6 +515,8 @@ class CacheFetcher extends ChangeNotifier {
       active = _start(want, true);
     }
     active.promote();
+    _releasePreloadWorker();
+    if (_parallelDownloads && !_canPreload) _cancelPreload(retry: true);
     if (!await active.ready || active.cancelled) {
       await active.kept;
       if (active.storageError case final error?) throw error;
@@ -535,7 +599,10 @@ class CacheFetcher extends ChangeNotifier {
       final complete = override == null
           ? await transfer.write(
               remember: (p) => store.rememberPartial(want.key, p),
-              confirmMissing: () => _confirmedMissing(want))
+              confirmMissing: () => _confirmedMissing(want),
+              onInterrupted: () {
+                if (_downloads[_current] == transfer) _yieldToPlayback();
+              })
           : await override(transfer.uri, tmp);
       // Only count conclusive response failures. Timeouts, lost routes,
       // cancellation and suspensions never spend a track's retry budget.

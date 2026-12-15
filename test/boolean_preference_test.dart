@@ -43,32 +43,33 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
-  testWidgets('optional switches start off and save only their own choice', (tester) async {
+  testWidgets('parallel downloads default to off and leave the cellular preference alone', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final first = BoolPreference(prefs, 'first');
-    final second = BoolPreference(prefs, 'second');
-    addTearDown(first.dispose);
-    addTearDown(second.dispose);
+    final settings = _Preferences(prefs);
+    final cellular = settings.preloadCellular;
+    final parallel = settings.parallelDownloads;
+    addTearDown(cellular.dispose);
+    addTearDown(parallel.dispose);
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
-      PreferenceSwitch(preference: first, title: 'First', subtitle: 'First choice'),
-      PreferenceSwitch(preference: second, title: 'Second', subtitle: 'Second choice'),
+      PreferenceSwitch(preference: cellular, title: 'Cellular', subtitle: 'Cellular choice'),
+      PreferenceSwitch(preference: parallel, title: 'Parallel downloads', subtitle: 'Parallel choice'),
     ]))));
     Iterable<bool> switches() =>
         tester.widgetList<SwitchListTile>(find.byType(SwitchListTile)).map((tile) => tile.value);
 
     expect(switches(), [false, false]);
-    await tester.tap(find.text('Second'));
+    await tester.tap(find.text('Parallel downloads'));
     await tester.pumpAndSettle();
     expect(switches(), [false, true]);
     await prefs.reload();
-    final restored = BoolPreference(prefs, 'second');
+    final restored = _Preferences(prefs).parallelDownloads;
     addTearDown(restored.dispose);
     expect(restored.value, isTrue);
-    await tester.tap(find.text('Second'));
+    await tester.tap(find.text('Parallel downloads'));
     await tester.pumpAndSettle();
     expect(switches(), [false, false]);
-    expect(prefs.getBool('second'), isFalse);
-    expect(prefs.containsKey('first'), isFalse);
-  });
+    expect(prefs.getBool('parallelDownloads'), isFalse);
+    expect(prefs.containsKey('preloadCellular'), isFalse);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 }

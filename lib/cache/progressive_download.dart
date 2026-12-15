@@ -141,6 +141,7 @@ class ProgressiveDownload {
   Future<bool> write({
     Future<void> Function(PartialTrack)? remember,
     Future<bool> Function()? confirmMissing,
+    void Function()? onInterrupted,
   }) async {
     RandomAccessFile? writer;
     try {
@@ -269,6 +270,7 @@ class ProgressiveDownload {
         if (part.digest != null && part.bytes > 0 && _seek == null) _verifyFrom ??= part.endAt(0);
         if (_suspended || _seek != null) continue;
         if (cancelled) return false;
+        if (playing) onInterrupted?.call();
         if (part.bytes > before) delay = const Duration(milliseconds: 500);
         _retry = Completer<void>();
         await _retry!.future.timeout(delay, onTimeout: () {});
