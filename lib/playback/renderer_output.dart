@@ -318,6 +318,11 @@ class RendererOutput implements Output {
   // No declared range: the 0 to 100 is a guess, so the slider keeps a curve.
   bool _curved = true;
   int? _volumeToSend;
+  // Counts changes made here, so a read that started before one doesn't
+  // put the old level back.
+  int _volumeChanges = 0;
+  Timer? _volumePoll;
+  int _volumeWatchers = 0;
   bool _sendingVolume = false;
 
   int _percentOf(int level) => _range.max == _range.min
@@ -326,8 +331,26 @@ class RendererOutput implements Output {
   int _levelOf(int percent) =>
       (_range.min + percent * (_range.max - _range.min) / 100).round().clamp(_range.min, _range.max);
 
+  /// Re-reads the volume every [every] while anyone watches, so changes
+  /// made on the renderer itself (its knob or remote, another app) show
+  /// up. Returns the function that stops watching.
+  void Function() watchVolume({Duration every = const Duration(seconds: 2)}) {
+    _volumeWatchers++;
+    _volumePoll ??= Timer.periodic(every, (_) => unawaited(readVolume()));
+    var stopped = false;
+    return () {
+      if (stopped) return;
+      stopped = true;
+      if (--_volumeWatchers == 0) {
+        _volumePoll?.cancel();
+        _volumePoll = null;
+      }
+    };
+  }
+
   Future<void> readVolume() async {
     if (_volumeOff) return;
+    final changes = _volumeChanges;
     try {
       final declared = await renderer.volumeRange();
       final range = declared ?? (min: 0, max: 100);
@@ -341,7 +364,7 @@ class RendererOutput implements Output {
       }
       final v = await renderer.volume();
       // A change being sent is newer than what the renderer reports.
-      if (v == null || _sendingVolume || _volumeOff) return;
+      if (v == null || _sendingVolume || _volumeOff || changes != _volumeChanges) return;
       final level = v.clamp(range.min, range.max);
       _level = level;
       volume.value = _percentOf(level);
@@ -361,6 +384,7 @@ class RendererOutput implements Output {
 
   void _apply(int percent, int level) {
     if (volume.value == null || _volumeOff) return;
+    _volumeChanges++;
     volume.value = percent;
     if (level == _level) return;
     _level = level;
@@ -414,6 +438,7 @@ class RendererOutput implements Output {
   @override
   Future<void> dispose() async {
     volumeOff.removeListener(_volumeOffChanged);
+    _volumePoll?.cancel();
     _tick?.cancel();
     await _sub?.cancel();
     await _session?.dispose();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -16,8 +18,14 @@ class _Renderer extends Fake implements MediaRenderer {
   Future<VolumeRange?> volumeRange() async => range;
   @override
   int? get volumeUnity => unity;
+  /// When set, a volume read waits for it, as a slow renderer would.
+  Completer<void>? hold;
   @override
-  Future<int?> volume() async => level;
+  Future<int?> volume() async {
+    final read = level;
+    await hold?.future;
+    return read;
+  }
   @override
   Future<void> setVolume(int v) async {
     sent.add(v);
@@ -132,5 +140,33 @@ void main() {
     final out = await _output(_Renderer((min: 0, max: 100), 100));
     expect(out.unity, isNull);
     expect(out.atUnity, isFalse);
+  });
+
+  test('while watched, a change made on the renderer shows up', () async {
+    final r = _Renderer((min: 0, max: 100), 41);
+    final out = await _output(r);
+    final unwatch = out.watchVolume(every: const Duration(milliseconds: 10));
+    r.level = 55; // the knob
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(out.volume.value, 55);
+    unwatch();
+    r.level = 70;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(out.volume.value, 55);
+    expect(r.sent, isEmpty);
+  });
+
+  test('a read that started before a change here does not undo it', () async {
+    final r = _Renderer((min: 0, max: 100), 41);
+    final out = await _output(r);
+    r.hold = Completer<void>();
+    final reading = out.readVolume(); // reads 41, then waits
+    await pumpEventQueue();
+    out.setVolume(60);
+    await pumpEventQueue();
+    r.hold!.complete();
+    await reading;
+    expect(out.volume.value, 60);
+    expect(r.level, 60);
   });
 }

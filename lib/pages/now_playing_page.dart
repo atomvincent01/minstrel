@@ -48,65 +48,88 @@ class NowPlayingPage extends StatelessWidget {
           final item = snap.data;
           if (item == null) return const Center(child: Text('Nothing playing'));
           final composer = item.extras?['composer'] as String?;
+          final cover = LayoutBuilder(
+            builder: (context, box) {
+              final size = math.min(box.maxWidth, box.maxHeight - 16).clamp(0.0, 420.0);
+              return size < 80 ? const SizedBox.shrink() : Center(child: CoverArt(item.artUri, size: size));
+            },
+          );
+          final details = <Widget>[
+            if (composer != null)
+              Text(
+                composer,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary),
+              ),
+            Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
+            if (item.artist != null)
+              Text(item.artist!, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+            if (item.album != null)
+              Text(
+                item.album!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            const SizedBox(height: 8),
+            PlaybackProgress(key: ValueKey(item.id), duration: item.duration),
+            const PlaybackControls(),
+          ];
+          final output = ListenableBuilder(
+            listenable: player.outputListenable,
+            builder: (context, _) => Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (item.extras?['format'] case final String format)
+                      Flexible(
+                        child: FormatChip(format: format, others: item.extras?['otherFormats'] as String?),
+                      ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: ActionChip(
+                        avatar: Icon(player.output.isLocal ? Icons.smartphone : Icons.speaker, size: 18),
+                        label: Text(player.output.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onPressed: () => showOutputPicker(context),
+                      ),
+                    ),
+                  ],
+                ),
+                PlaybackVolume(output: player.output),
+              ],
+            ),
+          );
           // Everything on one screen, no scrolling: the cover takes the
-          // height the rest leaves, and long titles are cut short.
+          // height the rest leaves, and long titles are cut short. A phone
+          // turned on its side hasn't the height for one column, so the
+          // cover, output and volume go on the left and the track on the
+          // right.
           return Padding(
             padding: EdgeInsets.fromLTRB(32, 0, 32, 8 + MediaQuery.paddingOf(context).bottom),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      final size = math.min(box.maxWidth, box.maxHeight - 16).clamp(0.0, 420.0);
-                      return size < 80 ? const SizedBox.shrink() : Center(child: CoverArt(item.artUri, size: size));
-                    },
-                  ),
-                ),
-                if (composer != null)
-                  Text(
-                    composer,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(color: theme.colorScheme.primary),
-                  ),
-                Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
-                if (item.artist != null)
-                  Text(item.artist!, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
-                if (item.album != null)
-                  Text(
-                    item.album!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                  ),
-                const SizedBox(height: 8),
-                PlaybackProgress(key: ValueKey(item.id), duration: item.duration),
-                const PlaybackControls(),
-                ListenableBuilder(
-                  listenable: player.outputListenable,
-                  builder: (context, _) => Column(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                if (box.maxWidth > box.maxHeight && box.maxHeight < 480) {
+                  return Row(
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (item.extras?['format'] case final String format)
-                            Flexible(
-                              child: FormatChip(format: format, others: item.extras?['otherFormats'] as String?),
-                            ),
-                          const SizedBox(width: 8),
-                          ActionChip(
-                            avatar: Icon(player.output.isLocal ? Icons.smartphone : Icons.speaker, size: 18),
-                            label: Text(player.output.name),
-                            onPressed: () => showOutputPicker(context),
-                          ),
-                        ],
+                      Expanded(child: Column(children: [Expanded(child: cover), output])),
+                      const SizedBox(width: 24),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: details,
+                        ),
                       ),
-                      PlaybackVolume(output: player.output),
                     ],
-                  ),
-                ),
-              ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [Expanded(child: cover), ...details, output],
+                );
+              },
             ),
           );
         },
@@ -412,11 +435,38 @@ class _Volume extends StatefulWidget {
 }
 
 class _VolumeState extends State<_Volume> {
+  void Function()? _unwatch;
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
-    // It may have been changed from elsewhere since it was last read.
-    if (!widget.compact) unawaited(widget.output.readVolume());
+    // It may have been changed from elsewhere since it was last read: on
+    // the renderer itself, with its knob or remote, or from another app.
+    // Keep reading while this is on screen; not while the app is in the
+    // background, where it keeps running to feed the renderer.
+    _lifecycle = AppLifecycleListener(onResume: _watch, onHide: _unwatchNow);
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.hidden &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused) {
+      _watch();
+    }
+  }
+
+  void _watch() {
+    _unwatch ??= widget.output.watchVolume();
+    unawaited(widget.output.readVolume());
+  }
+
+  void _unwatchNow() {
+    _unwatch?.call();
+    _unwatch = null;
+  }
+
+  @override
+  void dispose() {
+    _unwatchNow();
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   @override

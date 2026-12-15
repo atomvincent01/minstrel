@@ -1075,12 +1075,28 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _phoneVolume ??= await SystemVolume.get();
     if (_output != out) return;
     var fromPhone = false;
+    // What Minstrel last set the phone to. iOS reports that back as a
+    // change, rounded to its own steps; passing it on would move the
+    // renderer away from the level just read from it, perhaps while its
+    // knob is still turning.
+    double? pushed;
+    var pushedAt = DateTime(0);
     void toPhone() {
       final v = out.volume.value;
-      if (v != null && !fromPhone) unawaited(SystemVolume.set(out.toSlider(v)));
+      if (v == null || fromPhone) return;
+      pushed = out.toSlider(v);
+      pushedAt = DateTime.now();
+      unawaited(SystemVolume.set(pushed!));
     }
 
     final sub = SystemVolume.changes.listen((v) {
+      final echo = pushed;
+      if (echo != null &&
+          (v - echo).abs() <= 1 / 32 &&
+          DateTime.now().difference(pushedAt) < const Duration(milliseconds: 1500)) {
+        pushed = null;
+        return;
+      }
       fromPhone = true;
       out.setVolume(out.fromSlider(v));
       fromPhone = false;
