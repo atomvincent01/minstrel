@@ -198,7 +198,7 @@ void main() {
     expect(fetcher.wanted, hasLength(1), reason: 'still wanted once there is room');
   });
 
-  test('downloads that keep failing are eventually given up on', () async {
+  test('failed downloads remain pending without spinning', () async {
     home = false;
     await play('bad.flac');
     await play('good.flac');
@@ -207,8 +207,15 @@ void main() {
     await fetcher.pump();
     await fetcher.saved;
     expect(store.bytes, 0);
-    expect(fetcher.wanted, isEmpty, reason: 'playing them again asks anew');
-    expect(fetched, hasLength(2 * CacheFetcher.maxAttempts));
+    expect(fetcher.wanted, hasLength(2));
+    expect(fetched, hasLength(2));
+    downloadWorks = (_) => true;
+    final again = build();
+    addTearDown(again.close);
+    await again.load();
+    await again.pump();
+    expect(again.wanted, isEmpty);
+    expect(store.entries, hasLength(2));
   });
 
   test('a half-written file is not left where it could look like a hit', () async {
@@ -234,7 +241,7 @@ void main() {
     expect(again.wanted.single.resource.mimeType, 'audio/flac');
   });
 
-  test('a fetch killed mid-flight is swept up on the next run', () async {
+  test('only unidentified temporary files from legacy downloads are swept', () async {
     await store.dir.create(recursive: true);
     final partial = File('${store.dir.path}/fetching-123');
     await partial.writeAsBytes(List.filled(mb, 0));
@@ -514,6 +521,71 @@ void main() {
       await response.flush();
     }
 
+    Future<void> tail(HttpResponse response) async {
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set('content-range', 'bytes 3-5/6');
+      response.add([4, 5, 6]);
+      await response.close();
+    }
+
+    test('a server restart without a network event keeps the preload past five failures', () async {
+      final requests = <String?>[];
+      server.listen((request) async {
+        requests.add(request.headers.value('range'));
+        final response = request.response;
+        if (requests.length == 1) {
+          response.contentLength = 6;
+          final socket = await response.detachSocket();
+          socket.add([1, 2, 3]);
+          await socket.flush();
+          socket.destroy();
+        } else if (requests.length <= 5) {
+          response.statusCode = requests.length.isEven ? 503 : 504;
+          await response.close();
+        } else {
+          await tail(response);
+        }
+      });
+      fetcher.preload([track]);
+      await fetcher.pump();
+      expect(requests, [null, ...List.filled(5, 'bytes=3-')]);
+      expect(await store.fileOf(store.entries.single).readAsBytes(), [1, 2, 3, 4, 5, 6]);
+    }, timeout: const Timeout(Duration(seconds: 45)));
+
+    test('a rejected cache response cannot fall through to a direct stream', () async {
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.statusCode = HttpStatus.unauthorized;
+        await request.response.close();
+      });
+      final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      await expectLater(source.request(), throwsA(isA<HttpException>()));
+      expect(requests, 1);
+    });
+
+    for (final clear in [true, false]) {
+      test('a retained prefix is reclaimed only on clear or budget pressure (clear: $clear)', () async {
+        server.listen((request) => prefix(request.response));
+        fetcher.current(track);
+        final job = (await fetcher.open(track))!;
+        expect(await job.read(0, 3).expand((b) => b).toList(), [1, 2, 3]);
+        fetcher.current(null);
+        await job.kept;
+        await store.trim();
+        expect(await job.file.readAsBytes(), [1, 2, 3]);
+        expect(store.unpinnedBytes, 3);
+        if (clear) {
+          expect(await store.clearUnpinned(), 3);
+        } else {
+          store.budget = 2;
+          await store.trim();
+        }
+        expect(store.bytes, 0);
+        expect(await job.file.exists(), isFalse);
+      });
+    }
+
     test('a partial preload becomes the playing file and fills three more slots', () async {
       final paths = <String>[];
       final release = Completer<void>();
@@ -569,24 +641,22 @@ void main() {
             started.complete();
             return;
           }
-          if (!replace) {
-            response.statusCode = HttpStatus.partialContent;
-            response.headers.set('content-range', 'bytes 3-5/6');
-          }
+          if (!replace) return tail(response);
           response.add([4, 5, 6]);
           await response.close();
         });
         fetcher.preload([track]);
         await started.future;
         // Wait for the writer, not merely the server's socket flush.
-        final tmp = store.dir.listSync().whereType<File>().singleWhere((f) => f.path.contains('fetching-'));
-        while (await tmp.length() < 3) {
+        final key = CacheStore.keyFor(track.resource.uri)!;
+        while (store.partial(key)?.bytes != 3) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
+        final tmp = store.partial(key)!.file;
         fetcher.allowPreload = false;
         await Future<void>.delayed(const Duration(milliseconds: 600));
         expect(requests, [null]);
-        expect(store.bytes, 0);
+        expect(store.bytes, 3);
         final next = replace ? local('different.flac') : track;
         fetcher.allowPreload = true;
         fetcher.preload([next]);
@@ -594,7 +664,8 @@ void main() {
         expect(requests, [null, replace ? null : 'bytes=3-']);
         final kept = store.entry(CacheStore.keyFor(next.resource.uri)!)!;
         expect(await store.fileOf(kept).readAsBytes(), [if (!replace) ...[1, 2, 3], 4, 5, 6]);
-        expect(tmp.existsSync(), isFalse);
+        expect(tmp.existsSync(), replace);
+        if (replace) expect(await tmp.readAsBytes(), [1, 2, 3]);
       });
     }
 
@@ -610,12 +681,8 @@ void main() {
           await release.future;
           return;
         }
-        final validator = request.headers.value('if-range');
-        response.statusCode = HttpStatus.partialContent;
-        response.headers.set('content-range', 'bytes 3-5/6');
-        response.add([4, 5, 6]);
-        await response.close();
-        expect(validator, '"version"');
+        expect(request.headers.value('if-range'), '"version"');
+        await tail(response);
       });
       final job = ProgressiveDownload(track.resource.uri, File('${root.path}/silent'), 100,
           timeout: const Duration(milliseconds: 350))..promote();
@@ -641,7 +708,7 @@ void main() {
           await response.close();
         });
         final job = ProgressiveDownload(track.resource.uri, File('${root.path}/replay'), 100,
-            timeout: const Duration(milliseconds: 350), attempts: 2);
+            timeout: const Duration(milliseconds: 350));
         job.kept = job.write();
         expect(await job.kept, !changed);
         expect(requests, 2);
@@ -649,11 +716,20 @@ void main() {
       });
     }
 
-    test('abandoning a track wakes waiting readers without keeping the prefix', () async {
+    test('switching tracks wakes readers and keeps the prefix across a restart', () async {
       final release = Completer<void>();
+      final requests = <String?>[];
       server.listen((request) async {
-        await prefix(request.response);
-        await release.future;
+        final response = request.response;
+        requests.add(request.headers.value('range'));
+        response.headers.set('etag', '"same"');
+        if (requests.length == 1) {
+          await prefix(response);
+          await release.future;
+          return;
+        }
+        expect(request.headers.value('if-range'), '"same"');
+        await tail(response);
       });
       fetcher.current(track);
       final job = (await fetcher.open(track))!;
@@ -663,18 +739,32 @@ void main() {
       release.complete();
       expect(await waiting, isEmpty);
       expect(await job.kept, isFalse);
-      expect(store.bytes, 0);
+      expect(store.bytes, 3);
+      expect(store.entries, isEmpty);
+      fetcher.close();
+      await store.load();
+      fetcher = CacheFetcher(store, proxy)..preloadCellular = true;
+      await fetcher.load();
+      expect(store.bytes, 3);
+      final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      final response = await source.request(0, 6);
+      expect(await response.stream.expand((b) => b).toList(), [1, 2, 3, 4, 5, 6]);
+      await fetcher.saved;
+      expect(requests, [null, 'bytes=3-']);
+      expect(store.bytes, 6);
     });
   });
 
-  group('giving up', () {
-    test('a track that will not come is retried, then dropped', () async {
+  group('deferred downloads', () {
+    test('only explicit cancellation removes an unsuccessful request', () async {
       downloadWorks = (_) => false;
       home = false;
       fetcher.request([item(res('gone.flac'))]);
       await fetcher.pump();
       await fetcher.saved;
-      expect(fetched, hasLength(CacheFetcher.maxAttempts));
+      expect(fetched, hasLength(1));
+      expect(fetcher.wanted, hasLength(1));
+      fetcher.drop({fetcher.wanted.single.key});
       expect(fetcher.wanted, isEmpty);
     });
 
@@ -684,7 +774,8 @@ void main() {
       fetcher.request([item(res('bad.flac')), item(res('good.flac'))]);
       await fetcher.pump();
       expect(store.entry('192.168.1.9:9790/good.flac'), isNotNull);
-      expect(fetched, hasLength(CacheFetcher.maxAttempts + 1));
+      expect(fetched, hasLength(2));
+      expect(fetcher.wanted.single.key, endsWith('bad.flac'));
       expect(fetched.where((u) => u.path.endsWith('good.flac')), hasLength(1));
     });
   });

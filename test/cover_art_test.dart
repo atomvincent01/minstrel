@@ -364,7 +364,7 @@ void main() {
       expect(await images().length, 1);
     });
 
-    test('a broken replacement does not displace a valid image and 404 retires it', () async {
+    test('a broken replacement or an unavailable server leaves the last good cover usable', () async {
       headers[HttpHeaders.cacheControlHeader] = 'no-cache';
       headers[HttpHeaders.lastModifiedHeader] = original;
       final uri = url('/cover');
@@ -372,9 +372,33 @@ void main() {
       headers[HttpHeaders.lastModifiedHeader] = changed;
       image = utf8.encode('<html>Login</html>');
       expect(await read(uri), _png);
-      replies['/cover'] = [404];
-      await expectLater(read(uri), throwsA(isA<NetworkImageLoadException>()));
-      expect(await images().length, 0);
+      for (final status in <int?>[404, 410, 503, null]) {
+        replies[uri.path] = [status];
+        expect(await read(uri), _png, reason: 'Failed validation: $status');
+      }
+      await restart();
+      expect(await images().length, 1);
+      expect((await store.readArtwork(uri))?.bytes, _png);
+      replies.remove(uri.path);
+      image = other;
+      expect(await read(uri), other);
+    });
+
+    test('a no-store reply preserves the previous cover and its validator across restarts', () async {
+      final uri = url('/private');
+      headers[HttpHeaders.cacheControlHeader] = 'no-cache';
+      headers[HttpHeaders.etagHeader] = '"v1"';
+      await read(uri);
+      headers[HttpHeaders.cacheControlHeader] = 'no-store';
+      headers[HttpHeaders.etagHeader] = '"v2"';
+      image = other;
+      expect(await read(uri), _png);
+      await restart();
+      replies[uri.path] = [304];
+      expect(await read(uri), _png);
+      expect(conditions, [null, '"v1"', '"v1"']);
+      expect((await store.readArtwork(uri))?.bytes, _png);
+      expect(await images().length, 1);
     });
 
     test('clearing while a download is in flight prevents late disk writes', () async {

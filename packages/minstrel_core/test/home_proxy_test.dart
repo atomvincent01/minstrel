@@ -233,19 +233,29 @@ void main() {
       client.close();
     });
 
-    Future<List<int>> download(String file, {String? range}) async {
+    Future<List<int>> download(String file, {String? range, bool cacheWriter = false}) async {
       final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
       proxy.add(home);
       final client = HttpClient();
       addTearDown(() => client.close(force: true));
       final req = await client.getUrl(Uri.parse('${proxy.base(home.id)}/u/192.168.1.9:9790/$file'));
       if (range != null) req.headers.set('range', range);
+      if (cacheWriter) req.headers.set(HomeProxy.cacheRequestHeader, '1');
       final resp = await req.close();
       expect(resp.statusCode, range == null ? 200 : 206);
       return resp.fold<List<int>>([], (a, b) => a..addAll(b));
     }
 
     List<String> ranges() => lp.requests.map((r) => r.headers.value('range')).whereType<String>().toList();
+
+    for (final file in ['a.flac', 'c.flac']) {
+      test('the cache writer alone resumes a dropped $file response', () async {
+        lp.dropsLeft = 1;
+        await expectLater(download(file, cacheWriter: true), throwsA(isA<IOException>()));
+        expect(ranges(), isEmpty);
+        expect(lp.requests.last.headers.value(HomeProxy.cacheRequestHeader), isNull);
+      });
+    }
 
     test('resumes a download when the connection drops', () async {
       lp.dropsLeft = 2; // first response and first resume both break

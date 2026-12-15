@@ -469,12 +469,14 @@ class _OfflineCacheState extends State<_OfflineCache> {
       ),
     );
     if (agreed != true) return;
+    _app.cacheFetcher.forgetUnpinned();
     await cache.clearUnpinned();
     _remeasure();
   }
 
   Future<void> _clear(BuildContext context) async {
     if (!await _confirm(context, 'Clear everything kept here?')) return;
+    await _app.cacheFetcher.forget();
     await _app.cache.clear();
     _remeasure();
   }

@@ -173,6 +173,7 @@ void main() {
       expect(player.loads.single, (1, resume));
       expect(player.audioSources, queue);
       expect(output.state.buffering, isTrue);
+      expect(output.state.position, resume);
       player.loads.clear();
     }
     player.offline = false;

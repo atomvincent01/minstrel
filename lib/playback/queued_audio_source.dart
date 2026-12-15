@@ -37,12 +37,27 @@ class QueuedAudioSource extends StreamAudioSource {
       _playing = resolve(entry);
       _transfer = _playing!.uri.isScheme('file') ? null : cache?.open(entry);
     }
-    final resource = _playing!;
+    var resource = _playing!;
     final pending = _transfer;
-    final download = await pending;
+    ProgressiveDownload? download;
+    try {
+      download = await pending;
+      if (download?.cancelled == true) throw const HttpException('Cancelled cache read');
+    } on Object {
+      if (_transfer == pending) {
+        _transfer = null;
+        _playing = null;
+      }
+      rethrow;
+    }
+    // A preload can finish while the available disk space is checked.
+    if (pending != null && download == null && _transfer == pending) {
+      _transfer = null;
+      resource = _playing = resolve(entry);
+    }
     final file = resource.uri.isScheme('file') ? File.fromUri(resource.uri) : null;
     final type = resource.mimeType ?? 'application/octet-stream';
-    if (file != null || (download != null && !download.cancelled)) {
+    if (file != null || download != null) {
       final length = file == null ? download!.length : await file.length();
       // A conversion may not have a known length until it completes.
       final from = length == null ? 0 : start ?? 0;
@@ -57,7 +72,6 @@ class QueuedAudioSource extends StreamAudioSource {
         contentType: download?.mimeType ?? type,
       );
     }
-    if (_transfer == pending) _transfer = null;
     final request = http.Request('GET', resource.uri);
     if (start != null) {
       request.headers[HttpHeaders.rangeHeader] = 'bytes=$start-${end == null ? '' : end - 1}';

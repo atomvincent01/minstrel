@@ -331,17 +331,17 @@ class AppServices with AppPreferences {
 
   /// Where to fetch a queued track's bytes on this device.
   ///
-  /// Prefer the server on this network unless preloading is enabled.
-  /// Otherwise, a cached copy stands in when at least as good as what the
-  /// server would send, or at any quality if the server is unreachable.
+  /// With preloading enabled, reuse any playable copy before contacting
+  /// the server. Other outputs keep their existing quality preference.
   DidlResource _playFrom(QueueEntry e) {
     final uri = e.resource.uri;
     final key = CacheStore.keyFor(uri);
     if (key == null) return e.resource; // a relay URL, or already a cached file
     final (onThisNetwork: near, reachable: up) = _sourceState(uri);
-    if (near && up && player.localOutput.preloadClient == null) return e.resource;
+    final preloading = player.localOutput.preloadClient != null;
+    if (near && up && !preloading) return e.resource;
     final hit = cache.standIn(key, cacheFetcher.playbackQuality(e.resource),
-        homeReachable: up,
+        homeReachable: up, preferCached: preloading,
         sinks: Platform.isAndroid ? LocalSinks.android : LocalSinks.apple);
     if (hit == null) return e.resource;
     cache.touch(key);
@@ -368,6 +368,7 @@ class AppServices with AppPreferences {
     final count = preloadTracks;
     final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
     local.preloadClient = enabled ? http_ : null;
+    cacheFetcher.preloadCellular = enabled && player.output.isLocal && preloadCellular.value;
     if (!enabled || !player.output.isLocal) {
       cacheFetcher.current(null);
       return;
@@ -429,6 +430,9 @@ class AppServices with AppPreferences {
     _pruneTimer = Timer(const Duration(seconds: 45), () async {
       _pruneTimer = null;
       if (player.entries.isEmpty) return;
+      // Restored queues can be paused for longer than the discovery grace
+      // period. Keep the upcoming tracks until their server returns.
+      if (player.output.isLocal && player.localOutput.preloadClient != null) return;
       await player.pruneQueue(_reachableNow);
     });
   }

@@ -4,31 +4,32 @@ import 'dart:math';
 
 import 'package:minstrel_core/minstrel_core.dart';
 
+import 'partial_track.dart';
+
 /// One writer per track. Readers can seek independently, but never see a byte
 /// before the write completes. The growing prefix is not an offline entry.
 class ProgressiveDownload {
   final Uri uri;
-  File file;
+  PartialTrack part;
+  File get file => part.file;
   final Duration timeout;
   final int limit;
-  final int attempts;
   final _ready = Completer<bool>();
   bool _cancelled = false;
   Completer<void>? _retry;
   Completer<void>? _changed;
   HttpClient? _client;
-  int _written = 0;
+  int get _written => part.bytes;
   bool _finished = false;
-  String? _etag;
-  String? profile;
-  String? mimeType;
-  int? length;
+  String? get profile => part.profile;
+  String? get mimeType => part.mimeType;
+  int? get length => part.length;
   bool _playing = false;
   bool _suspended = false;
   late final Future<bool> kept;
 
-  ProgressiveDownload(this.uri, this.file, this.limit,
-      {this.timeout = const Duration(seconds: 25), this.attempts = 1});
+  ProgressiveDownload(this.uri, File file, this.limit,
+      {this.timeout = const Duration(seconds: 25)}) : part = PartialTrack(file);
 
   Future<bool> get ready => _ready.future;
   bool get cancelled => _cancelled;
@@ -102,12 +103,17 @@ class ProgressiveDownload {
 
   /// Retry a broken transfer without ever replacing the bytes already
   /// consumed by a decoder. A stalled body is as much an outage as a reset.
-  Future<bool> write() async {
+  Future<bool> write({Future<void> Function(PartialTrack)? remember}) async {
     RandomAccessFile? writer;
     try {
-      writer = await file.open(mode: FileMode.write);
+      writer = await file.open(mode: _written > 0 ? FileMode.append : FileMode.write);
+      if (cancelled) return false;
+      if (_written > 0) {
+        if (await writer.length() != _written || cancelled) return false;
+        _ready.complete(true);
+        if (_written == length) return true;
+      }
       var delay = const Duration(milliseconds: 500);
-      var failures = 0;
       while (!cancelled) {
         if (_suspended) {
           _retry = Completer<void>();
@@ -118,19 +124,25 @@ class ProgressiveDownload {
         final client = _client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
         try {
           final request = await client.getUrl(uri).timeout(timeout);
+          if (HomeProxy.isHomeUrl(uri)) request.headers.set(HomeProxy.cacheRequestHeader, '1');
           request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
           if (before > 0) {
             request.headers.set(HttpHeaders.rangeHeader, 'bytes=$before-');
-            if (_etag != null) request.headers.set(HttpHeaders.ifRangeHeader, _etag!);
+            if (part.tag != null) request.headers.set(HttpHeaders.ifRangeHeader, part.tag!);
           }
           final response = await request.close().timeout(timeout);
           final status = response.statusCode;
-          if (status >= 500 || status == HttpStatus.requestTimeout) {
+          if (status >= 500 || status == HttpStatus.requestTimeout || status == HttpStatus.tooManyRequests ||
+              (status == HttpStatus.notFound && (_written > 0 || playing))) {
             throw const HttpException('Audio temporarily unavailable');
           }
           if (cancelled || !_accept(response)) return false;
           if (before > 0) await writer.setPosition(before);
-          if (!_ready.isCompleted) _ready.complete(true);
+          if (!_ready.isCompleted) {
+            await remember?.call(part);
+            if (cancelled) return false;
+            _ready.complete(true);
+          }
           // Some servers ignore Range. Verify the replayed prefix before
           // appending anything, including for a restarted AAC conversion.
           var skip = status == HttpStatus.ok ? before : 0;
@@ -150,7 +162,7 @@ class ProgressiveDownload {
             final next = _written + data.length - offset;
             if (next > (length ?? limit)) return false;
             await writer.writeFrom(data, offset);
-            _written = next;
+            part.bytes = next;
             _wake();
           }
           if (skip == 0 && _written > 0 && (length == null || _written == length)) return true;
@@ -163,7 +175,7 @@ class ProgressiveDownload {
           _client = null;
         }
         if (_suspended) continue;
-        if (cancelled || (!playing && ++failures >= attempts)) return false;
+        if (cancelled) return false;
         if (_written > before) delay = const Duration(milliseconds: 500);
         _retry = Completer<void>();
         await _retry!.future.timeout(delay, onTimeout: () {});
@@ -185,7 +197,7 @@ class ProgressiveDownload {
     final type = headers.contentType?.mimeType;
     final tag = headers.value(HttpHeaders.etagHeader);
     if (_ready.isCompleted &&
-        (encoding != profile || type != mimeType || (_etag != null && _etag != tag))) {
+        (encoding != profile || type != mimeType || (part.tag != null && part.tag != tag))) {
       return false;
     }
     if (response.statusCode == HttpStatus.partialContent && _written > 0) {
@@ -195,17 +207,17 @@ class ProgressiveDownload {
       if (total == null || total > limit || (length != null && length != total) || range.end != total - 1) {
         return false;
       }
-      length = total;
+      part.length = total;
     } else if (response.statusCode == HttpStatus.ok) {
       final size = response.contentLength;
       if (size == 0 || size > limit || (size > 0 && length != null && size != length)) return false;
-      if (size > 0) length = size;
+      if (size > 0) part.length = size;
     } else {
       return false;
     }
-    if (tag != null && !tag.startsWith('W/')) _etag = tag;
-    profile = encoding;
-    mimeType = type;
+    if (tag != null && !tag.startsWith('W/')) part.tag = tag;
+    part.profile = encoding;
+    part.mimeType = type;
     return true;
   }
 }

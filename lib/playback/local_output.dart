@@ -31,7 +31,10 @@ class LocalOutput implements Output {
             (ps.processingState == ProcessingState.idle && ps.playing && _canRecover),
         completed: ps.processingState == ProcessingState.completed,
         index: idx ?? -1,
-        position: pos,
+        position: pos == Duration.zero && _track != null && _track == _player.sequenceState.currentSource &&
+                ps.processingState != ProcessingState.ready && ps.processingState != ProcessingState.completed
+            ? _position
+            : pos,
         duration: dur,
       ),
     ).listen((state) {

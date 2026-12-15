@@ -112,11 +112,11 @@ class ArtworkCache extends AssetBundle {
       final copy = await cache.readArtwork(uri);
       if (copy != null) {
         if (generation != _generation) return copy.bytes;
-        if (copy.lifetime == 0) return _fetch(uri, target, generation, copy);
         if (copy.age >= 0 && copy.age < copy.lifetime) {
           _expires(uri, copy.lifetime - copy.age, generation);
-        } else if (_refreshing.add((generation, uri))) {
+        } else if (copy.lifetime == 0 || _refreshing.add((generation, uri))) {
           _expires(uri, 300, generation); // Retry a failed check on a later visit.
+          if (copy.lifetime == 0) return _fetch(uri, target, generation, copy);
           unawaited(_refresh(uri, target, generation, copy));
         }
         return copy.bytes;
@@ -129,10 +129,6 @@ class ArtworkCache extends AssetBundle {
     try {
       final result = await _fetch(uri, target, generation, copy);
       if (listEquals(result, copy.bytes)) return;
-    } on NetworkImageLoadException catch (error) {
-      if (!_removed(error.statusCode)) return;
-    } on IOException {
-      return; // Keep a stale cover through a temporary outage.
     } finally {
       _refreshing.remove((generation, uri));
     }
@@ -140,8 +136,6 @@ class ArtworkCache extends AssetBundle {
     _frames.remove(uri);
     _changes.add(uri);
   }
-
-  static bool _removed(int status) => const {401, 403, 404, 410}.contains(status);
 
   // Use normal parallelism until an artwork server drops a connection.
   Future<Uint8List> _fetch(Uri uri, Uri target, int generation, CachedArtwork? saved,
@@ -151,9 +145,9 @@ class ArtworkCache extends AssetBundle {
     // Gerbera and MinimServer return the whole image even for an unchanged
     // If-Modified-Since GET. Ask for metadata first on those servers.
     final head = !checked && saved != null && saved.tag == null && (saved.modified != null || saved.digest != null);
-    final request = await client.openUrl(head ? 'HEAD' : 'GET', target);
-    if (saved?.tag case final tag?) request.headers.set(HttpHeaders.ifNoneMatchHeader, tag);
     try {
+      final request = await client.openUrl(head ? 'HEAD' : 'GET', target);
+      if (saved?.tag case final tag?) request.headers.set(HttpHeaders.ifNoneMatchHeader, tag);
       final response = await request.close();
       final status = response.statusCode;
       final headers = response.headers;
@@ -164,9 +158,6 @@ class ArtworkCache extends AssetBundle {
       final digest = headers['repr-digest']?.firstOrNull;
       if (head || status != HttpStatus.ok) {
         await response.drain<void>();
-        if (cache != null && generation == _generation && (noStore || _removed(status))) {
-          await cache.removeArtwork(uri);
-        }
         final same = head && status == HttpStatus.ok && (saved.digest != null
             ? digest == saved.digest
             : modified == saved.modified && response.contentLength == saved.bytes.length);
@@ -180,13 +171,14 @@ class ArtworkCache extends AssetBundle {
         if (head && (status == 200 || status == 405 || status == 501)) {
           return _fetch(uri, target, generation, saved, checked: true);
         }
+        // A disconnected satellite can report a missing cover even for a known URL.
+        if (saved != null) return saved.bytes;
         throw NetworkImageLoadException(statusCode: status, uri: target);
       }
       final bytes = await consolidateHttpClientResponseBytes(response);
+      if (noStore) return saved?.bytes ?? bytes;
       if (cache != null && generation == _generation) {
-        if (noStore) {
-          await cache.removeArtwork(uri);
-        } else if (await _isImage(bytes)) {
+        if (await _isImage(bytes)) {
           final maxAge = RegExp(r'\bmax-age\s*=\s*(\d+)').firstMatch(directives)?.group(1);
           const day = Duration.secondsPerDay;
           final lifetime = directives.contains('no-cache') ? 0 : (int.tryParse(maxAge ?? '') ?? day).clamp(0, day);
@@ -206,6 +198,10 @@ class ArtworkCache extends AssetBundle {
       return bytes;
     } on IOException catch (error) {
       if (isArtworkConnectionError(error)) _limitedOrigins.add(origin);
+      if (saved != null) return saved.bytes;
+      rethrow;
+    } on TimeoutException {
+      if (saved != null) return saved.bytes;
       rethrow;
     }
   }

@@ -105,6 +105,9 @@ class HomeProxy {
   /// Used when free, so saved queues keep working across app runs.
   static const preferredPort = 47380;
 
+  /// Loopback only. The disk writer owns the resume offset and retries.
+  static const cacheRequestHeader = 'x-minstrel-cache-writer';
+
   /// How long a broken download keeps trying before giving up.
   final Duration maxOutage;
 
@@ -552,6 +555,7 @@ class HomeProxy {
   }
 
   static const _hopByHop = {
+    cacheRequestHeader,
     'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
     'transfer-encoding', 'upgrade', 'host', 'content-length', 'accept-encoding', 'authorization',
   };
@@ -635,6 +639,16 @@ class HomeProxy {
       started = true;
       if (req.method == 'HEAD') {
         await up.drain<void>();
+      } else if (!onRelay && req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1') {
+        // Never race the writer with a second retry loop in the proxy.
+        // A broken chunked response must not be mistaken for a complete file.
+        res.bufferOutput = false;
+        try {
+          await res.addStream(up.timeout(bodyIdleTimeout));
+        } on Object {
+          (await res.detachSocket(writeHeaders: false)).destroy();
+          return;
+        }
       } else {
         await res.addStream(_resumable(link, path, headers, up, base, req.method));
       }
