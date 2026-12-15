@@ -116,12 +116,13 @@ class ArtworkCache extends AssetBundle {
       final copy = await cache.readArtwork(uri);
       if (copy != null) {
         if (generation != _generation) return copy.bytes;
-        if (copy.lifetime == 0) return _fetch(uri, target, generation, copy);
         if (copy.age >= 0 && copy.age < copy.lifetime) {
           _expires(uri, copy.lifetime - copy.age, generation);
-        } else if (_refreshing.add((generation, uri))) {
+        } else if (copy.lifetime == 0 || _refreshing.add((generation, uri))) {
           _expires(uri, 300, generation); // Retry a failed check on a later visit.
-          unawaited(_refresh(uri, target, generation, copy));
+          final refresh = _refresh(uri, target, generation, copy);
+          if (copy.lifetime == 0) return refresh;
+          unawaited(refresh);
         }
         return copy.bytes;
       }
@@ -129,23 +130,26 @@ class ArtworkCache extends AssetBundle {
     return _fetch(uri, target, generation, null);
   }
 
-  Future<void> _refresh(Uri uri, Uri target, int generation, CachedArtwork copy) async {
+  Future<Uint8List> _refresh(Uri uri, Uri target, int generation, CachedArtwork copy) async {
+    final background = copy.lifetime != 0;
     try {
       final result = await _fetch(uri, target, generation, copy);
-      if (listEquals(result, copy.bytes)) return;
-    } on NetworkImageLoadException catch (error) {
-      if (!_removed(error.statusCode)) return;
+      if (background && generation == _generation && !listEquals(result, copy.bytes)) {
+        _frames.remove(uri);
+        _changes.add(uri);
+      }
+      return result;
+    } on NetworkImageLoadException {
+      // A disconnected satellite can report a missing cover even for a known URL.
+      return copy.bytes;
     } on IOException {
-      return; // Keep a stale cover through a temporary outage.
+      return copy.bytes;
+    } on TimeoutException {
+      return copy.bytes;
     } finally {
-      _refreshing.remove((generation, uri));
+      if (background) _refreshing.remove((generation, uri));
     }
-    if (generation != _generation) return;
-    _frames.remove(uri);
-    _changes.add(uri);
   }
-
-  static bool _removed(int status) => const {401, 403, 404, 410}.contains(status);
 
   // Learn support from a normal GET when the cache is cold. Concurrent
   // track URLs wait for that first image, then check only the headers.
@@ -200,15 +204,17 @@ class ArtworkCache extends AssetBundle {
       if (discover != null && (status == HttpStatus.ok || status == 405 || status == 501)) {
         if (head || fingerprint == null) discover.complete(fingerprint != null);
       }
+      // Keep the previous representation and its validators intact.
+      if (noStore && saved != null && (status == HttpStatus.ok || status == HttpStatus.notModified)) {
+        await response.drain<void>();
+        return saved.bytes;
+      }
       if (head || status != HttpStatus.ok) {
         await response.drain<void>();
-        if (cache != null && generation == _generation && (noStore || _removed(status))) {
-          await cache.removeArtwork(uri);
-        }
         final same = head && status == HttpStatus.ok && saved != null &&
             _matches(saved, response, fingerprint, digest, modified);
         if (saved != null && (status == HttpStatus.notModified || same)) {
-          if (!noStore && cache != null && generation == _generation) {
+          if (cache != null && generation == _generation) {
             await cache.validateArtwork(uri);
             _expires(uri, saved.lifetime, generation);
           }
@@ -241,10 +247,8 @@ class ArtworkCache extends AssetBundle {
         throw NetworkImageLoadException(statusCode: status, uri: target);
       }
       final bytes = await consolidateHttpClientResponseBytes(response);
-      if (cache != null && generation == _generation) {
-        if (noStore) {
-          await cache.removeArtwork(uri);
-        } else if (await _isImage(bytes)) {
+      if (!noStore && cache != null && generation == _generation) {
+        if (await _isImage(bytes)) {
           final lifetime = _lifetime(directives);
           if (generation != _generation) return bytes;
           try {
@@ -267,7 +271,6 @@ class ArtworkCache extends AssetBundle {
       rethrow;
     } on TimeoutException {
       if (head && saved == null) return _request(uri, target, generation, saved);
-      if (saved != null) return saved.bytes;
       rethrow;
     }
   }
