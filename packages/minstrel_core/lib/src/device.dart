@@ -64,6 +64,9 @@ class UpnpDevice {
 
   bool get isMediaServer => deviceType.contains(':device:MediaServer:');
   bool get isMediaRenderer => deviceType.contains(':device:MediaRenderer:');
+  // Other brands use Linkplay too. A user-assigned room name is not a model.
+  bool get isWiiM => manufacturer?.trim().toLowerCase() == 'wiim' ||
+      RegExp(r'^WiiM(?:\s|$)', caseSensitive: false).hasMatch(modelName?.trim() ?? '');
   bool get isGerbera => modelName == 'Gerbera' && manufacturer == 'Gerbera Contributors';
   bool get isSubsonicBridge => modelName == 'Subsonic bridge' && manufacturer == 'Minstrel';
 

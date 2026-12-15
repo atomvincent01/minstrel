@@ -41,9 +41,8 @@ class SoapClient {
     }
   }
 
-  /// Action names from a service description. Argument and state-variable
-  /// names can resemble actions and do not advertise support for them.
-  Future<Set<String>> actionNames(Uri scpdUrl, {bool retryOnDisconnect = false, bool missingIsEmpty = false}) async {
+  /// Fetch an SCPD. Only a transport failure can warrant a fresh connection.
+  Future<http.Response> serviceDescription(Uri scpdUrl, {bool retryOnDisconnect = false}) {
     Future<http.Response> retry(Duration remaining) async {
       // A pooled connection can be stale even with a Connection: close header.
       final fresh = http.Client();
@@ -53,7 +52,13 @@ class SoapClient {
         fresh.close();
       }
     }
-    final response = await _request((within) => _http.get(scpdUrl).timeout(within), retryOnDisconnect ? retry : null);
+    return _request((within) => _http.get(scpdUrl).timeout(within), retryOnDisconnect ? retry : null);
+  }
+
+  /// Action names from a service description. Argument and state-variable
+  /// names can resemble actions and do not advertise support for them.
+  Future<Set<String>> actionNames(Uri scpdUrl, {bool retryOnDisconnect = false, bool missingIsEmpty = false}) async {
+    final response = await serviceDescription(scpdUrl, retryOnDisconnect: retryOnDisconnect);
     // readBytes also throws ClientException for HTTP errors. Keep those
     // outside the transport retry, along with XML and capability checks.
     if (missingIsEmpty && (response.statusCode == 404 || response.statusCode == 410)) return {};

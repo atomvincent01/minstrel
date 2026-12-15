@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -14,21 +16,24 @@ final _cxn = _scpd('<stateVariable sendEvents="no"><name>Volume</name><dataType>
     '<allowedValueRange><minimum>0</minimum><step>1</step><maximum>30</maximum></allowedValueRange>'
     '</stateVariable>');
 
-MediaRenderer _renderer(String service, http.Client client) {
+const _rc = 'urn:schemas-upnp-org:service:RenderingControl:1';
+
+MediaRenderer _renderer(String service, http.Client client,
+    {String host = 'r', String? manufacturer, String? model}) {
   UpnpService svc(String type, String path) => UpnpService(
         serviceType: type,
         serviceId: type,
-        controlUrl: Uri.parse('http://r/$path/control'),
-        eventSubUrl: Uri.parse('http://r/$path/event'),
-        scpdUrl: Uri.parse('http://r/$path/scpd.xml'),
+        controlUrl: Uri.parse('http://$host/$path/control'),
+        eventSubUrl: Uri.parse('http://$host/$path/event'),
+        scpdUrl: Uri.parse('http://$host/$path/scpd.xml'),
       );
   final device = UpnpDevice(
     udn: 'uuid:r',
     friendlyName: 'R',
-    manufacturer: null,
-    modelName: null,
+    manufacturer: manufacturer,
+    modelName: model,
     deviceType: 'urn:schemas-upnp-org:device:MediaRenderer:1',
-    location: Uri.parse('http://r/description.xml'),
+    location: Uri.parse('http://$host/description.xml'),
     icons: const [],
     services: [svc('urn:schemas-upnp-org:service:AVTransport:1', 'avt'), svc(service, 'vol')],
   );
@@ -64,11 +69,29 @@ void main() {
         }
         return http.Response('', 404);
       });
-      final r = _renderer('urn:schemas-upnp-org:service:RenderingControl:1', client);
+      final r = _renderer(_rc, client);
       expect(await r.volumeRange(), (min: 0, max: 30));
       expect(await r.volumeRange(), (min: 0, max: 30));
       expect(reads, 1);
     });
+
+    for (final disconnectedAgain in [false, true]) {
+      test('a dropped SCPD read uses one fresh connection (second drop: $disconnectedAgain)', () async {
+        final reads = <String>[];
+        final r = _renderer(_rc, MockClient((req) async {
+          reads.add('shared ${req.method} ${req.url.path}');
+          throw http.ClientException('Disconnected');
+        }));
+        final range = await http.runWithClient(r.volumeRange, () => MockClient((req) async {
+          reads.add('fresh ${req.method} ${req.url.path}');
+          if (disconnectedAgain) throw http.ClientException('Disconnected again');
+          return http.Response(_cxn, 200);
+        }));
+        expect(range, disconnectedAgain ? isNull : (min: 0, max: 30));
+        if (!disconnectedAgain) expect(await r.volumeRange(), range);
+        expect(reads, ['shared GET /vol/scpd.xml', 'fresh GET /vol/scpd.xml']);
+      });
+    }
 
     test('RenderingControl: null when the description says nothing, and a failure is retried', () async {
       var fail = true;
@@ -78,7 +101,7 @@ void main() {
         if (fail) throw Exception('offline');
         return http.Response(_scpd(''), 200);
       });
-      final r = _renderer('urn:schemas-upnp-org:service:RenderingControl:1', client);
+      final r = _renderer(_rc, client);
       expect(await r.volumeRange(), isNull);
       fail = false;
       expect(await r.volumeRange(), isNull);
@@ -102,5 +125,77 @@ void main() {
       expect(await r.volumeRange(), (min: 0, max: 80));
       expect(r.volumeUnity, 60);
     });
+  });
+
+  group('WiiM fixed volume', () {
+    const host = '192.168.10.8';
+    const model = 'WiiM Mini Receiver';
+
+    test('only a WiiM brand or model at a LAN address qualifies', () async {
+      final client = MockClient((_) async => fail('Unexpected SOAP request'));
+      await HttpOverrides.runZoned(() async {
+        for (final renderer in [
+          _renderer(_rc, client, host: host, manufacturer: 'Linkplay Technology Inc.', model: 'Other Receiver'),
+          _renderer(_rc, client, host: host, model: 'WiiMusic'),
+          _renderer(_rc, client, host: '203.0.113.1', model: model),
+          _renderer(_rc, client, host: 'wiim.example.org', manufacturer: 'WiiM'),
+          _renderer(_rc, client, host: '127.0.0.1', model: model),
+        ]) {
+          expect(await renderer.wiimFixedVolume, isFalse);
+        }
+      }, createHttpClient: (_) => fail('Unexpected HTTPS request'));
+    });
+
+    for (final body in ['{"volume_control":"1"}', '{"volume_control":"0"}', '{}', 'malformed', 'redirect', 'unavailable']) {
+      test('one private status read, no fixed-volume writes ($body)', () async {
+        final fixed = body == '{"volume_control":"1"}';
+        final requests = <String>[];
+        final certificate = File('test/fixtures/launchpad-cert.pem');
+        final pem = certificate.readAsStringSync().replaceAll('\r', '').trim();
+        final context = SecurityContext()
+          ..useCertificateChain(certificate.path)
+          ..usePrivateKey('test/fixtures/launchpad-key.pem');
+        final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          requests.add('${request.method} ${request.uri}');
+          if (body == 'unavailable') {
+            request.response.statusCode = HttpStatus.serviceUnavailable;
+            request.response.write('{"volume_control":"1"}');
+          } else if (body == 'redirect') {
+            request.response.statusCode = HttpStatus.found;
+            request.response.headers.set(HttpHeaders.locationHeader, '/other');
+          } else {
+            request.response.write(body);
+          }
+          await request.response.close();
+        });
+        final tls = HttpClient()
+          ..connectionFactory = (uri, proxy, port) {
+            expect(uri.origin, 'https://$host');
+            expect(proxy, isNull);
+            // A custom connection factory must provide the TLS socket itself.
+            return SecureSocket.startConnect(InternetAddress.loopbackIPv4, server.port,
+                onBadCertificate: (cert) => cert.pem.trim() == pem);
+          };
+        final actions = <String>[];
+        final soap = MockClient((request) async {
+          final action = request.headers['soapaction']!.split('#').last.replaceAll('"', '');
+          actions.add(action);
+          return http.Response('<Envelope><Body><${action}Response><CurrentVolume>100</CurrentVolume>'
+              '</${action}Response></Body></Envelope>', 200);
+        });
+        final renderer = _renderer(_rc, soap, host: host,
+            manufacturer: fixed ? 'Linkplay Technology Inc.' : 'WiiM', model: fixed ? model : null);
+        await HttpOverrides.runZoned(() async {
+          final hint = renderer.wiimFixedVolume;
+          await renderer.setVolume(45);
+          expect(await hint, fixed);
+          expect(await renderer.volume(), fixed ? isNull : 100);
+        }, createHttpClient: (_) => tls);
+        expect(requests, ['GET /httpapi.asp?command=getStatusEx']);
+        expect(actions, fixed ? isEmpty : ['SetVolume', 'GetVolume']);
+      });
+    }
   });
 }

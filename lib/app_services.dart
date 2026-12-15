@@ -50,6 +50,25 @@ mixin AppPreferences {
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
 
+  static const _volumeOffKey = 'volumeOff';
+
+  static void loadVolumeControls(SharedPreferences prefs) {
+    RendererOutput.volumeOff.value = {...?prefs.getStringList(_volumeOffKey)};
+  }
+
+  /// Existing off choices remain authoritative. Remember an explicit on
+  /// separately so a hardware hint only supplies the initial switch state.
+  bool volumeControl(String udn, {bool fixed = false}) =>
+      !RendererOutput.volumeOff.value.contains(udn) && (!fixed || prefs.getBool('volumeOn.$udn') == true);
+
+  Future<void> setVolumeControl(String udn, bool on) async {
+    final off = {...RendererOutput.volumeOff.value};
+    on ? off.remove(udn) : off.add(udn);
+    if (on) await prefs.setBool('volumeOn.$udn', true);
+    await prefs.setStringList(_volumeOffKey, off.toList()..sort());
+    RendererOutput.volumeOff.value = off;
+  }
+
   // Use the short side so rotating a phone does not change its default.
   BoolPreference? _largerMiniPlayer;
   BoolPreference largerMiniPlayer(BuildContext context) => _largerMiniPlayer ??= BoolPreference(
@@ -118,7 +137,6 @@ class AppServices with AppPreferences {
   static const _rememberedKey = 'rememberedDevices';
   static const _qualityKey = 'quality';
   static const _compressionKey = 'awayCompression';
-  static const _volumeOffKey = 'volumeOff';
   static const _cacheOnKey = 'cacheEnabled';
   static const _cacheBudgetKey = 'cacheBudget';
   static const _preloadKey = 'preloadTracks';
@@ -158,7 +176,7 @@ class AppServices with AppPreferences {
       ),
     );
     final prefs = await SharedPreferences.getInstance();
-    RendererOutput.volumeOff.value = {...?prefs.getStringList(_volumeOffKey)};
+    AppPreferences.loadVolumeControls(prefs);
     player.preference = QualityPreference.values
             .where((q) => q.name == prefs.getString(_qualityKey))
             .firstOrNull ??
@@ -594,17 +612,6 @@ class AppServices with AppPreferences {
     registry.removeManual(location);
     await prefs.setStringList(
         _manualKey, manualDevices.where((u) => u != location.toString()).toList());
-  }
-
-  /// Whether Minstrel shows and changes this renderer's volume. Off suits a
-  /// renderer at a fixed level, so nothing changes it by accident.
-  bool volumeControl(String udn) => !RendererOutput.volumeOff.value.contains(udn);
-
-  Future<void> setVolumeControl(String udn, bool on) async {
-    final off = {...RendererOutput.volumeOff.value};
-    on ? off.remove(udn) : off.add(udn);
-    await prefs.setStringList(_volumeOffKey, off.toList()..sort());
-    RendererOutput.volumeOff.value = off;
   }
 
   /// Output for a given id: `local` or a renderer UDN.
