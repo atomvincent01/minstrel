@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show ImageByteFormat, ImageDescriptor, ImmutableBuffer, TargetImageSize, instantiateImageCodecWithSize;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show consolidateHttpClientResponseBytes, listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'cache_store.dart';
+import 'representation_digest.dart';
 
 /// AppServices supplies the music store once the home proxy is ready.
 ArtworkCache artworkCache = ArtworkCache();
@@ -25,6 +27,8 @@ class ArtworkCache extends AssetBundle {
   late final _client = HttpClient();
   late final _limitedClient = HttpClient()..maxConnectionsPerHost = 4;
   final _limitedOrigins = <String>{};
+  final _digestSupport = <String, Future<bool>>{};
+  late final _indexedDigests = store?.hasArtworkDigests ?? false;
   final _pending = <(int, String), Future<Uint8List>>{};
   final _refreshing = <(int, Uri)>{};
   final _changes = StreamController<Uri>.broadcast();
@@ -112,12 +116,13 @@ class ArtworkCache extends AssetBundle {
       final copy = await cache.readArtwork(uri);
       if (copy != null) {
         if (generation != _generation) return copy.bytes;
-        if (copy.lifetime == 0) return _fetch(uri, target, generation, copy);
         if (copy.age >= 0 && copy.age < copy.lifetime) {
           _expires(uri, copy.lifetime - copy.age, generation);
-        } else if (_refreshing.add((generation, uri))) {
+        } else if (copy.lifetime == 0 || _refreshing.add((generation, uri))) {
           _expires(uri, 300, generation); // Retry a failed check on a later visit.
-          unawaited(_refresh(uri, target, generation, copy));
+          final refresh = _refresh(uri, target, generation, copy);
+          if (copy.lifetime == 0) return refresh;
+          unawaited(refresh);
         }
         return copy.bytes;
       }
@@ -125,71 +130,126 @@ class ArtworkCache extends AssetBundle {
     return _fetch(uri, target, generation, null);
   }
 
-  Future<void> _refresh(Uri uri, Uri target, int generation, CachedArtwork copy) async {
+  Future<Uint8List> _refresh(Uri uri, Uri target, int generation, CachedArtwork copy) async {
+    final background = copy.lifetime != 0;
     try {
       final result = await _fetch(uri, target, generation, copy);
-      if (listEquals(result, copy.bytes)) return;
-    } on NetworkImageLoadException catch (error) {
-      if (!_removed(error.statusCode)) return;
+      if (background && generation == _generation && !listEquals(result, copy.bytes)) {
+        _frames.remove(uri);
+        _changes.add(uri);
+      }
+      return result;
+    } on NetworkImageLoadException {
+      // A disconnected satellite can report a missing cover even for a known URL.
+      return copy.bytes;
     } on IOException {
-      return; // Keep a stale cover through a temporary outage.
+      return copy.bytes;
+    } on TimeoutException {
+      return copy.bytes;
     } finally {
-      _refreshing.remove((generation, uri));
+      if (background) _refreshing.remove((generation, uri));
     }
-    if (generation != _generation) return;
-    _frames.remove(uri);
-    _changes.add(uri);
   }
 
-  static bool _removed(int status) => const {401, 403, 404, 410}.contains(status);
+  // Learn support from a normal GET when the cache is cold. Concurrent
+  // track URLs wait for that first image, then check only the headers.
+  Future<Uint8List> _fetch(Uri uri, Uri target, int generation, CachedArtwork? saved) async {
+    final cache = store;
+    // With only an ETag, a conditional GET can validate or replace in one
+    // request. With both validators, HEAD also works on servers returning
+    // 200 for unchanged images instead of honoring If-None-Match with 304.
+    if (cache == null || CacheStore.artworkKeyFor(uri) == null || (saved?.tag != null && saved?.digest == null)) {
+      return _request(uri, target, generation, saved);
+    }
+    final home = HomeProxy.lanParts(uri);
+    final server = home == null ? target.origin : '${home.home}/${home.url.origin}';
+    final known = _digestSupport[server];
+    final first = known == null ? Completer<bool>() : null;
+    if (first != null) _digestSupport[server] = first.future;
+    final probe = known == null
+        ? _indexedDigests || saved?.digest != null
+        : await known.timeout(const Duration(seconds: 8), onTimeout: () => false);
+    final head = probe || (saved != null && (saved.modified != null || saved.digest != null));
+    try {
+      return await _request(uri, target, generation, saved, head: head, discover: first);
+    } finally {
+      if (first != null && !first.isCompleted) {
+        _digestSupport.remove(server);
+        first.complete(false);
+      }
+    }
+  }
 
-  // Use normal parallelism until an artwork server drops a connection.
-  Future<Uint8List> _fetch(Uri uri, Uri target, int generation, CachedArtwork? saved,
-      {bool checked = false}) async {
+  Future<Uint8List> _request(Uri uri, Uri target, int generation, CachedArtwork? saved,
+      {bool head = false, bool wantDigest = false, Completer<bool>? discover}) async {
     final origin = target.origin;
     final client = _limitedOrigins.contains(origin) ? _limitedClient : _client;
-    // Gerbera and MinimServer return the whole image even for an unchanged
-    // If-Modified-Since GET. Ask for metadata first on those servers.
-    final head = !checked && saved != null && saved.tag == null && (saved.modified != null || saved.digest != null);
-    final request = await client.openUrl(head ? 'HEAD' : 'GET', target);
-    if (saved?.tag case final tag?) request.headers.set(HttpHeaders.ifNoneMatchHeader, tag);
+    final cache = store;
     try {
-      final response = await request.close();
+      final request = await client.openUrl(head ? 'HEAD' : 'GET', target);
+      if (head || wantDigest || discover != null) RepresentationDigest.request(request.headers);
+      if (!wantDigest && saved?.tag != null) request.headers.set(HttpHeaders.ifNoneMatchHeader, saved!.tag!);
+      final response = head ? await request.close().timeout(const Duration(seconds: 8),
+          onTimeout: () {
+            request.abort();
+            throw TimeoutException('Artwork validation timed out');
+          }) : await request.close();
       final status = response.statusCode;
       final headers = response.headers;
       final directives = headers[HttpHeaders.cacheControlHeader]?.join(',').toLowerCase() ?? '';
       final noStore = directives.contains('no-store');
-      final cache = store;
       final modified = headers[HttpHeaders.lastModifiedHeader]?.firstOrNull;
-      final digest = headers['repr-digest']?.firstOrNull;
+      final digest = headers['repr-digest']?.join(',');
+      final fingerprint = status == HttpStatus.ok ? RepresentationDigest.read(headers) : null;
+      if (discover != null && (status == HttpStatus.ok || status == 405 || status == 501)) {
+        if (head || fingerprint == null) discover.complete(fingerprint != null);
+      }
+      // Keep the previous representation and its validators intact.
+      if (noStore && saved != null && (status == HttpStatus.ok || status == HttpStatus.notModified)) {
+        await response.drain<void>();
+        return saved.bytes;
+      }
       if (head || status != HttpStatus.ok) {
         await response.drain<void>();
-        if (cache != null && generation == _generation && (noStore || _removed(status))) {
-          await cache.removeArtwork(uri);
-        }
-        final same = head && status == HttpStatus.ok && (saved.digest != null
-            ? digest == saved.digest
-            : modified == saved.modified && response.contentLength == saved.bytes.length);
+        final same = head && status == HttpStatus.ok && saved != null &&
+            _matches(saved, response, fingerprint, digest, modified);
         if (saved != null && (status == HttpStatus.notModified || same)) {
-          if (!noStore && cache != null && generation == _generation) {
+          if (cache != null && generation == _generation) {
             await cache.validateArtwork(uri);
             _expires(uri, saved.lifetime, generation);
           }
           return saved.bytes;
         }
-        if (head && (status == 200 || status == 405 || status == 501)) {
-          return _fetch(uri, target, generation, saved, checked: true);
+        if (head && fingerprint != null && !noStore && generation == _generation) {
+          // Share the transfer, never the first URL's validators or a stale
+          // response. Each URL must match the bytes actually stored.
+          final id = (generation, 'sha256:$fingerprint');
+          final pending = _pending[id];
+          if (pending == null) {
+            final load = _byDigest(uri, target, generation, saved, headers, directives, fingerprint);
+            _pending[id] = load;
+            try {
+              return await load;
+            } finally {
+              _pending.remove(id);
+            }
+          }
+          try {
+            await pending;
+          } on Exception {
+            // Another URL may still work if the first resource disappeared.
+          }
+          return _byDigest(uri, target, generation, saved, headers, directives, fingerprint);
+        }
+        if (head && (status == 200 || status == 405 || status == 501 || saved == null)) {
+          return _request(uri, target, generation, saved);
         }
         throw NetworkImageLoadException(statusCode: status, uri: target);
       }
       final bytes = await consolidateHttpClientResponseBytes(response);
-      if (cache != null && generation == _generation) {
-        if (noStore) {
-          await cache.removeArtwork(uri);
-        } else if (await _isImage(bytes)) {
-          final maxAge = RegExp(r'\bmax-age\s*=\s*(\d+)').firstMatch(directives)?.group(1);
-          const day = Duration.secondsPerDay;
-          final lifetime = directives.contains('no-cache') ? 0 : (int.tryParse(maxAge ?? '') ?? day).clamp(0, day);
+      if (!noStore && cache != null && generation == _generation) {
+        if (await _isImage(bytes)) {
+          final lifetime = _lifetime(directives);
           if (generation != _generation) return bytes;
           try {
             final stored = await cache.keepArtwork(uri, bytes, lifetime: lifetime,
@@ -199,6 +259,7 @@ class ArtworkCache extends AssetBundle {
             return saved?.bytes ?? bytes;
           }
           _expires(uri, lifetime, generation);
+          if (discover != null && !discover.isCompleted) discover.complete(true);
         } else if (saved != null) {
           return saved.bytes;
         }
@@ -206,8 +267,42 @@ class ArtworkCache extends AssetBundle {
       return bytes;
     } on IOException catch (error) {
       if (isArtworkConnectionError(error)) _limitedOrigins.add(origin);
+      if (head && saved == null) return _request(uri, target, generation, saved);
+      rethrow;
+    } on TimeoutException {
+      if (head && saved == null) return _request(uri, target, generation, saved);
       rethrow;
     }
+  }
+
+  Future<Uint8List> _byDigest(Uri uri, Uri target, int generation, CachedArtwork? saved,
+      HttpHeaders headers, String directives, Digest fingerprint) async {
+    final lifetime = _lifetime(directives);
+    if (generation == _generation) {
+      final bytes = await store!.reuseArtwork(uri, fingerprint, lifetime: lifetime,
+          tag: headers[HttpHeaders.etagHeader]?.firstOrNull,
+          modified: headers[HttpHeaders.lastModifiedHeader]?.firstOrNull,
+          digest: headers['repr-digest']?.join(','));
+      if (bytes != null) {
+        _expires(uri, lifetime, generation);
+        return bytes;
+      }
+    }
+    return _request(uri, target, generation, saved, wantDigest: true);
+  }
+
+  static bool _matches(CachedArtwork saved, HttpClientResponse response, Digest? fingerprint,
+      String? digest, String? modified) {
+    if (fingerprint != null) return sha256.convert(saved.bytes) == fingerprint;
+    if (saved.tag != null) return saved.tag == response.headers[HttpHeaders.etagHeader]?.firstOrNull;
+    if (saved.digest != null) return digest == saved.digest;
+    return modified != null && modified == saved.modified && response.contentLength == saved.bytes.length;
+  }
+
+  static int _lifetime(String directives) {
+    final maxAge = RegExp(r'\bmax-age\s*=\s*(\d+)').firstMatch(directives)?.group(1);
+    const day = Duration.secondsPerDay;
+    return directives.contains('no-cache') ? 0 : (int.tryParse(maxAge ?? '') ?? day).clamp(0, day);
   }
 
   // Reject login pages and broken responses without decoding another frame.
