@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'cache_store.dart';
+import 'progressive_download.dart';
 
 /// A track the cache would like to hold, remembered until there is a chance
 /// to fetch it.
@@ -13,6 +14,11 @@ class WantedTrack {
   final String key;
   final DidlResource resource;
   final String didl;
+  final String? serverUdn;
+  final String? objectId;
+  // The cache key alone can coincide across homes using the same private IP.
+  String get owner => jsonEncode([home, serverUdn, objectId]);
+  String? get home => HomeProxy.isHomeUrl(resource.uri) ? resource.uri.pathSegments.elementAtOrNull(1) : null;
 
   /// Asked for outright, rather than noted because it was played.
   ///
@@ -23,29 +29,29 @@ class WantedTrack {
   /// Pin it once it is held, if that was asked for at the same time.
   final bool pin;
 
-  /// Failed attempts so far, so a track that cannot be fetched is given up
-  /// on rather than retried for ever.
-  final int attempts;
-
   const WantedTrack(
     this.key,
     this.resource,
     this.didl, {
+    this.serverUdn,
+    this.objectId,
     this.requested = false,
     this.pin = false,
-    this.attempts = 0,
   });
 
-  WantedTrack get tried => WantedTrack(key, resource, didl,
-      requested: requested, pin: pin, attempts: attempts + 1);
+  factory WantedTrack.fromItem(String key, DidlResource resource, DidlItem item,
+          {bool requested = false, bool pin = false}) =>
+      WantedTrack(key, resource, item.toDidlLite(), serverUdn: item.serverUdn,
+          objectId: item.refId ?? item.id, requested: requested, pin: pin);
 
   Map<String, Object?> toJson() => {
         'key': key,
         'res': resourceToJson(resource),
         'didl': didl,
+        if (serverUdn != null) 'serverUdn': serverUdn,
+        if (objectId != null) 'objectId': objectId,
         if (requested) 'requested': true,
         if (pin) 'pin': true,
-        if (attempts > 0) 'attempts': attempts,
       };
 
   static WantedTrack? fromJson(Map<String, Object?> j) {
@@ -54,9 +60,10 @@ class WantedTrack {
     final res = resourceFromJson(j['res']);
     if (key == null || didl == null || res == null) return null;
     return WantedTrack(key, res, didl,
+        serverUdn: j['serverUdn'] as String?,
+        objectId: j['objectId'] as String?,
         requested: j['requested'] == true,
-        pin: j['pin'] == true,
-        attempts: (j['attempts'] as num?)?.toInt() ?? 0);
+        pin: j['pin'] == true);
   }
 }
 
@@ -78,19 +85,17 @@ enum _Wish {
 /// Fills the cache: with what has been played, and with what has been asked
 /// for outright.
 ///
-/// A separate fetch rather than keeping what playback goes past, because
-/// playback does not run through this device's cache: a renderer at home
-/// fetches from the server itself, so routing music through the phone to
-/// catch a copy would make the speakers stop when the phone left the house.
+/// Local playback can read a growing download. Remote renderers continue
+/// to fetch from the server independently of the phone.
 ///
-/// Tracks noted from playing are fetched only over a connection nobody pays
-/// for by the megabyte — at home, or from a server on this network. An
+/// Tracks noted from playing are fetched automatically only at home. An
 /// album is a few hundred megabytes, and nobody asked for it. Tracks asked
 /// for outright are fetched wherever the phone is.
 class CacheFetcher extends ChangeNotifier {
   final CacheStore store;
   final HomeProxy proxy;
   final Future<void> Function(Uri)? keepArtwork;
+  final ContentDirectory? Function(String home, String udn)? directoryFor;
 
   /// Seams for tests, which have no home and no network.
   @visibleForTesting
@@ -102,19 +107,54 @@ class CacheFetcher extends ChangeNotifier {
   /// worth of listening; past that the oldest wish is not worth keeping.
   static const maxWanted = 300;
 
-  /// Attempts before a track is given up on. A server that is off, or a
-  /// track that has been deleted, should not be retried for ever.
-  static const maxAttempts = 5;
-
-  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.onFreeConnection, this.download});
+  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
+  final _deferred = <String, Timer>{};
+  final _failures = <String, int>{};
+
+  bool _exhausted(String? key) => (_failures[key] ?? 0) >= ProgressiveDownload.failureLimit;
+  bool blocked(QueueEntry entry) => _exhausted(CacheStore.keyFor(entry.resource.uri));
+  bool _waiting(String key) => _deferred.containsKey(key) || _exhausted(key);
+
+  /// Only a new user request can retry a repeatedly invalid resource.
+  void retry(QueueEntry entry) {
+    final key = CacheStore.keyFor(entry.resource.uri);
+    if (_exhausted(key)) _failures.remove(key);
+  }
+
+  final _missing = <(Uri, String?, String)>{};
+
+  bool isMissing(QueueEntry entry) => _missing.contains(
+      (entry.resource.uri, entry.item.serverUdn, entry.item.refId ?? entry.item.id));
   // A transient window, in playback order. It must never become a saved
   // request that could run on another network or with a different queue.
   final List<WantedTrack> _ahead = [];
   final Set<String> _window = {};
   WantedTrack? _preloading;
-  HttpClient? _preloadClient;
+  final _downloads = <String, ProgressiveDownload>{};
+  String? _current;
+  bool _allowPreload = false;
+  bool preloadCellular = false;
+
+  bool get allowPreload => _allowPreload;
+
+  // When either network is allowed, an initial or temporary "offline"
+  // report must not send a new playback request down the direct path.
+  bool get _cachePlayback => store.enabled && store.budget > 0 && (_allowPreload || preloadCellular);
+
+  set allowPreload(bool allowed) {
+    if (allowed == _allowPreload) return;
+    _allowPreload = allowed;
+    if (allowed) {
+      _downloads[_current]?.retryNow();
+    } else {
+      _ahead.clear();
+      _downloads[_preloading?.key]?.suspend();
+      _prioritizeRequests();
+    }
+  }
+
   Future<void> _running = Future.value();
   Future<void> _covers = Future.value();
   Future<void> _saving = Future.value();
@@ -136,8 +176,13 @@ class CacheFetcher extends ChangeNotifier {
   ///
   /// [resource] is the one playback chose, which decides the quality kept.
   void notePlayed(DidlItem item, DidlResource resource) {
+    final key = CacheStore.keyFor(resource.uri);
+    if (_cachePlayback && key != null && (_downloads.containsKey(key) || _playable(key, resource))) return;
     _want(item, resource, requested: false, pin: false);
   }
+
+  bool _playable(String key, DidlResource resource) =>
+      store.standIn(key, resource, homeReachable: false, sinks: _localSinks) != null;
 
   /// Replace speculative work, including a transfer overtaken by a skip
   /// or by the current track needing the connection again.
@@ -147,13 +192,14 @@ class CacheFetcher extends ChangeNotifier {
     for (final entry in entries.take(3)) {
       final r = entry.resource;
       final key = CacheStore.keyFor(r.uri);
-      if (key == null || !_window.add(key) || !store.wants(key, playbackQuality(r))) continue;
-      _ahead.add(WantedTrack(key, r, entry.item.toDidlLite()));
+      if (key == null || isMissing(entry) || !_window.add(key) || _playable(key, r) || !store.wants(key, playbackQuality(r))) continue;
+      _ahead.add(WantedTrack.fromItem(key, r, entry.item));
     }
     final active = _preloading;
     if (active != null) {
       if (_ahead.firstOrNull?.resource == active.resource) {
         _ahead.removeAt(0);
+        _downloads[active.key]?.retryNow();
       } else {
         _cancelPreload();
       }
@@ -162,8 +208,9 @@ class CacheFetcher extends ChangeNotifier {
   }
 
   void _cancelPreload() {
+    final active = _downloads[_preloading?.key];
     _preloading = null;
-    _preloadClient?.close(force: true);
+    if (active != null && !active.playing) active.cancel();
   }
 
   /// Asks for [items] to be kept on this device, whether or not they are
@@ -229,6 +276,14 @@ class CacheFetcher extends ChangeNotifier {
       {required bool requested, required bool pin}) {
     final key = CacheStore.keyFor(resource.uri);
     if (key == null) return _Wish.unplayable; // a relay URL, or our own copy
+    final identity = (resource.uri, item.serverUdn, item.refId ?? item.id);
+    if (requested) {
+      _missing.remove(identity);
+      _failures.remove(key);
+      _deferred.remove(key)?.cancel();
+    } else if (_missing.contains(identity)) {
+      return _Wish.unplayable;
+    }
     if (!store.wants(key, requested ? playbackQuality(resource) : resource)) {
       // Already held at this quality or better; pin it if that was asked.
       if (pin) unawaited(store.setPinned(key, true));
@@ -242,8 +297,11 @@ class CacheFetcher extends ChangeNotifier {
     final keepRequested = requested || (had >= 0 && _wanted[had].requested);
     if (had >= 0) _wanted.removeAt(had);
     _wanted.insert(
-        0, WantedTrack(key, resource, item.toDidlLite(), requested: keepRequested, pin: keepPin));
-    if (_wanted.length > maxWanted) _wanted.removeRange(maxWanted, _wanted.length);
+        0, WantedTrack.fromItem(key, resource, item, requested: keepRequested, pin: keepPin));
+    if (_wanted.length > maxWanted) {
+      final oldest = _wanted.lastIndexWhere((w) => !w.requested && store.partial(w.key) == null);
+      if (oldest >= 0) _wanted.removeAt(oldest);
+    }
     unawaited(_saveQueue());
     notifyListeners();
     unawaited(pump());
@@ -255,9 +313,20 @@ class CacheFetcher extends ChangeNotifier {
   static List<ProtocolInfo> get _localSinks =>
       Platform.isAndroid ? LocalSinks.android : LocalSinks.apple;
 
+  // A retrying or suspended preload must not block an explicit download.
+  void _prioritizeRequests() {
+    if (_preloading != null && _wanted.any((w) => w.requested && !_waiting(w.key))) {
+      final active = _preloading!;
+      _cancelPreload();
+      if (_allowPreload && _window.contains(active.key)) _ahead.insert(0, active);
+    }
+  }
+
   /// Fetches what is wanted, one track at a time.
-  Future<void> pump() =>
-      _running = _running.then((_) => _drain()).catchError((_) {});
+  Future<void> pump() {
+    _prioritizeRequests();
+    return _running = _running.then((_) => _drain()).catchError((_) {});
+  }
 
   Future<void> _drain() async {
     while (!_closed && (_wanted.isNotEmpty || _ahead.isNotEmpty)) {
@@ -265,25 +334,43 @@ class CacheFetcher extends ChangeNotifier {
       if (!await store.hasRoomOnDevice) return;
       if (_closed) return;
       final at = _nextIndex();
-      final ahead = _ahead.isNotEmpty && (at < 0 || !_wanted[at].requested);
+      final next = _ahead.indexWhere((w) => !_waiting(w.key));
+      final ahead = next >= 0 && (at < 0 || !_wanted[at].requested);
       if (!ahead && at < 0) return;
-      final want = ahead ? _ahead.removeAt(0) : _wanted.removeAt(at);
+      // Finish the foreground transfer first. It wakes the worker when
+      // complete, even if the native player has a small read-ahead buffer.
+      if (ahead && _downloads[_current]?.playing == true) return;
+      final want = ahead ? _ahead.removeAt(next) : _wanted[at];
       if (ahead) _preloading = want;
       _fetching = want.key;
       notifyListeners();
       final quality = ahead || want.requested ? playbackQuality(want.resource) : want.resource;
-      final held = !store.wants(want.key, quality) || await _fetch(want, ahead);
+      final transfer = store.wants(want.key, quality) ? _start(want, ahead) : null;
+      final held = await transfer?.kept ?? true;
+      final retryPreload = _preloading == want && transfer?.cancelled == true;
       _fetching = null;
+      // Transport failures retry in the writer. For other failures (such
+      // as a temporarily unusable resource), let other requests proceed.
+      // A completed preload refused for lack of space is reconsidered on
+      // the next queue window, without downloading it again on a timer.
+      if (!held && !_closed && (ahead ? retryPreload : _wanted.contains(want))) {
+        if (ahead) _ahead.add(want);
+        if (!_waiting(want.key)) {
+          final delay = transfer?.unavailable == true ? const Duration(minutes: 15) : const Duration(seconds: 30);
+          _deferred[want.key] = Timer(delay, () {
+            _deferred.remove(want.key);
+            unawaited(pump());
+          });
+        }
+      }
       if (ahead) {
         _preloading = null;
       } else {
-        if (held && want.pin) await store.setPinned(want.key, true);
-        if (!held && want.attempts + 1 < maxAttempts) {
-          _wanted.add(want.tried); // to the back, to try again later
+        if (held && _wanted.remove(want)) {
+          if (want.pin) await store.setPinned(want.key, true);
+          await _saveQueue();
         }
-        await _saveQueue();
       }
-      if (held) _queueCover(want.key);
       notifyListeners();
     }
   }
@@ -309,10 +396,10 @@ class CacheFetcher extends ChangeNotifier {
   /// played that this network is the right one to fetch over.
   int _nextIndex() {
     for (var i = 0; i < _wanted.length; i++) {
-      if (_wanted[i].requested) return i;
+      if (_wanted[i].requested && !_waiting(_wanted[i].key)) return i;
     }
     for (var i = 0; i < _wanted.length; i++) {
-      if (_isFree(_wanted[i].resource.uri)) return i;
+      if (!_waiting(_wanted[i].key) && _isFree(_wanted[i].resource.uri)) return i;
     }
     return -1;
   }
@@ -336,56 +423,169 @@ class CacheFetcher extends ChangeNotifier {
     );
   }
 
-  Future<bool> _fetch(WantedTrack want, bool ahead) async {
-    final tmp = File('${store.dir.path}/fetching-${DateTime.now().microsecondsSinceEpoch}');
-    try {
-      await store.dir.create(recursive: true);
-      if (ahead && _preloading != want) return false;
-      // A saved URL may name a proxy port from an earlier run.
-      final from = proxy.rehome(want.resource.uri);
-      final override = download;
-      final resource = override == null
-          ? await _httpDownload(from, tmp, want.resource, ahead)
-          : (await override(from, tmp) ? want.resource : null);
-      if (resource == null || (ahead && _preloading != want)) {
-        await _discard(tmp);
-        return false;
-      }
-      final kept = await store.adopt(tmp,
-          key: want.key, resource: resource, didl: want.didl,
-          preserve: want.requested ? const {} : _window.takeWhile((key) => key != want.key).toSet());
-      // Another fetch may have won the race, or the server delivered
-      // the same encoding we already hold. A pending pin still applies.
-      return kept != null || (store.entry(want.key)?.resource.atLeast(resource) ?? false);
-    } on Object {
-      await _discard(tmp);
-      return false;
-    }
+  /// Update priority before replacing the speculative window. The first
+  /// preload can become the current track while its download is in flight.
+  void current(QueueEntry? entry) {
+    final key = entry == null ? null : CacheStore.keyFor(entry.resource.uri);
+    if (_current == key) return;
+    final previous = _downloads[_current];
+    if (previous != null && previous.playing) previous.cancel();
+    _current = key;
+    _downloads[key]?.promote();
   }
 
-  /// A whole file or nothing: a part of a track would later look like a hit
-  /// and play as a track that stops halfway.
-  Future<DidlResource?> _httpDownload(Uri from, File into, DidlResource resource, bool ahead) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-    if (ahead) _preloadClient = client;
+  /// Attach the native player's range requests to the same writer as the
+  /// preload worker. Never create a speculative transfer on a metered path
+  /// unless the listener has opted in.
+  Future<ProgressiveDownload?> open(QueueEntry entry) async {
+    final r = entry.resource;
+    final key = CacheStore.keyFor(r.uri);
+    if (key == null || _closed || !store.enabled || store.budget <= 0) return null;
+    if (isMissing(entry) || blocked(entry)) throw const HttpException('Track unavailable');
+    final want = WantedTrack.fromItem(key, r, entry.item);
+    var active = _downloads[key];
+    if (active != null && active.owner != want.owner) active = null;
+    if (active?.suspended == true && key != _current && !_cachePlayback) return null;
+    if (active == null || active.cancelled) {
+      if (!_cachePlayback || !await store.hasRoomOnDevice) return null;
+      // The output, network or cache can change during the storage query.
+      if (!_cachePlayback || _closed || !store.wants(key, playbackQuality(r))) return null;
+      active = _start(want, true);
+    }
+    active.promote();
+    if (!await active.ready || active.cancelled) {
+      await active.kept;
+      if (active.storageError case final error?) throw error;
+      throw const HttpException('The cache download was interrupted');
+    }
+    return active;
+  }
+
+  ProgressiveDownload _start(WantedTrack want, bool ahead) {
+    final key = want.key;
+    final existing = _downloads[key];
+    if (existing != null && !existing.cancelled) {
+      if (existing.owner == want.owner) return existing;
+      existing.cancel();
+    }
+    final tmp = File('${store.dir.path}/partial-${DateTime.now().microsecondsSinceEpoch}');
+    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget, owner: want.owner);
+    _downloads[key] = transfer;
+    // Include setup, adoption and final cleanup in the failure boundary.
+    // The worker must always receive a result so it can clear its state.
+    transfer.kept = _keep(want, ahead, transfer, existing?.kept).catchError((Object error) {
+      if (error is FileSystemException && !transfer.cancelled) transfer.storageError = error;
+      transfer.cancel();
+      return false;
+    }).whenComplete(() {
+      if (_downloads[key] == transfer) _downloads.remove(key);
+      if (transfer.playing && !_closed && _ahead.isNotEmpty) unawaited(pump());
+    });
+    return transfer;
+  }
+
+  // An HTTP status alone cannot distinguish a lost satellite route from
+  // a deleted track. Ask the original library about the underlying item,
+  // never a playlist reference or an object on another server.
+  Future<bool> _confirmedMissing(WantedTrack want) async {
+    final home = want.home;
+    final udn = want.serverUdn;
+    final id = want.objectId;
+    if (home == null || udn == null || udn.isEmpty || id == null || id.isEmpty || id == '0') return false;
+    final route = proxy.status(home);
+    if (!route.viaSatellite || route.state != HomeState.connected) return false;
+    final directory = directoryFor?.call(home, udn);
+    if (directory == null || directory.service.deviceUdn != udn) return false;
+    final control = directory.service.controlUrl;
+    if (!HomeProxy.isHomeUrl(control) || control.origin != proxy.base(home).origin ||
+        control.pathSegments.elementAtOrNull(1) != home || control.pathSegments.elementAtOrNull(2) != 'u') {
+      return false;
+    }
     try {
-      final res = await client.getUrl(from).then((r) => r.close());
-      if (res.statusCode != HttpStatus.ok) return null;
-      final expected = res.contentLength;
-      final sink = into.openWrite();
-      try {
-        await res.pipe(sink); // closes the sink, even on error
-      } on Object {
-        return null;
+      await directory.metadata(id);
+    } on UpnpActionException catch (error) {
+      return error.action == 'Browse' && error.code == 701 && error.httpStatus == HttpStatus.internalServerError &&
+          identical(proxy.status(home), route) && identical(directoryFor?.call(home, udn), directory);
+    } on Exception {
+      // Unreachable, timed out or malformed. Keep every byte and retry.
+    }
+    return false;
+  }
+
+  Future<bool> _keep(WantedTrack want, bool ahead, ProgressiveDownload transfer, Future<bool>? previous) async {
+    // Let a cancelled writer close its descriptor before reopening the prefix.
+    await previous;
+    if (transfer.cancelled) return false;
+    final partial = store.partial(want.key);
+    if (partial != null && partial.file.existsSync()) {
+      if (partial.owner == want.owner) {
+        transfer.part = partial;
+      } else {
+        await store.retirePartial(want.key, partial);
+        if (transfer.cancelled) return false;
       }
-      final written = await into.length();
-      if (written == 0 || (expected >= 0 && written != expected)) return null;
-      return _converted(resource, res.headers.value('x-minstrel-transcoded'));
-    } on Object {
-      return null;
+    }
+    final part = transfer.part;
+    part.cancelWriter = transfer.cancel;
+    final tmp = part.file;
+    try {
+      await store.dir.create(recursive: true);
+      if (transfer.cancelled) return false;
+      final override = download;
+      final complete = override == null
+          ? await transfer.write(
+              remember: (p) => store.rememberPartial(want.key, p),
+              confirmMissing: () => _confirmedMissing(want))
+          : await override(transfer.uri, tmp);
+      // Only count conclusive response failures. Timeouts, lost routes,
+      // cancellation and suspensions never spend a track's retry budget.
+      if (!transfer.cancelled && !_closed) {
+        if (transfer.changed || transfer.unavailable || (override != null && !complete)) {
+          _failures.update(want.key, (count) => count + 1, ifAbsent: () => 1);
+        } else if (complete) {
+          _failures.remove(want.key);
+        }
+      }
+      if (transfer.changed && !transfer.cancelled && !_closed) {
+        await store.retirePartial(want.key, part);
+        transfer.cancel();
+        return false;
+      }
+      if (transfer.missing && !transfer.cancelled && !_closed) {
+        _missing.add((want.resource.uri, want.serverUdn, want.objectId!));
+        if (!_wanted.any((other) => other.key == want.key && other.owner != want.owner)) {
+          drop({want.key});
+        }
+        // A separate completed copy has no stored server UDN. Never infer
+        // its provenance from a matching URL, especially for pinned tracks.
+        if (part.owner == want.owner && store.partial(want.key) == part) {
+          await store.remove(want.key, partialOnly: true);
+        }
+        return false;
+      }
+      if (!complete || transfer.cancelled || _closed ||
+          (ahead && _preloading != want && !transfer.playing)) {
+        transfer.cancel();
+        return false;
+      }
+      final resource = _converted(want.resource, transfer.profile);
+      final kept = await store.adopt(tmp,
+          key: want.key, resource: resource, didl: want.didl,
+          preserve: want.requested || transfer.playing
+              ? const {}
+              : _window.takeWhile((key) => key != want.key).toSet());
+      if (kept != null) {
+        part.file = store.fileOf(kept);
+        _queueCover(want.key);
+      }
+      return kept != null || (store.entry(want.key)?.resource.atLeast(resource) ?? false);
     } finally {
-      if (ahead) _preloadClient = null;
-      client.close(force: true);
+      part.cancelWriter = null;
+      if (part.bytes > 0 && store.partial(want.key) == part) {
+        await store.trim();
+      } else if (part.file == tmp && !transfer.changed) {
+        await _discard(tmp);
+      }
     }
   }
 
@@ -436,9 +636,12 @@ class CacheFetcher extends ChangeNotifier {
     }
   }
 
-  /// Waits for the queue file and pending covers, for tests and shutdown.
+  /// Waits for current downloads, the queue file and pending covers in tests.
   @visibleForTesting
-  Future<void> get saved => Future.wait([_saving, _covers]);
+  Future<void> get saved async {
+    await Future.wait(_downloads.values.map((transfer) => transfer.kept));
+    await Future.wait([_saving, _covers]);
+  }
 
   /// Writes the queue, serialised so two notes in quick succession cannot
   /// interleave into a half-written file.
@@ -456,6 +659,10 @@ class CacheFetcher extends ChangeNotifier {
 
   /// Forgets what is still wanted among [keys], leaving everything else.
   void drop(Set<String> keys) {
+    for (final key in keys) {
+      _deferred.remove(key)?.cancel();
+      _downloads[key]?.cancel();
+    }
     _window.removeAll(keys);
     _ahead.removeWhere((w) => keys.contains(w.key));
     if (keys.contains(_preloading?.key)) _cancelPreload();
@@ -466,16 +673,36 @@ class CacheFetcher extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Forgets everything still wanted, for when the cache is turned off.
-  Future<void> forget() async {
+  void _cancelDownloads() {
+    for (final timer in _deferred.values) {
+      timer.cancel();
+    }
+    _missing.clear();
+    _failures.clear();
+    _deferred.clear();
     preload(const []);
+    for (final transfer in _downloads.values) {
+      transfer.cancel();
+    }
+  }
+
+  /// Stop pending writes as part of the owner's unpinned cache clear.
+  void forgetUnpinned() {
+    final pins = {for (final want in _wanted) if (want.pin) want.key};
+    drop({..._window, ..._downloads.keys, ..._wanted.map((w) => w.key)}..removeAll(pins));
+  }
+
+  /// Forgets everything still wanted, for a full clear or disabling storage.
+  Future<void> forget() async {
+    _cancelDownloads();
     _wanted.clear();
+    await _saving;
     await _discard(_queueFile);
     notifyListeners();
   }
 
   void close() {
     _closed = true;
-    preload(const []);
+    _cancelDownloads();
   }
 }

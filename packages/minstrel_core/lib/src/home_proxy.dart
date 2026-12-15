@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'audio_byte_range.dart';
 import 'launchpad.dart';
 import 'video_reach.dart';
 
@@ -104,10 +105,19 @@ class HomeProxy {
   /// Used when free, so saved queues keep working across app runs.
   static const preferredPort = 47380;
 
+  /// Loopback only. The disk writer owns the resume offset and retries.
+  static const cacheRequestHeader = 'x-minstrel-cache-writer';
+
   /// How long a broken download keeps trying before giving up.
   final Duration maxOutage;
 
-  HomeProxy({this.maxOutage = const Duration(minutes: 2)});
+  /// Silence from the launchpad before resuming a stalled transfer.
+  final Duration bodyIdleTimeout;
+
+  HomeProxy({
+    this.maxOutage = const Duration(minutes: 2),
+    this.bodyIdleTimeout = const Duration(seconds: 10),
+  });
 
   HttpServer? _server;
   final _links = <String, _Link>{};
@@ -311,7 +321,7 @@ class HomeProxy {
 
   void add(Home home) {
     _links.remove(home.id)?.close();
-    _links[home.id] = _Link(home, () => _changes.add(home.id));
+    _links[home.id] = _Link(home, () => _changes.add(home.id), bodyIdleTimeout);
   }
 
   /// Takes new addresses for a home already added, without dropping
@@ -426,7 +436,7 @@ class HomeProxy {
     final link = _links[id];
     if (link == null) throw const LaunchpadException(LaunchpadProblem.notPaired);
     final resp = await link.send('GET', '/api/info', const {}, null, base(id));
-    final body = await utf8.decodeStream(resp);
+    final body = await utf8.decodeStream(resp.timeout(bodyIdleTimeout));
     if (resp.statusCode != 200) throw LaunchpadException(_problemFor(resp) ?? LaunchpadProblem.unreachable);
     final info = LaunchpadInfo.fromJson(jsonDecode(body) as Map<String, dynamic>);
     link.transcode = info.transcode;
@@ -545,6 +555,7 @@ class HomeProxy {
   }
 
   static const _hopByHop = {
+    cacheRequestHeader,
     'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
     'transfer-encoding', 'upgrade', 'host', 'content-length', 'accept-encoding', 'authorization',
   };
@@ -594,7 +605,11 @@ class HomeProxy {
       }
       final seg = local.split('/')..removeWhere((s) => s.isEmpty);
       final link = seg.length >= 2 && seg[0] == 'h' ? _links[seg[1]] : null;
-      if (link == null) return _deny(res, HttpStatus.notFound);
+      if (link == null) {
+        final reconnecting = !onRelay && seg.length >= 2 && seg[0] == 'h' &&
+            req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1';
+        return _deny(res, reconnecting ? HttpStatus.serviceUnavailable : HttpStatus.notFound);
+      }
       final prefix = '/h/${seg[1]}';
       var path = local.substring(prefix.length);
       if (path.isEmpty) path = '/';
@@ -615,7 +630,10 @@ class HomeProxy {
       if (profile != null && !onRelay && req.method == 'GET' && path.startsWith('/u/')) {
         headers['x-minstrel-transcode'] = [profile];
       }
-      final up = await link.send(req.method, path, headers, body, base);
+      final cacheWriter = !onRelay && req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1';
+      final up = !onRelay && !cacheWriter && req.method == 'GET' && path.startsWith('/u/')
+          ? await link.getMedia(path, headers, base)
+          : await link.send(req.method, path, headers, body, base);
       res.statusCode = up.statusCode;
       up.headers.forEach((k, v) {
         if (!_hopByHop.contains(k)) {
@@ -628,6 +646,16 @@ class HomeProxy {
       started = true;
       if (req.method == 'HEAD') {
         await up.drain<void>();
+      } else if (cacheWriter) {
+        // Never race the writer with a second retry loop in the proxy.
+        // A broken chunked response must not be mistaken for a complete file.
+        res.bufferOutput = false;
+        try {
+          await res.addStream(up.timeout(bodyIdleTimeout));
+        } on Object {
+          (await res.detachSocket(writeHeaders: false)).destroy();
+          return;
+        }
       } else {
         await res.addStream(_resumable(link, path, headers, up, base, req.method));
       }
@@ -664,15 +692,17 @@ class HomeProxy {
   /// part already played is skipped.
   Stream<List<int>> _resumable(_Link link, String path, Map<String, List<String>> headers,
       HttpClientResponse first, Uri base, String method) async* {
-    final span = method == 'GET' ? _Span.of(first) : null;
-    final converted = method == 'GET' && first.statusCode == HttpStatus.ok &&
-        first.headers.value('x-minstrel-transcoded') != null;
+    final span = method == 'GET' ? AudioByteRange.of(first) : null;
+    final profile = first.headers.value('x-minstrel-transcoded');
+    final converted = method == 'GET' && first.statusCode == HttpStatus.ok && profile != null;
     if (span == null && !converted) {
       yield* first;
       return;
     }
     var pos = span?.start ?? 0;
-    final end = span?.end;
+    var end = span?.end;
+    var total = span?.total;
+    final etag = first.headers.value(HttpHeaders.etagHeader);
     HttpClientResponse? current = first;
     var skip = 0; // bytes of a restarted stream already passed on
     DateTime? outage;
@@ -684,45 +714,69 @@ class HomeProxy {
           throw const LaunchpadException(LaunchpadProblem.unreachable);
         }
         await Future<void>.delayed(delay);
+        if (_links[link.home.id] != link) throw const LaunchpadException(LaunchpadProblem.unreachable);
         delay = Duration(milliseconds: min(delay.inMilliseconds * 2, 8000));
         try {
           final range = end == null ? 'bytes=$pos-' : 'bytes=$pos-$end';
-          final r = await link.send('GET', path, {...headers, 'range': [range]}, null, base);
-          if (r.statusCode == HttpStatus.partialContent && _Span.of(r)?.start == pos) {
+          final r = await link.getMedia(path, {
+            ...headers,
+            HttpHeaders.rangeHeader: [range],
+            if (etag != null && !etag.startsWith('W/')) HttpHeaders.ifRangeHeader: [etag],
+          }, base);
+          final same = r.headers.value('x-minstrel-transcoded') == profile &&
+              (etag == null || r.headers.value(HttpHeaders.etagHeader) == etag);
+          final part = r.statusCode == HttpStatus.partialContent ? AudioByteRange.of(r) : null;
+          if (same && part != null && part.start == pos && (end == null || part.end <= end) &&
+              (total == null || part.total == total)) {
             current = r;
+            total ??= part.total;
+            end ??= total == null ? part.end : total - 1;
             skip = 0;
-          } else if (end == null && r.statusCode == HttpStatus.ok && r.headers.value('x-minstrel-transcoded') != null) {
-            // Converting again from the start; pass over what was played.
+          } else if (same && r.statusCode == HttpStatus.ok &&
+              (end == null || (etag != null && !etag.startsWith('W/') && r.contentLength == total))) {
+            // A full replay may replace a failed range. Keep the original
+            // representation and emit only the outstanding bytes.
             current = r;
             skip = pos;
           } else {
-            await r.drain<void>();
+            // A mismatched response can itself stall, or be a whole track.
+            await r.listen(null).cancel();
             continue;
           }
         } on Object {
           continue;
         }
       }
-      try {
-        await for (var chunk in current) {
-          if (skip > 0) {
-            if (chunk.length <= skip) {
-              skip -= chunk.length;
-              continue;
-            }
-            chunk = chunk.sublist(skip);
-            skip = 0;
+      // Forward pauses and cancellation to the active read. A player that
+      // stops reading must neither time out nor start another range request.
+      final limit = end;
+      var interrupted = false;
+      final replay = current.statusCode == HttpStatus.ok && skip > 0;
+      yield* current.timeout(bodyIdleTimeout).transform(StreamTransformer<List<int>, List<int>>.fromHandlers(
+        handleData: (chunk, sink) {
+          if (chunk.length <= skip) {
+            skip -= chunk.length;
+            return;
+          }
+          if (skip > 0) chunk = chunk.sublist(skip);
+          skip = 0;
+          if (limit != null && pos + chunk.length > limit + 1) {
+            if (!replay) throw const HttpException('Launchpad exceeded the requested range');
+            chunk = chunk.sublist(0, limit + 1 - pos);
           }
           pos += chunk.length;
           outage = null;
           delay = const Duration(milliseconds: 500);
-          yield chunk;
-        }
-        // A compressed stream's length is known only when it ends.
-        if (end == null && skip == 0) return;
-      } on Object {
-        // Connection dropped mid-file; resume below.
-      }
+          sink.add(chunk);
+          if (replay && limit != null && pos > limit) sink.close();
+        },
+        handleError: (_, _, sink) {
+          interrupted = true;
+          sink.close();
+        },
+      ));
+      // Only a clean end can finish a conversion of unknown length.
+      if (!interrupted && end == null && skip == 0) return;
       current = null;
     }
   }
@@ -825,30 +879,11 @@ LaunchpadProblem? _problemFor(HttpClientResponse r) {
   };
 }
 
-/// The byte range a response covers, if it can be resumed.
-class _Span {
-  final int start;
-  final int end; // inclusive
-
-  const _Span(this.start, this.end);
-
-  static _Span? of(HttpClientResponse r) {
-    if (r.statusCode == HttpStatus.partialContent) {
-      final m = RegExp(r'bytes (\d+)-(\d+)/').firstMatch(r.headers.value('content-range') ?? '');
-      return m == null ? null : _Span(int.parse(m[1]!), int.parse(m[2]!));
-    }
-    final ranges = r.headers.value('accept-ranges')?.toLowerCase() ?? '';
-    if (r.statusCode == HttpStatus.ok && ranges.contains('bytes') && r.contentLength > 0) {
-      return _Span(0, r.contentLength - 1);
-    }
-    return null;
-  }
-}
-
 /// One home's connection: which launchpad address works right now.
 class _Link {
   Home home;
   final void Function() _changed;
+  final Duration _bodyIdleTimeout;
   bool _mismatch = false;
   late final HttpClient _client = pinnedHttpClient(home.fingerprint, onMismatch: () => _mismatch = true);
   String? _address;
@@ -862,7 +897,7 @@ class _Link {
   Future<String>? _probing;
   HomeStatus status = const HomeStatus(HomeState.connecting);
 
-  _Link(this.home, this._changed);
+  _Link(this.home, this._changed, this._bodyIdleTimeout);
 
   void _set(HomeStatus s) {
     if (s.state == status.state &&
@@ -896,7 +931,7 @@ class _Link {
         _mismatch = false;
         try {
           final addr = await findLaunchpad(_client, home.addresses,
-              relays: home.relays, token: home.token, mismatched: () => _mismatch);
+              relays: home.relays, token: home.token, mismatched: () => _mismatch, bodyIdleTimeout: _bodyIdleTimeout);
           _address = addr;
           _probedAt = DateTime.now();
           _set(HomeStatus(HomeState.connected,
@@ -914,6 +949,20 @@ class _Link {
           _probing = null;
         }
       }();
+
+  // A range rejection is an HTTP issue, even with no disk cache. Retry
+  // once as a full GET. The caller checks any already-started response.
+  Future<HttpClientResponse> getMedia(String path, Map<String, List<String>> headers, Uri base) async {
+    final response = await send('GET', path, headers, null, base);
+    if (response.statusCode != HttpStatus.requestedRangeNotSatisfiable ||
+        !headers.containsKey(HttpHeaders.rangeHeader)) {
+      return response;
+    }
+    await response.listen(null).cancel();
+    return send('GET', path, Map.of(headers)
+      ..remove(HttpHeaders.rangeHeader)
+      ..remove(HttpHeaders.ifRangeHeader), null, base);
+  }
 
   /// Sends a request to the launchpad, finding a working address first and
   /// trying again once on another if the connection fails.

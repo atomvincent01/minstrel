@@ -138,9 +138,23 @@ class _Registry extends Fake implements DeviceRegistry {
   Stream<void> get changes => const Stream.empty();
 }
 
+class _Routes extends HomeProxy {
+  final routes = <String, HomeStatus>{};
+
+  @override
+  HomeStatus status(String id) => routes[id] ?? super.status(id);
+}
+
 class _Homes extends Fake with ChangeNotifier implements Homes {
   @override
   List<Home> get homes => const [];
+  @override
+  final _Routes proxy = _Routes();
+
+  void setRoute(String id, HomeStatus status) {
+    proxy.routes[id] = status;
+    notifyListeners();
+  }
 }
 
 class _Cache extends CacheStore {
@@ -154,7 +168,7 @@ class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final registry = _Registry();
   @override
-  final homes = _Homes();
+  final _Homes homes = _Homes();
   @override
   bool get offersDemo => false;
   @override
@@ -162,7 +176,7 @@ class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final cache = _Cache()..enabled = false;
   @override
-  late final cacheFetcher = CacheFetcher(cache, HomeProxy());
+  late final cacheFetcher = CacheFetcher(cache, homes.proxy);
   @override
   final _Player player = _Player();
   @override
@@ -809,6 +823,65 @@ void main() {
       expectStaticLine(tester, heading);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
+
+  testWidgets('Now Playing follows only the active remote home and hides the source on WiiM', (tester) async {
+    final player = services.player;
+    final phone = player.localOutput;
+    final speaker = RendererOutput(_Speaker());
+    addTearDown(() async {
+      player.outputListenable.value = phone;
+      phone.playingFromCache.value = null;
+      phone.preloadHome.value = null;
+      services.homes.proxy.routes.clear();
+      await speaker.dispose();
+    });
+    queueItem(const MediaItem(id: '1', title: 'First'));
+    player.report(0);
+    services.homes.setRoute('away', const HomeStatus(HomeState.connected, viaSatellite: true));
+    services.homes.setRoute('near', const HomeStatus(HomeState.connected, atHome: true));
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await tester.pumpAndSettle();
+    final cache = find.text('Offline copy');
+    final streaming = find.text('Streaming');
+    phone.preloadHome.value = 'away';
+    await tester.pump();
+    expect(cache, findsNothing);
+    expect(streaming, findsNothing);
+    phone.playingFromCache.value = true;
+    await tester.pump();
+    expect(cache, findsOneWidget);
+    phone.playingFromCache.value = false;
+    await tester.pump();
+    expect(cache, findsNothing);
+    expect(streaming, findsOneWidget);
+    phone.preloadHome.value = 'near';
+    await tester.pump();
+    expect(streaming, findsNothing);
+    services.homes.setRoute('near', const HomeStatus(HomeState.connected));
+    await tester.pump();
+    expect(streaming, findsOneWidget);
+    for (final route in [
+      const HomeStatus(HomeState.unreachable),
+      const HomeStatus(HomeState.connected, atHome: true),
+    ]) {
+      services.homes.setRoute('near', route);
+      await tester.pump();
+      expect(streaming, findsNothing);
+    }
+    phone.preloadHome.value = 'away';
+    await tester.pump();
+    expect(streaming, findsOneWidget);
+    player.outputListenable.value = speaker;
+    await tester.pumpAndSettle();
+    expect(streaming, findsNothing);
+    expect(cache, findsNothing);
+    player.outputListenable.value = phone;
+    await tester.pumpAndSettle();
+    expect(streaming, findsOneWidget);
+    phone.preloadHome.value = null;
+    await tester.pump();
+    expect(streaming, findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('the output button scrolls long speaker names and allows two lines when still', (tester) async {
     final player = services.player;

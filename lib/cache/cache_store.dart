@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'device_storage.dart';
+import 'partial_track.dart';
 
 const int gigabyte = 1024 * 1024 * 1024;
 
@@ -180,9 +181,8 @@ typedef CachedArtwork = ({Uint8List bytes, String? tag, String? modified, String
 /// be reached.
 ///
 /// A least-recently-played cache under a budget the owner sets, filled by
-/// [CacheFetcher] from what has actually been played rather than by
-/// intercepting playback: routing playback through the cache would make a
-/// renderer at home depend on the phone staying put.
+/// [CacheFetcher]. Local playback can use a growing prefix. A renderer
+/// at home still fetches independently of the phone.
 ///
 /// Two limits, which are not the same thing. The **budget** is the owner's,
 /// and eviction serves it. The **device** being nearly full is a separate
@@ -210,6 +210,7 @@ class CacheStore extends ChangeNotifier {
       : space = space ?? DeviceStorage.space;
 
   final Map<String, CacheEntry> _entries = {};
+  final Map<String, PartialTrack> _partials = {};
   final Map<String, _Artwork> _artwork = {};
   int _nextFile = 1;
 
@@ -362,7 +363,34 @@ class CacheStore extends ChangeNotifier {
     return total;
   }
 
-  int get bytes => _usage(_entries.values, includeBrowsing: true);
+  int get bytes => _usage(_entries.values, includeBrowsing: true) +
+      _partials.values.fold<int>(0, (total, part) => total + part.bytes);
+
+  PartialTrack? partial(String key) => _partials[key];
+
+  /// Persist the identity and response metadata before writing any audio.
+  /// No per-packet index writes are needed.
+  Future<void> rememberPartial(String key, PartialTrack part) => _edit(() async {
+    if (!enabled || part.cancelWriter == null) return;
+    _partials[key] = part;
+    await _save();
+  });
+
+  /// A different representation now occupies this URL. Keep the old bytes
+  /// under their own file identity until a cache clear or budget pressure.
+  Future<void> retirePartial(String key, PartialTrack part) => _edit(() async {
+    if (_partials[key] != part) return;
+    _partials.remove(key);
+    _partials[':retired:${part.file.uri.pathSegments.last}'] = part;
+    await _save();
+  });
+
+  Future<void> _removePartial(String key) async {
+    final part = _partials.remove(key);
+    if (part == null) return;
+    part.cancelWriter?.call();
+    await _delete(part.file);
+  }
 
   int get pinnedBytes => _usage(_entries.values.where((e) => e.pinned));
 
@@ -454,6 +482,7 @@ class CacheStore extends ChangeNotifier {
     String key,
     DidlResource wanted, {
     required bool homeReachable,
+    bool preferCached = false,
     List<ProtocolInfo>? sinks,
   }) {
     final e = entry(key);
@@ -462,7 +491,7 @@ class CacheStore extends ChangeNotifier {
       final p = e.resource.protocolInfo;
       if (p == null || !sinks.any(p.playableBy)) return null;
     }
-    if (!homeReachable) return e;
+    if (preferCached || !homeReachable) return e;
     return e.resource.atLeast(wanted) ? e : null;
   }
 
@@ -503,7 +532,10 @@ class CacheStore extends ChangeNotifier {
     required String didl,
     Set<String> preserve = const {},
   }) => _edit(() async {
+    // Keep a registered transfer resumable if a storage check throws.
+    final part = _partials[key]?.file.path == tmp.path ? _partials[key] : null;
     Future<CacheEntry?> refuse() async {
+      if (part != null) _partials.remove(key);
       await _delete(tmp);
       return null;
     }
@@ -528,7 +560,8 @@ class CacheStore extends ChangeNotifier {
       cover = null;
     }
     if (held != null) await _remove(held);
-    if (!await _evictFor(size, preserve: preserve, protect: cover)) return refuse();
+    // The partial file already counts towards the budget.
+    if (!await _evictFor(size - (part?.bytes ?? 0), preserve: preserve, protect: cover)) return refuse();
 
     await dir.create(recursive: true);
     final name = '${_nextFile++}${_extensionFor(resource)}';
@@ -539,6 +572,7 @@ class CacheStore extends ChangeNotifier {
       await tmp.copy('${dir.path}/$name');
       await _delete(tmp);
     }
+    if (part != null) _partials.remove(key);
     final e = CacheEntry(
       key: key,
       file: name,
@@ -588,6 +622,13 @@ class CacheStore extends ChangeNotifier {
       needed -= art.bytes;
     }
     if (!artworkOnly && needed > 0) {
+      for (final key in _partials.keys.toList()) {
+        if (needed <= 0) break;
+        final part = _partials[key]!;
+        if (part.cancelWriter != null || preserve.contains(key)) continue;
+        needed -= part.bytes;
+        await _removePartial(key);
+      }
       for (final e in entries.reversed) {
         if (needed <= 0) break;
         if (e.pinned || preserve.contains(e.key)) continue;
@@ -624,10 +665,12 @@ class CacheStore extends ChangeNotifier {
     notifyListeners();
   });
 
-  Future<void> remove(String key) => _edit(() async {
-    final e = _entries[key];
-    if (e == null) return;
-    await _remove(e);
+  Future<void> remove(String key, {bool partialOnly = false}) => _edit(() async {
+    final hasPartial = _partials.containsKey(key);
+    await _removePartial(key);
+    final e = partialOnly ? null : _entries[key];
+    if (e == null && !hasPartial) return;
+    if (e != null) await _remove(e);
     await _save();
     notifyListeners();
   });
@@ -640,6 +683,9 @@ class CacheStore extends ChangeNotifier {
     _artworkGeneration++;
     return _edit(() async {
       final before = bytes;
+      for (final key in _partials.keys.toList()) {
+        if (_entries[key]?.pinned != true) await _removePartial(key);
+      }
       for (final held in _entries.values.where((e) => !e.pinned).toList()) {
         await _remove(held);
       }
@@ -656,6 +702,9 @@ class CacheStore extends ChangeNotifier {
   Future<void> clear() {
     _artworkGeneration++;
     return _edit(() async {
+      for (final key in _partials.keys.toList()) {
+        await _removePartial(key);
+      }
       for (final e in _entries.values.toList()) {
         await _remove(e);
       }
@@ -701,6 +750,7 @@ class CacheStore extends ChangeNotifier {
 
   Future<void> load() async {
     _entries.clear();
+    _partials.clear();
     _artwork.clear();
     Object? legacyArtwork;
     var musicLoaded = false;
@@ -713,6 +763,16 @@ class CacheStore extends ChangeNotifier {
       _nextFile = (j['nextFile'] as num?)?.toInt() ?? 1;
       legacyArtwork = j['artwork'];
       musicLoaded = true;
+      if (j['partials'] case final Map<String, dynamic> partials) {
+        for (final row in partials.entries) {
+          try {
+            final part = await PartialTrack.restore(dir, row.value);
+            if (part != null) _partials[row.key] = part;
+          } on Object {
+            // A broken prefix must not invalidate unrelated music or pins.
+          }
+        }
+      }
     } on Object {
       // Browsing artwork can exist before the first track is kept.
       _nextFile = 1;
@@ -759,6 +819,7 @@ class CacheStore extends ChangeNotifier {
   Future<void> _save() => _writeIndex(_index, {
         'nextFile': _nextFile,
         'entries': [for (final e in _entries.values) e.toJson()],
+        if (_partials.isNotEmpty) 'partials': _partials,
       });
 
   Timer? _artworkTimer;

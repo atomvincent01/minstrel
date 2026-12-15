@@ -255,10 +255,14 @@ class AppServices with AppPreferences {
         return homes.homes.any((h) => h.id == id) ? homes.proxy.rehome(uri) : null;
       },
     );
-    cacheFetcher = CacheFetcher(cache, homes.proxy, keepArtwork: artworkCache.keep);
+    cacheFetcher = CacheFetcher(cache, homes.proxy,
+        keepArtwork: artworkCache.keep,
+        directoryFor: (home, udn) =>
+            registry.homeServers(home).where((s) => s.udn == udn).firstOrNull?.contentDirectory);
     await cacheFetcher.load();
     player.onPlayed = (e) => cacheFetcher.notePlayed(e.item, e.resource);
     player.localOutput.sourceFor = _playFrom;
+    player.localOutput.cacheFetcher = cacheFetcher;
     cache.playingKey = () {
       final uri = player.localOutput.cachedOrigin;
       return uri == null ? null : CacheStore.keyFor(uri);
@@ -330,17 +334,17 @@ class AppServices with AppPreferences {
 
   /// Where to fetch a queued track's bytes on this device.
   ///
-  /// Prefer the server on this network unless preloading is enabled.
-  /// Otherwise, a cached copy stands in when at least as good as what the
-  /// server would send, or at any quality if the server is unreachable.
+  /// With preloading enabled, reuse any playable copy before contacting
+  /// the server. Other outputs keep their existing quality preference.
   DidlResource _playFrom(QueueEntry e) {
     final uri = e.resource.uri;
     final key = CacheStore.keyFor(uri);
     if (key == null) return e.resource; // a relay URL, or already a cached file
     final (onThisNetwork: near, reachable: up) = _sourceState(uri);
-    if (near && up && player.localOutput.preloadClient == null) return e.resource;
+    final preloading = player.localOutput.preloadClient != null;
+    if (near && up && !preloading) return e.resource;
     final hit = cache.standIn(key, cacheFetcher.playbackQuality(e.resource),
-        homeReachable: up,
+        homeReachable: up, preferCached: preloading,
         sinks: Platform.isAndroid ? LocalSinks.android : LocalSinks.apple);
     if (hit == null) return e.resource;
     cache.touch(key);
@@ -361,17 +365,25 @@ class AppServices with AppPreferences {
   void _configurePreload() {
     unawaited(_preloading?.cancel());
     _preloading = null;
+    cacheFetcher.allowPreload = false;
     cacheFetcher.preload(const []);
     final local = player.localOutput;
     final count = preloadTracks;
     final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
     local.preloadClient = enabled ? http_ : null;
-    if (!enabled || !player.output.isLocal) return;
+    cacheFetcher.preloadCellular = enabled && player.output.isLocal && preloadCellular.value;
+    if (!enabled || !player.output.isLocal) {
+      cacheFetcher.current(null);
+      return;
+    }
     _preloading = preloadOnNetwork(
       local.upcoming(count),
       _preloadNetwork.receiveBroadcastStream(),
       cellular: preloadCellular.value,
-    ).listen(cacheFetcher.preload, onError: (Object _) => cacheFetcher.preload(const []));
+      onPermission: (allowed) => cacheFetcher.allowPreload = allowed,
+    ).listen((entries) {
+      if (cacheFetcher.allowPreload) cacheFetcher.preload(entries);
+    }, onError: (Object _) => cacheFetcher.preload(const []));
   }
 
   @visibleForTesting
@@ -379,10 +391,15 @@ class AppServices with AppPreferences {
     Stream<List<QueueEntry>> upcoming,
     Stream<dynamic> network, {
     required bool cellular,
-  }) => Rx.combineLatest2(upcoming, network.onErrorReturn('offline'), (List<QueueEntry> entries, dynamic connection) {
-    if (connection == 'wifi' || (cellular && connection == 'cellular')) return entries;
-    return const <QueueEntry>[];
-  });
+    void Function(bool)? onPermission,
+  }) {
+    final permission = network.onErrorReturn('offline').map((connection) =>
+        connection == 'wifi' || (cellular && connection == 'cellular'));
+    return Rx.combineLatest2(upcoming, permission, (List<QueueEntry> entries, bool allowed) {
+      onPermission?.call(allowed);
+      return allowed ? entries : const <QueueEntry>[];
+    });
+  }
 
   /// Where a track's server is: on this network, and answering at all.
   ///
@@ -416,6 +433,9 @@ class AppServices with AppPreferences {
     _pruneTimer = Timer(const Duration(seconds: 45), () async {
       _pruneTimer = null;
       if (player.entries.isEmpty) return;
+      // Restored queues can be paused for longer than the discovery grace
+      // period. Keep the upcoming tracks until their server returns.
+      if (player.output.isLocal && player.localOutput.preloadClient != null) return;
       await player.pruneQueue(_reachableNow);
     });
   }
@@ -491,7 +511,7 @@ class AppServices with AppPreferences {
   Future<QueueSnapshot?> _restoreQueue() async {
     final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
     player.onSnapshot = (snap) {
-      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value)).catchError((Object _) => file);
+      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value || cache.enabled)).catchError((Object _) => file);
     };
     // iOS may kill a suspended app without warning, so save on the way out.
     AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);

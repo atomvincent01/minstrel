@@ -99,6 +99,20 @@ void main() {
     expect(await seek.stream.expand((b) => b).toList(), [2, 3]);
   });
 
+  test('a direct 416 retries once without Range and accepts the full response', () async {
+    final ranges = <String?>[];
+    final source = QueuedAudioSource(entries[0], (e) => e.resource, MockClient((req) async {
+      ranges.add(req.headers['range']);
+      if (ranges.length == 1) return http.Response('', 416);
+      return http.Response.bytes([1, 2, 3], 200);
+    }));
+    final response = await source.request(1, 3);
+    expect(response.offset, isNull);
+    expect(source.playingFromCache, isFalse);
+    expect(await response.stream.expand((b) => b).toList(), [1, 2, 3]);
+    expect(ranges, ['bytes=1-2', null]);
+  });
+
   test('a cache miss forwards byte ranges and the actual response type', () async {
     final source = QueuedAudioSource(entries[0], (e) => e.resource, MockClient((req) async {
       expect(req.url, entries.first.resource.uri);
