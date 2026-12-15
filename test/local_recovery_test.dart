@@ -204,6 +204,46 @@ void main() {
     await tester.runAsync(output.dispose);
   });
 
+  testWidgets('only active Launchpad tracks with preloading on supply a home for the source label', (tester) async {
+    final client = MockClient((_) async => http.Response.bytes([1], 200));
+    final (player, output) = await start(tester, client: client);
+    expect(output.preloadHome.value, isNull);
+    await output.load([
+      for (final home in ['first', 'second'])
+        QueueEntry(entries.first.item, entries.first.resource.withUri(
+            Uri.parse('http://127.0.0.1:47380/h/$home/u/192.168.1.9:9790/song.flac'))),
+      entries.last,
+    ], 0);
+    player.report(ProcessingState.ready);
+    await tester.pump();
+    for (final source in player.audioSources.cast<QueuedAudioSource>()) {
+      await (await source.request()).stream.drain<void>();
+    }
+    expect(output.playingFromCache.value, isFalse);
+    expect(output.preloadHome.value, 'first');
+    await output.seek(resume);
+    await tester.pump();
+    expect(output.preloadHome.value, 'first');
+    output.preloadClient = null;
+    expect(output.preloadHome.value, isNull);
+    output.preloadClient = client;
+    expect(output.preloadHome.value, 'first');
+    await output.pause();
+    await tester.pump();
+    expect(output.preloadHome.value, isNull);
+    player.report(ProcessingState.ready, active: true);
+    await tester.pump();
+    expect(output.preloadHome.value, 'first');
+    await output.skipTo(1);
+    await tester.pump();
+    expect(output.playingFromCache.value, isFalse);
+    expect(output.preloadHome.value, 'second');
+    await output.skipTo(2);
+    await tester.pump();
+    expect(output.preloadHome.value, isNull);
+    await tester.runAsync(output.dispose);
+  });
+
   testWidgets('a 404 without confirmation from the media server still allows recovery', (tester) async {
     final client = MockClient((_) async => http.Response('', 404));
     final (player, output) = await start(tester, client: client);

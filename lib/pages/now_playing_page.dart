@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
+import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../playback/output.dart';
@@ -21,16 +22,21 @@ class NowPlayingPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = AppServices.instance.player;
+    final phone = player.localOutput;
+    final homes = AppServices.instance.homes;
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
         title: ListenableBuilder(
-          listenable: Listenable.merge([player.outputListenable, player.localOutput.playingFromCache]),
+          listenable: Listenable.merge([player.outputListenable, phone.playingFromCache, phone.preloadHome, homes]),
           builder: (context, _) {
-            final cached = player.localOutput.playingFromCache.value;
-            if (!player.output.isLocal || cached == null) return const SizedBox.shrink();
+            final cached = phone.playingFromCache.value;
+            final home = phone.preloadHome.value;
+            if (!player.output.isLocal || cached == null || home == null) return const SizedBox.shrink();
+            final route = homes.proxy.status(home);
+            if (route.state != HomeState.connected || route.atHome) return const SizedBox.shrink();
             return Text(
-              cached ? 'Play from cache' : 'Play from internet',
+              cached ? 'Offline copy' : 'Streaming',
               style: theme.textTheme.labelLarge,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,

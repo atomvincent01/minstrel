@@ -43,11 +43,22 @@ class LocalOutput implements Output {
   /// Null until the current track's source is known.
   final playingFromCache = ValueNotifier<bool?>(null);
 
+  /// Follow the original URL even when the decoder opens a local copy.
+  /// Two consecutive streams can belong to different homes.
+  final preloadHome = ValueNotifier<String?>(null);
+
+  void _updatePreloadHome(IndexedAudioSource? source) {
+    final active = _player.playing && _player.processingState != ProcessingState.completed;
+    final uri = active && preloadClient != null && source is QueuedAudioSource ? source.entry.resource.uri : null;
+    preloadHome.value = uri != null && HomeProxy.isHomeUrl(uri) ? uri.pathSegments.elementAtOrNull(1) : null;
+  }
+
   void _publish([OutputState? next]) {
     if (_states.isClosed) return;
     // A request can finish after a skip or while preparing the next track.
     // Only the player's current source can change the label or end recovery.
     final source = _player.sequenceState.currentSource;
+    _updatePreloadHome(source);
     playingFromCache.value = switch (source) {
       QueuedAudioSource() => source.playingFromCache,
       UriAudioSource(uri: Uri(scheme: 'file')) => true,
@@ -90,7 +101,13 @@ class LocalOutput implements Output {
 
   /// Only new progressive tracks need late binding. Leave playlist URLs
   /// and the default (preloading off) on the native player's normal path.
-  http.Client? preloadClient;
+  http.Client? _preloadClient;
+  http.Client? get preloadClient => _preloadClient;
+  set preloadClient(http.Client? client) {
+    _preloadClient = client;
+    _updatePreloadHome(_player.sequenceState.currentSource);
+  }
+
   CacheFetcher? cacheFetcher;
 
   Uri? get cachedOrigin {
@@ -383,5 +400,6 @@ class LocalOutput implements Output {
     await _player.dispose();
     await _states.close();
     playingFromCache.dispose();
+    preloadHome.dispose();
   }
 }

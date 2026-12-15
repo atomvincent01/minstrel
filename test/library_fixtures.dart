@@ -13,6 +13,8 @@ class _Output extends Fake implements LocalOutput {
   @override
   final playingFromCache = ValueNotifier<bool?>(null);
   @override
+  final preloadHome = ValueNotifier<String?>(null);
+  @override
   String get id => 'local';
   @override
   String get name => 'This device';
@@ -67,6 +69,7 @@ class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   Future<void> dispose() async {
     outputListenable.dispose();
     localOutput.playingFromCache.dispose();
+    localOutput.preloadHome.dispose();
     await positions.close();
     await mediaItem.close();
     await playbackState.close();
