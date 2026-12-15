@@ -150,6 +150,8 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(out.volume.value, 55);
     unwatch();
+    // A poll that fired just before unwatch may still be reading.
+    await Future<void>.delayed(const Duration(milliseconds: 30));
     r.level = 70;
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(out.volume.value, 55);
