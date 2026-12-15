@@ -873,6 +873,41 @@ void main() {
     expect(find.byType(NowPlayingPage), findsNothing);
   });
 
+  testWidgets('a speaker volume and its number stay on screen in landscape', (tester) async {
+    final player = services.player;
+    final phone = player.output;
+    queueItem(const MediaItem(
+      id: '1',
+      title: 'Symphony No. 9 in D minor, Op. 125 "Choral": IV. Presto – Allegro assai',
+      artist: 'Berliner Philharmoniker, Herbert von Karajan',
+      album: 'Beethoven: The Symphonies',
+      duration: Duration(minutes: 24),
+      extras: {'composer': 'Ludwig van Beethoven', 'format': 'FLAC 24/96'},
+    ));
+    final output = RendererOutput(_Speaker());
+    addTearDown(() async {
+      player.outputListenable.value = phone;
+      await output.dispose();
+      await tester.binding.setSurfaceSize(null);
+    });
+    player.outputListenable.value = output;
+    await tester.binding.setSurfaceSize(const Size(844, 390)); // iPhone 14, turned
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await tester.pump();
+    await tester.pump();
+    final number = find.text('15');
+    final volume = find.descendant(of: find.byType(PlaybackVolume), matching: find.byType(Slider));
+    expect(number, findsOneWidget);
+    expect(tester.getRect(number).bottom, lessThanOrEqualTo(390));
+    expect(tester.getRect(volume).bottom, lessThanOrEqualTo(390));
+
+    await tester.binding.setSurfaceSize(const Size(390, 844)); // upright
+    await tester.pump();
+    expect(tester.getRect(number).bottom, lessThanOrEqualTo(844));
+    expect(tester.getRect(volume).bottom, lessThanOrEqualTo(844));
+    expect(tester.getRect(find.byType(CoverArt)).width, greaterThan(200));
+  });
+
   testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
     final player = services.player;
     final first = directory.tracks.first as DidlItem;
