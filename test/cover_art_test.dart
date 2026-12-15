@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,7 @@ void main() {
   late HttpServer server;
   final requests = <String>[];
   final methods = <String>[];
+  final wants = <String?>[];
   final conditions = <String?>[];
   final headers = <String, String>{};
   List<int> image = _png;
@@ -54,6 +56,7 @@ void main() {
       requests.add(path);
       if (received?.isCompleted == false) received!.complete();
       methods.add(request.method);
+      wants.add(request.headers.value('want-repr-digest'));
       conditions.add(request.headers.value(HttpHeaders.ifNoneMatchHeader));
       active[port] = active[port]! + 1;
       peak[port] = math.max(peak[port]!, active[port]!);
@@ -87,6 +90,7 @@ void main() {
     requests.clear();
     received = null;
     methods.clear();
+    wants.clear();
     conditions.clear();
     headers.clear();
     image = _png;
@@ -317,6 +321,127 @@ void main() {
       expect(await read(uri), other);
       expect(methods, ['GET', 'GET', 'GET']);
       expect(conditions, [null, '"v1"', '"v1"']);
+    });
+
+    Uri cover(int id) => url('/tracks/$id/picture');
+
+    String digestFor(List<int> data) => 'sha-256=:${base64Encode(sha256.convert(data).bytes)}:';
+
+    test('15 embedded track images share one GET, including an album alias after restart', () async {
+      headers['repr-digest'] = 'sha-512=:AA==:, ${digestFor(image)}';
+      final urls = List.generate(15, cover);
+      final pictures = await Future.wait(urls.map(read));
+      expect(pictures, everyElement(orderedEquals(image)));
+      expect(methods.where((m) => m == 'GET'), hasLength(1));
+      expect(methods.where((m) => m == 'HEAD'), hasLength(14));
+      expect(wants, everyElement('sha-256=10'));
+      expect(urls.map(store.artworkPath).toSet(), hasLength(1));
+      expect(await images().length, 1);
+      await restart();
+      final away = url('/h/living/u/192.168.1.9:49494/albums/art?key=50');
+      expect(await read(away), image);
+      expect(methods.last, 'HEAD');
+      expect(store.artworkPath(away), store.artworkPath(urls.first));
+      expect(methods.where((m) => m == 'GET'), hasLength(1));
+    });
+
+    test('a different digest overrides identical image size and modification time', () async {
+      headers[HttpHeaders.cacheControlHeader] = 'max-age=0';
+      headers[HttpHeaders.lastModifiedHeader] = original;
+      image = [..._png, 1];
+      headers['repr-digest'] = digestFor(image);
+      expect(await read(cover(2)), image);
+      expect(await read(cover(1)), image);
+      image = [..._png, 2];
+      headers['repr-digest'] = digestFor(image);
+      expect(await read(cover(2)), image);
+      expect(methods, ['GET', 'HEAD', 'HEAD', 'GET']);
+      expect(store.artworkPath(cover(1)), isNot(store.artworkPath(cover(2))));
+    });
+
+    test('a server without digest support needs no extra round trip', () async {
+      expect(await read(cover(1)), image);
+      expect(await read(cover(2)), image);
+      expect(methods, ['GET', 'GET']);
+      expect(wants, ['sha-256=10', null]);
+    });
+
+    test('a second track picture in the same list needs exactly one additional GET', () async {
+      headers['repr-digest'] = digestFor(image);
+      expect(await read(cover(1)), _png);
+      image = other;
+      headers['repr-digest'] = digestFor(image);
+      final tracks = List.generate(12, (i) => cover(i + 2));
+      expect(await Future.wait(tracks.map(read)), everyElement(orderedEquals(other)));
+      expect(methods.where((m) => m == 'GET'), hasLength(2));
+      expect(await images().length, 2);
+      expect(store.bytes, _png.length + other.length);
+      expect(await read(cover(1)), _png);
+      await restart();
+      for (final track in tracks) {
+        await store.removeArtwork(track);
+      }
+      expect(await images().length, 1);
+      expect(await read(cover(1)), _png);
+      expect(await read(cover(20)), other);
+      expect(methods.where((m) => m == 'GET'), hasLength(3));
+    });
+
+    test('combined validators handle 200 and 304 while keeping ETags local to each track', () async {
+      headers[HttpHeaders.cacheControlHeader] = 'no-cache';
+      headers[HttpHeaders.etagHeader] = '"track-one"';
+      headers['repr-digest'] = digestFor(image);
+      expect(await read(cover(1)), _png);
+      headers[HttpHeaders.etagHeader] = '"track-two"';
+      expect(await read(cover(2)), _png);
+      await restart();
+      // Even if the server responds with 200, HEAD transfers no image body.
+      expect(await read(cover(2)), _png);
+      replies[cover(1).path] = [304, 200];
+      headers[HttpHeaders.etagHeader] = '"track-one"';
+      expect(await read(cover(1)), _png);
+      expect(methods, ['GET', 'HEAD', 'HEAD', 'HEAD']);
+      expect(conditions, [null, null, '"track-two"', '"track-one"']);
+      image = other;
+      headers[HttpHeaders.etagHeader] = '"changed"';
+      headers['repr-digest'] = digestFor(image);
+      expect(await read(cover(1)), other);
+      expect(await read(cover(1)), other);
+      expect(methods.skip(4), ['HEAD', 'GET', 'HEAD']);
+      expect(conditions.skip(4), ['"track-one"', null, '"changed"']);
+      expect(wants, everyElement('sha-256=10'));
+      expect(store.artworkPath(cover(1)), isNot(store.artworkPath(cover(2))));
+    });
+
+    test('a matching ETag on a different track URL does not imply matching artwork', () async {
+      headers[HttpHeaders.etagHeader] = '"1"';
+      expect(await read(cover(1)), _png);
+      image = other;
+      expect(await read(cover(2)), other);
+      expect(await images().length, 2);
+      expect(conditions, [null, null]);
+    });
+
+    test('a failed HEAD falls back to the original track URL', () async {
+      headers['repr-digest'] = digestFor(image);
+      await read(cover(1));
+      replies[cover(2).path] = [405, 200];
+      expect(await read(cover(2)), _png);
+      expect(methods, ['GET', 'HEAD', 'GET']);
+    });
+
+    test('a racing GET, a malformed digest or no-store cannot poison another ID', () async {
+      headers['repr-digest'] = digestFor(other);
+      expect(await read(cover(1)), _png);
+      image = other;
+      expect(await read(cover(2)), other);
+      headers['repr-digest'] = 'sha-256=:invalid:';
+      expect(await read(cover(3)), other);
+      headers['repr-digest'] = digestFor(other);
+      headers[HttpHeaders.cacheControlHeader] = 'no-store';
+      expect(await read(cover(4)), other);
+      expect(store.artworkPath(cover(4)), isNull);
+      expect(methods.where((m) => m == 'GET'), hasLength(4));
     });
 
     test('HEAD compares time and size, accepts a digest, and falls back when unsupported', () async {

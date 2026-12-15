@@ -211,6 +211,10 @@ class CacheStore extends ChangeNotifier {
 
   final Map<String, CacheEntry> _entries = {};
   final Map<String, _Artwork> _artwork = {};
+  // The persisted file name is the SHA-256 of the bytes, shared by every
+  // matching track and album URL. Rebuild the reverse index once on load.
+  final _artworkRefs = <String, int>{};
+  bool get hasArtworkDigests => _artwork.values.any((art) => art.digest != null);
   int _nextFile = 1;
 
   /// Whether to keep music and its covers.
@@ -274,6 +278,26 @@ class CacheStore extends ChangeNotifier {
   /// The indexed file for native playback controls after the cover is loaded.
   String? artworkPath(Uri uri) => _artwork[artworkKeyFor(uri)]?.pathIn(dir);
 
+  /// Only link a new URI after verifying the indexed file against its HEAD.
+  Future<Uint8List?> reuseArtwork(Uri uri, Digest fingerprint, {required int lifetime,
+      String? tag, String? modified, String? digest}) => _edit(() async {
+    final key = artworkKeyFor(uri);
+    final name = '$fingerprint.art';
+    if (key == null || !_artworkRefs.containsKey(name)) return null;
+    Uint8List? bytes;
+    try {
+      bytes = await File('${dir.path}/$name').readAsBytes();
+    } on FileSystemException {
+      // The platform may have reclaimed the file.
+    }
+    if (bytes == null || sha256.convert(bytes) != fingerprint) {
+      await _dropArtwork({name});
+      return null;
+    }
+    await _indexArtwork(key, name, bytes.length, lifetime, tag, modified, digest);
+    return bytes;
+  });
+
   Future<CachedArtwork?> readArtwork(Uri uri) async {
     if (_artworkGeneration > 0) await _writing;
     final key = artworkKeyFor(uri);
@@ -313,8 +337,18 @@ class CacheStore extends ChangeNotifier {
     notifyListeners();
   });
 
+  void _retainArtwork(String name) {
+    _artworkRefs[name] = (_artworkRefs[name] ?? 0) + 1;
+  }
+
   Future<void> _deleteUnused(String name) async {
-    if (!_artwork.values.any((a) => a.file == name)) await _delete(File('${dir.path}/$name'));
+    final remaining = _artworkRefs[name]! - 1;
+    if (remaining > 0) {
+      _artworkRefs[name] = remaining;
+    } else {
+      _artworkRefs.remove(name);
+      await _delete(File('${dir.path}/$name'));
+    }
   }
 
   Future<bool> keepArtwork(Uri uri, Uint8List data, {String? tag, String? modified, String? digest,
@@ -324,8 +358,8 @@ class CacheStore extends ChangeNotifier {
     final name = '${sha256.convert(data)}.art';
     final file = File('${dir.path}/$name');
     final old = _artwork[key];
-    final shared = _artwork.values.any((a) => a.file == name);
-    final replaces = old != null && _artwork.values.where((a) => a.file == old.file).length == 1;
+    final shared = _artworkRefs.containsKey(name);
+    final replaces = old != null && _artworkRefs[old.file] == 1;
     final extra = shared ? 0 : data.length - (replaces ? old.bytes : 0);
     // Browsing must never evict a song or a cover still used by one.
     if (!await _evictFor(extra, artworkOnly: true, protect: old?.file)) return false;
@@ -340,13 +374,22 @@ class CacheStore extends ChangeNotifier {
         rethrow;
       }
     }
-    final now = artworkClock();
-    _artwork[key] = _Artwork(name, data.length, now, now, lifetime, tag, modified, digest);
-    if (old != null && old.file != name) await _deleteUnused(old.file);
-    _artworkChanged();
-    notifyListeners();
+    await _indexArtwork(key, name, data.length, lifetime, tag, modified, digest);
     return true;
   });
+
+  Future<void> _indexArtwork(String key, String name, int length, int lifetime,
+      String? tag, String? modified, String? digest) async {
+    final old = _artwork[key];
+    final now = artworkClock();
+    _artwork[key] = _Artwork(name, length, now, now, lifetime, tag, modified, digest);
+    if (old?.file != name) {
+      _retainArtwork(name);
+      if (old != null) await _deleteUnused(old.file);
+    }
+    _artworkChanged();
+    notifyListeners();
+  }
 
   Set<String> _coversOf(Iterable<CacheEntry> tracks) =>
       {for (final e in tracks) ?_artwork[e.artworkKey]?.file};
@@ -611,6 +654,9 @@ class CacheStore extends ChangeNotifier {
   Future<void> _dropArtwork(Set<String> names) async {
     if (names.isEmpty) return;
     _artwork.removeWhere((_, a) => names.contains(a.file));
+    for (final name in names) {
+      _artworkRefs.remove(name);
+    }
     _artworkChanged();
     for (final name in names) {
       await _delete(File('${dir.path}/$name'));
@@ -702,6 +748,7 @@ class CacheStore extends ChangeNotifier {
   Future<void> load() async {
     _entries.clear();
     _artwork.clear();
+    _artworkRefs.clear();
     Object? legacyArtwork;
     var musicLoaded = false;
     try {
@@ -730,6 +777,9 @@ class CacheStore extends ChangeNotifier {
       // An unreadable artwork index must never invalidate music or pins.
       _artwork.clear();
     }
+    for (final art in _artwork.values) {
+      _retainArtwork(art.file);
+    }
     await _forgetStrays(artworkOnly: musicLoaded);
     notifyListeners();
   }
@@ -738,7 +788,7 @@ class CacheStore extends ChangeNotifier {
   /// orphaned images or rows whose files have already been evicted.
   Future<void> _forgetStrays({required bool artworkOnly}) async {
     if (!await dir.exists()) return;
-    final missing = {for (final a in _artwork.values) a.file};
+    final missing = _artworkRefs.keys.toSet();
     final named = {for (final e in _entries.values) e.file, ...reserved};
     await for (final f in dir.list()) {
       if (f is! File) continue;
