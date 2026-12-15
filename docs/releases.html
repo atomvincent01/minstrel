@@ -51,6 +51,11 @@
   </div>
 
   <div class="tab-panel" id="app" role="tabpanel">
+    <h3 id="app-1-2-36-66">1.2.36 (66) <span class="date">2026-12-15</span></h3>
+    <ul>
+      <li>A WiiM player set to <strong>Fixed Volume Output</strong> in the WiiM Home app now starts with <strong>Volume control</strong> off in <strong>Play on</strong>, and Minstrel never changes its volume. Changes made in WiiM Home show up the next time Minstrel finds the player. Thanks to Manfred.</li>
+      <li>The volume slider no longer jumps right after choosing some network players. If a player drops the first request for its volume range, Minstrel asks again straight away.</li>
+    </ul>
     <h3 id="app-1-2-35-65">1.2.35 (65) <span class="date">2026-12-15</span></h3>
     <ul>
       <li>When you change a network player's volume on the player itself or with its own remote, Now Playing follows it within a couple of seconds.</li>
@@ -314,6 +319,49 @@
   root.classList.add('js');
   var tabs = [].slice.call(document.querySelectorAll('.tabs [role=tab]'));
   var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
+
+  // Show PER_PAGE versions at a time. Each version is its heading plus
+  // everything up to the next heading. Older links keep working: a link
+  // to any version opens the page that holds it.
+  var PER_PAGE = 10;
+  var pages = new Map();    // panel -> [[elements of a page], ...]
+  panels.forEach(function (panel) {
+    var list = [], entry = null;
+    [].slice.call(panel.children).forEach(function (el) {
+      if (el.tagName === 'H3') list.push(entry = [el]);
+      else if (entry) entry.push(el);
+    });
+    var split = [];
+    for (var i = 0; i < list.length; i += PER_PAGE) {
+      split.push([].concat.apply([], list.slice(i, i + PER_PAGE)));
+    }
+    pages.set(panel, split);
+    if (split.length < 2) return;
+    var nav = document.createElement('nav');
+    nav.className = 'pager';
+    nav.setAttribute('aria-label', 'Older and newer versions');
+    panel.appendChild(nav);
+  });
+  function first(page) { return page[0].id; }
+  function showPage(panel, n) {
+    var split = pages.get(panel);
+    if (!split || split.length < 2) return;
+    split.forEach(function (page, i) {
+      page.forEach(function (el) { el.hidden = i !== n; });
+    });
+    var nav = panel.querySelector('.pager');
+    var html = '';
+    if (n > 0) html += '<a href="#' + (n === 1 ? panel.id : first(split[n - 1])) + '">← Newer</a>';
+    html += '<span>Page ' + (n + 1) + ' of ' + split.length + '</span>';
+    if (n < split.length - 1) html += '<a href="#' + first(split[n + 1]) + '">Older →</a>';
+    nav.innerHTML = html;
+  }
+  function pageOf(panel, target) {
+    var split = pages.get(panel) || [];
+    for (var i = 0; i < split.length; i++) if (split[i].indexOf(target) >= 0) return i;
+    return 0;
+  }
+
   function show(id, scrollTo) {
     var target = id && document.getElementById(id);
     var panel = target && target.closest('.tab-panel');
@@ -326,6 +374,7 @@
       var on = p === panel;
       p.hidden = !on;
       tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      showPage(p, on ? pageOf(p, target) : 0);
     });
     if (scrollTo && target && target !== panel) target.scrollIntoView();
     else if (scrollTo) document.querySelector('.tabs').scrollIntoView();

@@ -138,6 +138,12 @@ h3 .soon { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #
 .tabs a:hover { color: var(--midnight); }
 .tabs a[aria-selected="true"] { color: var(--midnight); border-bottom-color: var(--brass); }
 .js .tab-panel[hidden] { display: none; }
+.pager {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid #E4DCCB;
+}
+.pager span { color: var(--ink-soft); font-size: 15px; margin: 0 auto; }
+.pager a { font-weight: 600; text-decoration: none; }
 .tab-panel > h2:first-child { margin-top: 32px; }
 .next { margin-top: 40px; font-weight: 600; }
 
