@@ -342,7 +342,7 @@ class CacheStore extends ChangeNotifier {
   }
 
   Future<void> _deleteUnused(String name) async {
-    final remaining = _artworkRefs[name]! - 1;
+    final remaining = (_artworkRefs[name] ?? 1) - 1;
     if (remaining > 0) {
       _artworkRefs[name] = remaining;
     } else {
