@@ -125,30 +125,20 @@ class LocalOutput implements Output {
     return AudioSource.uri(resolve?.call(e).uri ?? e.resource.uri);
   }
 
-  Stream<List<QueueEntry>> upcoming(int count, {ValueListenable<bool>? background}) {
-    SequenceState? previous;
-    List<QueueEntry> window = const [];
-    return Rx.combineLatest3(
-      _player.sequenceStateStream.doOnData((q) {
-        final source = q.currentSource;
-        if (source is QueuedAudioSource) cacheFetcher?.current(source.entry);
-      }),
-      states,
-      _player.bufferedPositionStream,
-      (SequenceState q, OutputState s, Duration b) {
-        // A car disconnect may pause playback. Only finish an existing
-        // window for this exact queue while the OS grants execution time.
-        final keep = background?.value == true && !s.playing && window.isNotEmpty &&
-            previous?.currentIndex == q.currentIndex && previous?.loopMode == q.loopMode &&
-            q.currentIndex == s.index && !s.buffering && !s.completed && s.error == null &&
-            _player.processingState == ProcessingState.ready && listEquals(previous?.sequence, q.sequence);
-        previous = q;
-        if (!keep) window = preloadWindow(q, s, b, count);
-        cacheFetcher?.playbackReserve = s.playing && window.isNotEmpty ? b - s.position : Duration.zero;
-        return window;
-      },
-    ).distinct(listEquals);
-  }
+  Stream<List<QueueEntry>> upcoming(int count) => Rx.combineLatest3(
+        _player.sequenceStateStream.doOnData((q) {
+          final source = q.currentSource;
+          if (source is QueuedAudioSource) cacheFetcher?.current(source.entry);
+        }),
+        states,
+        _player.bufferedPositionStream,
+        (SequenceState q, OutputState s, Duration b) {
+          final window = preloadWindow(q, s, b, count);
+          // The reserve can change even when the upcoming tracks stay the same.
+          cacheFetcher?.playbackReserve = window.isEmpty ? Duration.zero : b - s.position;
+          return window;
+        },
+      ).distinct(listEquals);
 
   /// The audio handler physically reorders the sequence for shuffle. A
   /// seek, pause or thin buffer gives playback the entire connection.

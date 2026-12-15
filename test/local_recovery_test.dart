@@ -1,17 +1,24 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'library_fixtures.dart';
+
+class _Reserve extends Fake implements CacheFetcher {
+  @override
+  void current(QueueEntry? entry) {}
+  @override
+  Duration playbackReserve = Duration.zero;
+}
 
 class _Player extends Fake implements AudioPlayer {
   final _events = BehaviorSubject.seeded(PlayerState(false, ProcessingState.idle));
@@ -120,33 +127,28 @@ void main() {
     return (player, output);
   }
 
-  for (final granted in [false, true]) {
-    test('a car pause can only keep the existing window with a grant ($granted)', () async {
-      final player = _Player()..bufferedPosition = const Duration(seconds: 30);
-      final output = LocalOutput(player: player)
-        ..sourceFor = ((entry) => entry.resource)
-        ..preloadClient = MockClient((_) => throw StateError('Unexpected HTTP request'));
-      final background = ValueNotifier(granted);
-      final windows = <List<QueueEntry>>[];
-      final sub = output.upcoming(3, background: background).listen(windows.add);
-      await output.load(entries, 0, play: false);
-      player.report(ProcessingState.ready);
-      await pumpEventQueue();
-      expect(windows.last, isEmpty);
-      player.report(ProcessingState.ready, active: true);
-      await pumpEventQueue();
-      expect(windows.last, [entries[1]]);
-      await output.pause();
-      await pumpEventQueue();
-      expect(windows.last, granted ? [entries[1]] : isEmpty);
-      await output.skipTo(1);
-      await pumpEventQueue();
-      expect(windows.last, isEmpty);
-      await sub.cancel();
-      background.dispose();
-      await output.dispose();
-    }, timeout: const Timeout(Duration(seconds: 10)));
-  }
+  testWidgets('reserve follows playback even when the preload window is unchanged', (tester) async {
+    final (player, output) = await start(tester);
+    final cache = _Reserve();
+    output.cacheFetcher = cache;
+    player.bufferedPosition = const Duration(seconds: 30);
+    await player.seek(Duration.zero, index: 0);
+    await tester.pump();
+    final windows = <List<QueueEntry>>[];
+    final sub = output.upcoming(3).listen(windows.add);
+    await tester.pump();
+    expect(cache.playbackReserve, const Duration(seconds: 30));
+    player.report(ProcessingState.ready, at: const Duration(seconds: 5));
+    await tester.pump();
+    expect(cache.playbackReserve, const Duration(seconds: 25));
+    expect(windows.single, [entries[1]]);
+    await output.pause();
+    await tester.pump();
+    expect(cache.playbackReserve, Duration.zero);
+    expect(windows.last, isEmpty);
+    await tester.runAsync(sub.cancel);
+    await tester.runAsync(output.dispose);
+  }, timeout: const Timeout(Duration(seconds: 10)));
 
   testWidgets('a slow first load gets 30 seconds even at a saved position', (tester) async {
     final (player, output) = await start(tester, loading: true);

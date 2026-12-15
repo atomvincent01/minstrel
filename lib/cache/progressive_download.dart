@@ -5,7 +5,6 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
-import 'background_downloads.dart';
 import 'partial_track.dart';
 import 'representation_digest.dart';
 
@@ -22,7 +21,6 @@ class ProgressiveDownload {
 
   final Uri uri;
   final String? owner;
-  final BackgroundDownloads? background;
   PartialTrack part;
   File get file => part.file;
   final Duration timeout;
@@ -44,28 +42,20 @@ class ProgressiveDownload {
   String? get mimeType => part.mimeType;
   int? get length => part.length;
   bool _playing = false;
-  Completer<bool>? _promoted;
   bool _suspended = false;
   late final Future<bool> kept;
 
   ProgressiveDownload(this.uri, File file, this.limit,
-      {this.owner, this.background, this.timeout = const Duration(seconds: 25)}) : part = (PartialTrack(file)..owner = owner);
+      {this.owner, this.timeout = const Duration(seconds: 25)}) : part = (PartialTrack(file)..owner = owner);
 
   Future<bool> get ready => _ready.future;
   bool get cancelled => _cancelled;
   bool get playing => _playing;
   bool get suspended => _suspended;
 
-  /// A handoff frees the preload worker while the same writer keeps playing.
-  Future<bool> get keptOrPromoted => playing
-      ? Future.value(true)
-      : Future.any([kept, (_promoted ??= Completer<bool>()).future]);
-
   void promote() {
     if (_playing) return;
-    background?.cancelRange(part);
     _playing = true;
-    _promoted?.complete(true);
     retryNow();
   }
 
@@ -75,7 +65,6 @@ class ProgressiveDownload {
     if (playing || cancelled || _suspended) return;
     retryNow();
     _suspended = true;
-    background?.cancelRange(part);
     _client?.close(force: true);
   }
 
@@ -88,7 +77,6 @@ class ProgressiveDownload {
   void cancel() {
     if (cancelled) return;
     _cancelled = true;
-    background?.cancelRange(part);
     if (!_ready.isCompleted) _ready.complete(false);
     retryNow();
     _client?.close(force: true);
@@ -129,7 +117,6 @@ class ProgressiveDownload {
           // waiting at the old position must not undo the player's seek.
           if (_verifyFrom == null && first && part.canResume && length != null && at != _cursor && at != _seek && at < length!) {
             _seek = at;
-            background?.cancelRange(part);
             _client?.close(force: true);
             retryNow();
           }
@@ -152,7 +139,6 @@ class ProgressiveDownload {
   /// Retry a broken transfer without ever replacing the bytes already
   /// consumed by a decoder. A stalled body is as much an outage as a reset.
   Future<bool> write({
-    SatelliteDownload? Function(Uri)? satellite,
     Future<void> Function(PartialTrack)? remember,
     Future<bool> Function()? confirmMissing,
     void Function()? onInterrupted,
@@ -173,14 +159,6 @@ class ProgressiveDownload {
       }
       var delay = const Duration(milliseconds: 500);
       var fullOnly = false;
-      var attempted = false;
-      SatelliteDownload? handoff() {
-        if (attempted || fullOnly || part.tag == null || !part.canResume || length == null ||
-            part.bytes == 0 || part.bytes == length || background?.canTransfer != true) {
-          return null;
-        }
-        return satellite?.call(uri);
-      }
       // A prefix without a validator must be replayed and compared from
       // zero. Never append a suffix to an unverified sparse legacy file.
       if (!part.canResume && part.extent > part.bytes) {
@@ -215,22 +193,6 @@ class ProgressiveDownload {
           part.writingFrom = start;
           await remember?.call(part);
           if (cancelled || _suspended || _seek != null) continue;
-        }
-        final route = handoff();
-        if (route != null) {
-          // A refused handoff or a stale response takes the normal retry
-          // path from this exact offset. Never race two writers for a gap.
-          attempted = true;
-          final end = stop ?? length!;
-          final accepted = await background!.fetchRange(route, part, start, end, (file) async {
-            if (part.digest != null) _verifyFrom ??= part.endAt(0);
-            await writer!.setPosition(start);
-            await for (final data in file.openRead()) {
-              if (cancelled || _suspended || _seek != null) break;
-              if (!await _store(writer, data)) break;
-            }
-          });
-          if (accepted || cancelled || _suspended || _seek != null) continue;
         }
         final client = _client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
         try {
@@ -276,7 +238,6 @@ class ProgressiveDownload {
           }
           _cursor = status == HttpStatus.ok ? 0 : start;
           await writer.setPosition(_cursor);
-          var handingOff = false;
           await for (final data in response.timeout(timeout)) {
             if (cancelled) return false;
             if (!await _store(writer, data)) {
@@ -284,14 +245,7 @@ class ProgressiveDownload {
               return false;
             }
             if (_seek != null || _suspended) break;
-            // A car disconnect may pause an already active transfer. Save
-            // this block before relinquishing the socket to the OS.
-            if (handoff() != null) {
-              handingOff = true;
-              break;
-            }
           }
-          if (handingOff) continue;
           if (!cancelled && !_suspended && _seek == null && _cursor == 0) {
             unavailable = true;
             return false;

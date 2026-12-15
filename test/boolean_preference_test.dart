@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/boolean_preference.dart';
-import 'package:minstrel/pages/settings_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Preferences with AppPreferences {
@@ -44,44 +43,33 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
-  testWidgets('download switches start off and save only their own choice', (tester) async {
+  testWidgets('parallel downloads default to off and leave the cellular preference alone', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    Future<void> openSettings({required bool preloading}) async {
-      final settings = _Preferences(prefs);
-      addTearDown(settings.preloadCellular.dispose);
-      addTearDown(settings.parallelDownloads.dispose);
-      addTearDown(settings.backgroundDownloads.dispose);
-      await tester.pumpWidget(MaterialApp(home: Scaffold(
-        body: DownloadSettings(preferences: settings, preloading: preloading),
-      )));
-    }
-
+    final settings = _Preferences(prefs);
+    final cellular = settings.preloadCellular;
+    final parallel = settings.parallelDownloads;
+    addTearDown(cellular.dispose);
+    addTearDown(parallel.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
+      PreferenceSwitch(preference: cellular, title: 'Cellular', subtitle: 'Cellular choice'),
+      PreferenceSwitch(preference: parallel, title: 'Parallel downloads', subtitle: 'Parallel choice'),
+    ]))));
     Iterable<bool> switches() =>
         tester.widgetList<SwitchListTile>(find.byType(SwitchListTile)).map((tile) => tile.value);
 
-    await openSettings(preloading: false);
-    expect(switches(), [false]);
-    expect(find.text('Parallel downloads'), findsNothing);
-    await tester.tap(find.text('Continue downloads in background'));
-    await tester.pumpAndSettle();
-    expect(switches(), [true]);
-    expect(prefs.containsKey('parallelDownloads'), isFalse);
-    await prefs.reload();
-    await openSettings(preloading: true);
-    expect(switches(), [false, false, true]);
+    expect(switches(), [false, false]);
     await tester.tap(find.text('Parallel downloads'));
     await tester.pumpAndSettle();
-    expect(switches(), [false, true, true]);
-    await tester.tap(find.text('Continue downloads in background'));
-    await tester.pumpAndSettle();
-    expect(switches(), [false, true, false]);
-    expect(prefs.getBool('backgroundDownloads'), isFalse);
-    expect(prefs.containsKey('preloadCellular'), isFalse);
+    expect(switches(), [false, true]);
     await prefs.reload();
-    await openSettings(preloading: false);
-    expect(switches(), [false]);
-    await openSettings(preloading: true);
-    expect(switches(), [false, true, false]);
+    final restored = _Preferences(prefs).parallelDownloads;
+    addTearDown(restored.dispose);
+    expect(restored.value, isTrue);
+    await tester.tap(find.text('Parallel downloads'));
+    await tester.pumpAndSettle();
+    expect(switches(), [false, false]);
+    expect(prefs.getBool('parallelDownloads'), isFalse);
+    expect(prefs.containsKey('preloadCellular'), isFalse);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 }

@@ -11,17 +11,10 @@ import UIKit
   /// with no phone screen at all, so the engine can't belong to either.
   lazy var engine = FlutterEngine(name: "minstrel")
 
-  private lazy var downloadChannel = FlutterMethodChannel(
-    name: "org.minstrelplayer/backgroundDownloads", binaryMessenger: engine.binaryMessenger)
-  private let ranges = BackgroundRangeDownload()
-  private var downloadTask: (id: UIBackgroundTaskIdentifier, token: UUID)?
-  private var downloadExpired = false
-
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    ranges.reconnect()
     engine.run()
     GeneratedPluginRegistrant.register(with: engine)
     CarPlayBridge.shared.attach(engine.binaryMessenger)
@@ -29,72 +22,12 @@ import UIKit
     FlutterEventChannel(name: "org.minstrelplayer/preloadNetwork", binaryMessenger: engine.binaryMessenger)
       .setStreamHandler(PreloadNetwork())
     DeviceStorage.shared.attach(engine.binaryMessenger)
-    downloadChannel.setMethodCallHandler { [weak self] call, result in
-      guard let self else { result(nil); return }
-      switch call.method {
-      case "setActive":
-        result(self.setDownloadsActive(call.arguments as? Bool == true))
-      case "fetchRange":
-        self.ranges.fetch(call.arguments, result)
-      case "rangeConsumed":
-        self.ranges.consumed(call.arguments as? String)
-        result(nil)
-      case "cancelRange":
-        self.ranges.cancel(call.arguments as? String)
-        result(nil)
-      default:
-        result(FlutterMethodNotImplemented)
-      }
-    }
     FlutterMethodChannel(name: "org.minstrelplayer/lan", binaryMessenger: engine.binaryMessenger)
       .setMethodCallHandler { call, result in
         guard call.method == "prefixes" else { result(FlutterMethodNotImplemented); return }
         result(Self.lanPrefixes())
       }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
-  }
-
-  override func application(
-    _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
-    completionHandler: @escaping () -> Void
-  ) {
-    if identifier == BackgroundRangeDownload.identifier {
-      ranges.backgroundCompletion = completionHandler
-    } else {
-      super.application(application, handleEventsForBackgroundURLSession: identifier,
-                        completionHandler: completionHandler)
-    }
-  }
-
-  /// Keep the Dart cache writer and home proxy running for as long as iOS allows.
-  /// The default Flutter channel and the expiration handler both use the main thread.
-  private func setDownloadsActive(_ active: Bool) -> Bool {
-    guard active else {
-      endDownloadTask()
-      return false
-    }
-    if downloadTask != nil { return true }
-    let app = UIApplication.shared
-    // Pending transfers must not immediately renew an expired background task.
-    guard !downloadExpired || app.applicationState != .background else { return false }
-
-    let token = UUID()
-    let id = app.beginBackgroundTask(withName: "Offline downloads") { [weak self] in
-      guard let self, self.downloadTask?.token == token else { return }
-      self.downloadExpired = true
-      self.endDownloadTask()
-      self.downloadChannel.invokeMethod("expired", arguments: nil)
-    }
-    downloadExpired = id == .invalid
-    guard !downloadExpired else { return false }
-    downloadTask = (id, token)
-    return true
-  }
-
-  private func endDownloadTask() {
-    guard let task = downloadTask else { return }
-    downloadTask = nil
-    UIApplication.shared.endBackgroundTask(task.id)
   }
 
   /// IPv4 addresses and prefix lengths on active Wi-Fi and Ethernet interfaces.

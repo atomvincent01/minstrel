@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
-import 'background_downloads.dart';
 import 'cache_store.dart';
 import 'progressive_download.dart';
 
@@ -95,7 +94,6 @@ enum _Wish {
 class CacheFetcher extends ChangeNotifier {
   final CacheStore store;
   final HomeProxy proxy;
-  final BackgroundDownloads? background;
   final Future<void> Function(Uri)? keepArtwork;
   final ContentDirectory? Function(String home, String udn)? directoryFor;
 
@@ -109,8 +107,7 @@ class CacheFetcher extends ChangeNotifier {
   /// worth of listening; past that the oldest wish is not worth keeping.
   static const maxWanted = 300;
 
-  CacheFetcher(this.store, this.proxy,
-      {this.background, this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
+  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
 
   final List<WantedTrack> _wanted = [];
   final _deferred = <String, Timer>{};
@@ -139,6 +136,7 @@ class CacheFetcher extends ChangeNotifier {
   String? _current;
   bool _allowPreload = false;
   bool preloadCellular = false;
+  Completer<bool>? _promoted;
   bool _parallelDownloads = false;
   bool _sharing = false;
   Duration _reserve = Duration.zero;
@@ -150,18 +148,29 @@ class CacheFetcher extends ChangeNotifier {
   set parallelDownloads(bool enabled) {
     if (_parallelDownloads == enabled) return;
     _parallelDownloads = enabled;
-    if (!enabled) _yieldToPlayback();
+    if (enabled) {
+      _releasePreloadWorker();
+    } else {
+      _yieldToPlayback();
+    }
+  }
+
+  // A speculative writer can become the player's writer before or after
+  // parallel downloads are enabled. Serial mode always waits for completion.
+  void _releasePreloadWorker() {
+    if (!_parallelDownloads || _downloads[_fetching]?.playing != true) return;
+    _promoted?.complete(true);
+    _promoted = null;
   }
 
   set playbackReserve(Duration reserve) {
     if (!_parallelDownloads || !_allowPreload || _closed || _current == null) return;
     final previous = _reserve;
     // Measure a gradual decline from the high point, not just the last tick.
-    if (_sharing && (reserve < const Duration(seconds: 12) || previous - reserve >= const Duration(seconds: 5))) {
-      _yieldToPlayback();
-    }
+    if (_sharing && previous - reserve >= const Duration(seconds: 5)) _yieldToPlayback();
     if (!_sharing || reserve > previous) _reserve = reserve;
-    if (!_sharing && reserve > previous && reserve >= const Duration(seconds: 24) && _downloads[_current]?.playing == true) {
+    if (!_sharing && reserve > previous && reserve >= const Duration(seconds: 24) &&
+        _downloads[_current]?.playing == true) {
       _sharing = true;
       if (_ahead.isNotEmpty) unawaited(pump());
     }
@@ -174,9 +183,9 @@ class CacheFetcher extends ChangeNotifier {
   }
 
   bool get _canPreload {
-    if (!_parallelDownloads) return _downloads[_current]?.playing != true;
+    if (_parallelDownloads && !_allowPreload) return false;
     // A native gapless reader may already be fetching the next track.
-    return _allowPreload && _downloads.entries.every((e) => !e.value.playing || (e.key == _current && _sharing));
+    return _downloads.entries.every((e) => !e.value.playing || (e.key == _current && _sharing));
   }
 
   // When either network is allowed, an initial or temporary "offline"
@@ -194,7 +203,6 @@ class CacheFetcher extends ChangeNotifier {
       _downloads[_preloading?.key]?.suspend();
       _prioritizeRequests();
     }
-    notifyListeners();
   }
 
   Future<void> _running = Future.value();
@@ -211,9 +219,6 @@ class CacheFetcher extends ChangeNotifier {
 
   /// The track being fetched right now, if any.
   String? get fetching => _fetching;
-
-  /// A suspended writer needs no background execution time.
-  bool get hasWorkInFlight => !_closed && _downloads.values.any((d) => !d.suspended && !d.cancelled);
 
   File get _queueFile => File('${store.dir.path}/wanted.json');
 
@@ -244,9 +249,7 @@ class CacheFetcher extends ChangeNotifier {
     if (active != null) {
       if (_canPreload && _ahead.firstOrNull?.resource == active.resource) {
         _ahead.removeAt(0);
-        final working = hasWorkInFlight;
         _downloads[active.key]?.retryNow();
-        if (working != hasWorkInFlight) notifyListeners();
       } else {
         _cancelPreload();
       }
@@ -257,11 +260,8 @@ class CacheFetcher extends ChangeNotifier {
   void _cancelPreload({bool retry = false}) {
     final want = _preloading;
     if (want == null) return;
-    final active = _downloads[want.key];
-    // Keep ownership through _keep if the grant expires as the last
-    // range lands. The digest check still precedes adoption.
-    if (active != null && active.part.bytes == active.length) return;
     _preloading = null;
+    final active = _downloads[want.key];
     if (active?.playing == true) return;
     active?.cancel();
     if (retry && _allowPreload && _window.contains(want.key)) _ahead.insert(0, want);
@@ -393,10 +393,18 @@ class CacheFetcher extends ChangeNotifier {
       final want = ahead ? _ahead.removeAt(next) : _wanted[at];
       if (ahead) _preloading = want;
       _fetching = want.key;
+      notifyListeners();
       final quality = ahead || want.requested ? playbackQuality(want.resource) : want.resource;
       final transfer = store.wants(want.key, quality) ? _start(want, ahead) : null;
-      notifyListeners();
-      final held = await (_parallelDownloads && !want.requested ? transfer?.keptOrPromoted : transfer?.kept) ?? true;
+      final bool held;
+      if (ahead && transfer != null) {
+        final promoted = _promoted = Completer<bool>();
+        _releasePreloadWorker();
+        held = await Future.any([transfer.kept, promoted.future]);
+        _promoted = null;
+      } else {
+        held = await transfer?.kept ?? true;
+      }
       final retryPreload = _preloading == want && transfer?.cancelled == true;
       _fetching = null;
       // Transport failures retry in the writer. For other failures (such
@@ -415,9 +423,11 @@ class CacheFetcher extends ChangeNotifier {
       }
       if (ahead) {
         _preloading = null;
-      } else if (held && (transfer == null || _downloads[want.key] != transfer) && _wanted.remove(want)) {
-        if (want.pin) await store.setPinned(want.key, true);
-        await _saveQueue();
+      } else {
+        if (held && _wanted.remove(want)) {
+          if (want.pin) await store.setPinned(want.key, true);
+          await _saveQueue();
+        }
       }
       notifyListeners();
     }
@@ -447,9 +457,7 @@ class CacheFetcher extends ChangeNotifier {
       if (_wanted[i].requested && !_waiting(_wanted[i].key)) return i;
     }
     for (var i = 0; i < _wanted.length; i++) {
-      final want = _wanted[i];
-      if (_parallelDownloads && _downloads[want.key]?.playing == true) continue;
-      if (!_waiting(want.key) && _isFree(want.resource.uri)) return i;
+      if (!_waiting(_wanted[i].key) && _isFree(_wanted[i].resource.uri)) return i;
     }
     return -1;
   }
@@ -484,6 +492,7 @@ class CacheFetcher extends ChangeNotifier {
     _sharing = false;
     _reserve = Duration.zero;
     _downloads[key]?.promote();
+    _releasePreloadWorker();
     if (_parallelDownloads) preload(const []);
   }
 
@@ -506,6 +515,7 @@ class CacheFetcher extends ChangeNotifier {
       active = _start(want, true);
     }
     active.promote();
+    _releasePreloadWorker();
     if (_parallelDownloads && !_canPreload) _cancelPreload(retry: true);
     if (!await active.ready || active.cancelled) {
       await active.kept;
@@ -523,9 +533,7 @@ class CacheFetcher extends ChangeNotifier {
       existing.cancel();
     }
     final tmp = File('${store.dir.path}/partial-${DateTime.now().microsecondsSinceEpoch}');
-    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget,
-        owner: want.owner, background: background);
-    final working = hasWorkInFlight;
+    final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget, owner: want.owner);
     _downloads[key] = transfer;
     // Include setup, adoption and final cleanup in the failure boundary.
     // The worker must always receive a result so it can clear its state.
@@ -534,13 +542,9 @@ class CacheFetcher extends ChangeNotifier {
       transfer.cancel();
       return false;
     }).whenComplete(() {
-      if (_downloads[key] == transfer) {
-        _downloads.remove(key);
-        if (!_closed && _fetching != key && !hasWorkInFlight) notifyListeners();
-      }
-      if (transfer.playing && !_closed && (_ahead.isNotEmpty || _wanted.isNotEmpty)) unawaited(pump());
+      if (_downloads[key] == transfer) _downloads.remove(key);
+      if (transfer.playing && !_closed && _ahead.isNotEmpty) unawaited(pump());
     });
-    if (!working && _fetching != key) notifyListeners();
     return transfer;
   }
 
@@ -594,7 +598,6 @@ class CacheFetcher extends ChangeNotifier {
       final override = download;
       final complete = override == null
           ? await transfer.write(
-              satellite: proxy.satelliteDownload,
               remember: (p) => store.rememberPartial(want.key, p),
               confirmMissing: () => _confirmedMissing(want),
               onInterrupted: () {
@@ -766,9 +769,7 @@ class CacheFetcher extends ChangeNotifier {
   }
 
   void close() {
-    final working = hasWorkInFlight;
     _closed = true;
     _cancelDownloads();
-    if (working) notifyListeners();
   }
 }

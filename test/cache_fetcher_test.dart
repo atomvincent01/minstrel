@@ -15,9 +15,41 @@ import 'package:minstrel/cache/progressive_download.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
-import 'cache_fixtures.dart';
-
 const mb = 1024 * 1024;
+
+Uri homeUrl(String path) => Uri.parse('http://127.0.0.1:47380/h/home1/u/192.168.1.9:9790/$path');
+
+DidlResource res(String path, {String mime = 'audio/flac', int? bitsPerSample}) =>
+    DidlResource(
+      uri: homeUrl(path),
+      protocolInfo: ProtocolInfo.parse('http-get:*:$mime:*'),
+      bitsPerSample: bitsPerSample,
+      sampleFrequency: 44100,
+    );
+
+DidlItem item(DidlResource r, {String? udn, String? ref}) => parseDidlLite('<DIDL-Lite '
+        'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+        '<item id="1" parentID="0" restricted="1"${ref == null ? '' : ' refID="$ref"'}><dc:title>A Track</dc:title>'
+        '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+        '<res protocolInfo="http-get:*:${r.mimeType}:*"'
+        '${r.size == null ? '' : ' size="${r.size}"'}>${r.uri}</res>'
+        '</item></DIDL-Lite>', serverUdn: udn)
+    .whereType<DidlItem>()
+    .single;
+
+// Serve a home URL on the test audio socket without pairing a second server.
+class _TestRoute extends HomeProxy {
+  @override
+  final int port;
+  HomeStatus route = const HomeStatus(HomeState.connected, viaSatellite: true);
+
+  _TestRoute(this.port);
+
+  @override
+  HomeStatus status(String id) => route;
+}
 
 void main() {
   late Directory root;
@@ -766,7 +798,7 @@ void main() {
 
     for (final outcome in ['missing', 'timeout', 'different fault', 'route changed', 'no satellite', 'empty']) {
       test('only the original server via satellite can invalidate a saved prefix ($outcome)', () async {
-        final route = CacheTestRoute(server.port);
+        final route = _TestRoute(server.port);
         if (outcome == 'no satellite') route.route = const HomeStatus(HomeState.connected, atHome: true);
         final control = route.rehome(homeUrl('control'));
         final queries = <String>[];
@@ -919,11 +951,14 @@ void main() {
         paths.add(request.uri.path);
         await prefix(request.response);
       });
-      fetcher.parallelDownloads = true;
       fetcher.current(track);
       final first = (await fetcher.open(track))!;
       fetcher.playbackReserve = const Duration(seconds: 30);
       fetcher.preload([next, later]);
+      await fetcher.pump();
+      expect(paths, ['/playing.flac'], reason: 'Downloads are serial by default');
+      fetcher.parallelDownloads = true;
+      fetcher.playbackReserve = const Duration(seconds: 31);
       await savedPrefix(next);
       final prepared = (await fetcher.open(next))!;
       await fetcher.pump();
@@ -936,7 +971,6 @@ void main() {
       expect(paths, ['/playing.flac', '/next.flac']);
       fetcher.current(null);
       await fetcher.saved;
-      expect(fetcher.hasWorkInFlight, isFalse);
     });
 
     for (final cause in ['shrinking reserve', 'disabled', 'manual request', 'interruption']) {
@@ -944,10 +978,6 @@ void main() {
         final next = local('next.flac');
         final manual = local('manual.flac');
         final paths = <String>[];
-        final working = <bool>[];
-        fetcher.addListener(() {
-          if (working.lastOrNull != fetcher.hasWorkInFlight) working.add(fetcher.hasWorkInFlight);
-        });
         late Socket socket;
         server.listen((request) async {
           final response = request.response;
@@ -966,12 +996,12 @@ void main() {
             await response.close();
           }
         });
-        fetcher.parallelDownloads = true;
         fetcher.preload([track]);
         await savedPrefix(track);
         addTearDown(() => socket.destroy());
         fetcher.current(track);
         final playing = (await fetcher.open(track))!;
+        fetcher.parallelDownloads = true;
         fetcher.preload([next, local('later.flac')]);
         fetcher.playbackReserve = const Duration(seconds: 20);
         await fetcher.pump();
@@ -1010,8 +1040,6 @@ void main() {
         expect(playing.cancelled, isFalse);
         fetcher.current(null);
         await fetcher.saved;
-        expect(working.first, isTrue);
-        expect(working.last, isFalse);
       });
     }
 
@@ -1036,7 +1064,6 @@ void main() {
         await started.future;
         final tmp = await savedPrefix(track);
         fetcher.allowPreload = false;
-        expect(fetcher.hasWorkInFlight, isFalse);
         await Future<void>.delayed(const Duration(milliseconds: 600));
         expect(requests, [null]);
         expect(store.bytes, 3);

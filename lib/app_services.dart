@@ -13,7 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'boolean_preference.dart';
 import 'cache/artwork_cache.dart';
-import 'cache/background_downloads.dart';
 import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
@@ -50,7 +49,6 @@ mixin AppPreferences {
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
-  late final backgroundDownloads = BoolPreference(prefs, 'backgroundDownloads');
 
   // Use the short side so rotating a phone does not change its default.
   BoolPreference? _largerMiniPlayer;
@@ -112,7 +110,6 @@ class AppServices with AppPreferences {
   /// The car's view of [cache], wired up before the store exists.
   late final CacheSource carCache;
   late final CacheFetcher cacheFetcher;
-  late final _downloadTime = BackgroundDownloads();
 
   AppServices._(this.http_, this.registry, this.player, this.prefs, this.homes, this.car)
       : relay = Relay(homes.proxy);
@@ -260,7 +257,6 @@ class AppServices with AppPreferences {
       },
     );
     cacheFetcher = CacheFetcher(cache, homes.proxy,
-        background: _downloadTime,
         keepArtwork: artworkCache.keep,
         directoryFor: (home, udn) =>
             registry.homeServers(home).where((s) => s.udn == udn).firstOrNull?.contentDirectory);
@@ -275,12 +271,6 @@ class AppServices with AppPreferences {
     player.outputListenable.addListener(_configurePreload);
     preloadCellular.addListener(_configurePreload);
     parallelDownloads.addListener(_setParallelDownloads);
-    backgroundDownloads.addListener(_updateDownloadTime);
-    cacheFetcher.addListener(_updateDownloadTime);
-    player.localOutput.states.map((s) => s.playing).distinct().listen((_) => _updateDownloadTime());
-    _downloadTime.addListener(() {
-      if (!_downloadTime.value && !player.localOutput.state.playing) cacheFetcher.preload(const []);
-    });
     _configurePreload();
     player.copyForRenderer = _copyForRenderer;
     homes.proxy.localCopies = (name) {
@@ -299,15 +289,10 @@ class AppServices with AppPreferences {
     registry.changes.listen((_) => _pruneQueueSoon());
     AppLifecycleListener(
       onResume: () {
-        _downloadTime.resumed();
-        _updateDownloadTime();
         unawaited(cacheFetcher.pump());
         _pruneQueueSoon();
       },
-      onHide: () {
-        cache.flushArtwork();
-        _updateDownloadTime();
-      },
+      onHide: cache.flushArtwork,
       onDetach: cache.flushArtwork,
     );
     unawaited(cacheFetcher.pump());
@@ -382,18 +367,6 @@ class AppServices with AppPreferences {
         player.output.isLocal;
   }
 
-  void _updateDownloadTime() {
-    _downloadTime.setRoute(
-      paused: player.output.isLocal && !player.localOutput.state.playing &&
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed && cacheFetcher.allowPreload,
-      cellular: preloadCellular.value,
-    );
-    _downloadTime.update(
-      enabled: backgroundDownloads.value && cache.enabled && cache.budget > 0,
-      hasWork: cacheFetcher.hasWorkInFlight,
-    );
-  }
-
   /// Follow the actual device network. A direct URL, a reachable home
   /// or a VPN alone cannot tell us whether this transfer uses mobile data.
   void _configurePreload() {
@@ -406,21 +379,18 @@ class AppServices with AppPreferences {
     final enabled = count > 0 && cache.enabled && cache.budget > 0 && (Platform.isIOS || Platform.isAndroid);
     local.preloadClient = enabled ? http_ : null;
     _setParallelDownloads();
-    _updateDownloadTime();
     cacheFetcher.preloadCellular = enabled && player.output.isLocal && preloadCellular.value;
     if (!enabled || !player.output.isLocal) {
       cacheFetcher.current(null);
       return;
     }
     _preloading = preloadOnNetwork(
-      local.upcoming(count, background: _downloadTime),
+      local.upcoming(count),
       _preloadNetwork.receiveBroadcastStream(),
       cellular: preloadCellular.value,
       onPermission: (allowed) => cacheFetcher.allowPreload = allowed,
     ).listen((entries) {
-      if (cacheFetcher.allowPreload) {
-        cacheFetcher.preload(local.state.playing || _downloadTime.value ? entries : const []);
-      }
+      if (cacheFetcher.allowPreload) cacheFetcher.preload(entries);
     }, onError: (Object _) => cacheFetcher.preload(const []));
   }
 
