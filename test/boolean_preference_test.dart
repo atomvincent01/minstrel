@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/boolean_preference.dart';
+import 'package:minstrel/playback/renderer_output.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Preferences with AppPreferences {
@@ -42,6 +43,27 @@ void main() {
       expect(restored.value, !tablet);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
+
+  test('a WiiM hint only supplies the initial volume switch setting', () async {
+    SharedPreferences.setMockInitialValues({'volumeOff': <String>['old']});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = _Preferences(prefs);
+    addTearDown(() => RendererOutput.volumeOff.value = const {});
+    AppPreferences.loadVolumeControls(prefs);
+    expect(settings.volumeControl('old'), isFalse);
+    expect(settings.volumeControl('mini', fixed: true), isFalse);
+    expect(settings.volumeControl('mini'), isTrue);
+    await settings.setVolumeControl('mini', true);
+    await prefs.reload();
+    AppPreferences.loadVolumeControls(prefs);
+    expect(_Preferences(prefs).volumeControl('mini', fixed: true), isTrue);
+    expect(settings.volumeControl('other', fixed: true), isFalse);
+    await settings.setVolumeControl('mini', false);
+    await prefs.reload();
+    AppPreferences.loadVolumeControls(prefs);
+    expect(settings.volumeControl('mini'), isFalse);
+    expect(settings.volumeControl('old'), isFalse);
+  });
 
   testWidgets('parallel downloads default to off and leave the cellular preference alone', (tester) async {
     SharedPreferences.setMockInitialValues({});

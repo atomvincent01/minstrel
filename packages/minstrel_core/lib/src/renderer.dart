@@ -11,6 +11,7 @@ import 'renderer_queue.dart';
 import 'services.dart';
 import 'soap.dart';
 import 'wiim_queue.dart';
+import 'wiim_volume.dart';
 
 /// How a renderer is driven, best first.
 enum QueueStrategy {
@@ -190,11 +191,24 @@ class MediaRenderer {
     }
   }
 
-  Future<int?> volume() async =>
-      ohVolume != null ? ohVolume!.volume() : renderingControl?.volume();
+  /// Share one read per discovered renderer between Play on and playback.
+  late final Future<bool> wiimFixedVolume = readWiimFixedVolume(device);
 
-  Future<void> setVolume(int v) async =>
-      ohVolume != null ? ohVolume!.setVolume(v) : renderingControl?.setVolume(v);
+  Future<int?> volume() async {
+    if (await wiimFixedVolume) return null;
+    return ohVolume != null ? ohVolume!.volume() : renderingControl?.volume();
+  }
+
+  Future<void> setVolume(int v) async {
+    // Even an explicit preference cannot change a fixed hardware output.
+    final range = _volumeRange;
+    if ((range != null && range.min == range.max) || await wiimFixedVolume) return;
+    if (ohVolume != null) {
+      await ohVolume!.setVolume(v);
+    } else {
+      await renderingControl?.setVolume(v);
+    }
+  }
 
   /// The level at which the renderer passes the signal at 0 dB, as an
   /// OpenHome renderer reports it; known after [volumeRange]. Other
@@ -214,7 +228,8 @@ class MediaRenderer {
         if (max != null && max >= 0) _volumeRange = (min: 0, max: max);
         if (max != null && unity != null && unity > 0 && unity <= max) _volumeUnity = unity;
       } else if (rc != null) {
-        final r = await _http.get(rc.service.scpdUrl).timeout(const Duration(seconds: 5));
+        final r = await SoapClient(_http, timeout: const Duration(seconds: 5))
+            .serviceDescription(rc.service.scpdUrl, retryOnDisconnect: true);
         if (r.statusCode != 200) return null;
         _volumeRange = RenderingControl.volumeRangeIn(utf8.decode(r.bodyBytes, allowMalformed: true));
       }

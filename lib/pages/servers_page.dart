@@ -202,7 +202,7 @@ class _ServersPageState extends State<ServersPage> {
                   if (r.device.manufacturer != null) r.device.manufacturer!,
                   r.device.location.host,
                 ].join(' · '),
-                renderer: true,
+                renderer: r,
               ),
           ],
         ),
@@ -289,14 +289,14 @@ class _OutputTile extends StatelessWidget {
   final String? detail;
 
   /// A network player, with a menu of its own settings.
-  final bool renderer;
+  final MediaRenderer? renderer;
 
   const _OutputTile({
     required this.id,
     required this.name,
     required this.icon,
     this.detail,
-    this.renderer = false,
+    this.renderer,
   });
 
   @override
@@ -308,23 +308,28 @@ class _OutputTile extends StatelessWidget {
         leading: Icon(icon),
         title: Text(name),
         subtitle: detail == null ? null : Text(detail!),
-        trailing: !renderer
+        trailing: renderer == null
             ? (app.player.output.id == id ? const Icon(Icons.check) : null)
             : Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (app.player.output.id == id) const Icon(Icons.check),
-                  PopupMenuButton<void>(
-                    tooltip: 'More',
-                    itemBuilder: (context) => [
-                      // Off for a player at a fixed level: no slider, and
-                      // the phone's buttons leave its volume alone.
-                      CheckedPopupMenuItem(
-                        checked: app.volumeControl(id),
-                        onTap: () => unawaited(app.setVolumeControl(id, !app.volumeControl(id))),
-                        child: const Text('Volume control'),
-                      ),
-                    ],
+                  FutureBuilder<bool>(
+                    future: renderer!.wiimFixedVolume,
+                    builder: (context, hint) {
+                      final checked = app.volumeControl(id, fixed: hint.data == true);
+                      return PopupMenuButton<void>(
+                        tooltip: 'More',
+                        enabled: hint.connectionState == ConnectionState.done,
+                        itemBuilder: (context) => [
+                          CheckedPopupMenuItem(
+                            checked: checked,
+                            onTap: () => unawaited(app.setVolumeControl(id, !checked)),
+                            child: const Text('Volume control'),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
