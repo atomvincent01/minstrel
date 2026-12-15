@@ -98,16 +98,60 @@ void main() {
       QueueEntry(item, item.resources.first),
   ];
 
-  Future<(_Player, LocalOutput)> start(WidgetTester tester, {bool preload = true}) async {
+  Future<(_Player, LocalOutput)> start(WidgetTester tester, {bool preload = true, bool loading = false}) async {
     final player = _Player();
     final output = LocalOutput(player: player)
       ..sourceFor = ((entry) => entry.resource)
       ..preloadClient = preload ? MockClient((_) async => throw StateError('Unexpected HTTP request')) : null;
-    await output.load(entries, 1, position: resume);
+    await output.load(entries, 1, position: loading ? resume : Duration.zero);
     await tester.pump();
+    if (!loading) {
+      player.report(ProcessingState.ready, at: resume);
+      await tester.pump();
+    }
     player.loads.clear();
     return (player, output);
   }
+
+  testWidgets('a slow first load gets 30 seconds even at a saved position', (tester) async {
+    final (player, output) = await start(tester, loading: true);
+    await tester.pump(grace);
+    player.report(ProcessingState.buffering);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 21));
+    expect(player.loads, isEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.loads.single, (1, resume));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('progress during startup switches to the shorter stall deadline', (tester) async {
+    final (player, output) = await start(tester, loading: true);
+    await tester.pump(const Duration(seconds: 26));
+    expect(player.loads, isEmpty);
+    const later = Duration(seconds: 43);
+    player.report(ProcessingState.ready, at: later);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 7));
+    expect(player.loads, isEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.loads.single, (1, later));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('skipping during startup gets a fresh deadline and pause cancels it', (tester) async {
+    final (player, output) = await start(tester, loading: true);
+    await tester.pump(const Duration(seconds: 25));
+    await output.skipTo(0);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 29));
+    expect(player.loads.single, (0, Duration.zero));
+    await output.pause();
+    await tester.pump(const Duration(minutes: 1));
+    expect(player.loads.single, (0, Duration.zero));
+    expect(player.playing, isFalse);
+    await tester.runAsync(output.dispose);
+  });
 
   testWidgets('after parking, resume uses a newly cached copy before a second outage', (tester) async {
     final player = _Player();
@@ -257,9 +301,11 @@ void main() {
     player.pending = null;
     await output.skipTo(0);
     hung.complete(null);
-    player.report(ProcessingState.buffering, at: resume);
+    player.report(ProcessingState.ready, at: resume);
     await tester.pump();
     await output.seek(const Duration(seconds: 3));
+    player.report(ProcessingState.buffering);
+    await tester.pump();
     await tester.pump(grace);
     expect(player.loads, [(1, resume), (0, Duration.zero), (0, const Duration(seconds: 3))]);
     await tester.runAsync(output.dispose);

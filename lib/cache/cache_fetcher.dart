@@ -422,7 +422,12 @@ class CacheFetcher extends ChangeNotifier {
     final tmp = File('${store.dir.path}/partial-${DateTime.now().microsecondsSinceEpoch}');
     final transfer = ProgressiveDownload(proxy.rehome(want.resource.uri), tmp, store.budget);
     _downloads[key] = transfer;
-    transfer.kept = _keep(want, ahead, transfer, existing?.kept).whenComplete(() {
+    // Include setup, adoption and final cleanup in the failure boundary.
+    // The worker must always receive a result so it can clear its state.
+    transfer.kept = _keep(want, ahead, transfer, existing?.kept).catchError((Object error) {
+      transfer.cancel();
+      return false;
+    }).whenComplete(() {
       if (_downloads[key] == transfer) _downloads.remove(key);
       if (transfer.playing && !_closed && _ahead.isNotEmpty) unawaited(pump());
     });
@@ -461,13 +466,13 @@ class CacheFetcher extends ChangeNotifier {
         _queueCover(want.key);
       }
       return kept != null || (store.entry(want.key)?.resource.atLeast(resource) ?? false);
-    } on IOException {
-      transfer.cancel();
-      return false;
     } finally {
       part.cancelWriter = null;
-      if (part.bytes == 0) await _discard(tmp);
-      if (part.bytes > 0 && store.partial(want.key) == part) await store.trim();
+      if (part.bytes > 0 && store.partial(want.key) == part) {
+        await store.trim();
+      } else if (part.file == tmp) {
+        await _discard(tmp);
+      }
     }
   }
 

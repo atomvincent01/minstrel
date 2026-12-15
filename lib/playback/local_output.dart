@@ -130,7 +130,9 @@ class LocalOutput implements Output {
   Timer? _stall;
   AudioSource? _track;
   Duration _position = Duration.zero;
+  static const _startupGrace = Duration(seconds: 30);
   static const _grace = Duration(seconds: 8);
+  bool _starting = false;
   Duration _delay = _grace;
   int _command = 0;
 
@@ -158,12 +160,17 @@ class LocalOutput implements Output {
     final position = ready && buffered > Duration.zero && now > buffered ? buffered : now;
     // A failed reload may report zero. Only progress or an explicit
     // change of track/position should move the resume point.
-    if (source != _track || position > _position || (ready && position > Duration.zero && position < _position)) {
+    final changed = source != _track;
+    if (changed || position > _position || (ready && position > Duration.zero && position < _position)) {
       _cancelRecovery();
+      // Allow the initial request to finish even when the player reports
+      // a saved offset or switches from loading to buffering.
+      if (changed) _starting = true;
+      if (ready && position > Duration.zero) _starting = false;
       _track = source;
       _position = position;
     }
-    _stall ??= Timer(_delay, _recover);
+    _stall ??= Timer(_starting ? _startupGrace : _delay, _recover);
   }
 
   Future<void> _recover() async {
@@ -172,6 +179,7 @@ class LocalOutput implements Output {
     if (_stall != timer) return;
     // Replacing the same playlist preserves play intent and gapless order.
     // Retain the timer as the attempt token until the native load finishes.
+    _starting = false;
     if (_delay < const Duration(seconds: 32)) _delay *= 2;
     try {
       await _setQueue(_player.currentIndex ?? 0, _position).timeout(_grace);

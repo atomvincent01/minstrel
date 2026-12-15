@@ -523,9 +523,10 @@ class CacheStore extends ChangeNotifier {
     required String didl,
     Set<String> preserve = const {},
   }) => _edit(() async {
-    // Adoption moves these same bytes into the completed entry.
-    if (_partials[key]?.file.path == tmp.path) _partials.remove(key);
+    // Keep a registered transfer resumable if a storage check throws.
+    final part = _partials[key]?.file.path == tmp.path ? _partials[key] : null;
     Future<CacheEntry?> refuse() async {
+      if (part != null) _partials.remove(key);
       await _delete(tmp);
       return null;
     }
@@ -550,7 +551,8 @@ class CacheStore extends ChangeNotifier {
       cover = null;
     }
     if (held != null) await _remove(held);
-    if (!await _evictFor(size, preserve: preserve, protect: cover)) return refuse();
+    // The partial file already counts towards the budget.
+    if (!await _evictFor(size - (part?.bytes ?? 0), preserve: preserve, protect: cover)) return refuse();
 
     await dir.create(recursive: true);
     final name = '${_nextFile++}${_extensionFor(resource)}';
@@ -561,6 +563,7 @@ class CacheStore extends ChangeNotifier {
       await tmp.copy('${dir.path}/$name');
       await _delete(tmp);
     }
+    if (part != null) _partials.remove(key);
     final e = CacheEntry(
       key: key,
       file: name,

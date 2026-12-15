@@ -84,6 +84,13 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  void failNextAdoption() {
+    store.playingKey = () {
+      store.playingKey = null;
+      throw StateError('Storage lookup interrupted during adoption');
+    };
+  }
+
   /// Plays a track, and lets the fetcher finish whatever it started.
   Future<void> play(String path, {String mime = 'audio/flac', int? bits}) async {
     final r = res(path, mime: mime, bitsPerSample: bits);
@@ -514,9 +521,9 @@ void main() {
 
     tearDown(() => server.close(force: true));
 
-    Future<void> prefix(HttpResponse response) async {
+    Future<void> prefix(HttpResponse response, {int length = 6}) async {
       response.bufferOutput = false;
-      response.contentLength = 6;
+      response.contentLength = length;
       response.add([1, 2, 3]);
       await response.flush();
     }
@@ -527,6 +534,116 @@ void main() {
       response.add([4, 5, 6]);
       await response.close();
     }
+
+    Future<List<int>> readRange(QueuedAudioSource source, int start, int end) async {
+      final result = await source.request(start, end);
+      return result.stream.expand((chunk) => chunk).toList().timeout(const Duration(seconds: 4));
+    }
+
+    test('a failed adoption clears the indicator, keeps the transfer and lets the next preload run', () async {
+      final requests = <String>[];
+      server.listen((request) async {
+        requests.add(request.uri.path);
+        request.response.add([1, 2, 3]);
+        await request.response.close();
+      });
+      failNextAdoption();
+      final next = local('next.flac');
+      fetcher.preload([track, next]);
+      await fetcher.pump();
+      final key = CacheStore.keyFor(track.resource.uri)!;
+      expect(fetcher.fetching, isNull);
+      expect(store.partial(key)?.bytes, 3);
+      expect(store.entry(CacheStore.keyFor(next.resource.uri)!), isNotNull);
+      fetcher.current(track);
+      final transfer = (await fetcher.open(track))!;
+      expect(await transfer.kept, isTrue);
+      expect(store.entry(key)?.bytes, 3);
+      expect(requests, ['/playing.flac', '/next.flac']);
+    });
+
+    for (final restart in [false, true]) {
+      test('a seek plays the tail first, then fills only the missing range (restart: $restart)', () async {
+        final requests = <String?>[];
+        final gap = Completer<void>();
+        final finish = Completer<void>();
+        server.listen((request) async {
+          final range = request.headers.value('range');
+          requests.add(range);
+          final response = request.response;
+          response.headers.set('etag', '"same"');
+          if (range == null) {
+            await prefix(response, length: 12);
+            await finish.future;
+            return;
+          }
+          expect(request.headers.value('if-range'), '"same"');
+          response.statusCode = HttpStatus.partialContent;
+          if (range == 'bytes=8-') {
+            response.headers.set('content-range', 'bytes 8-11/12');
+            response.add([9, 10, 11, 12]);
+          } else {
+            expect(range, 'bytes=3-7');
+            if (!gap.isCompleted) {
+              gap.complete();
+              await finish.future;
+              if (restart) return;
+            }
+            response.headers.set('content-range', 'bytes 3-7/12');
+            response.add([4, 5, 6, 7, 8]);
+          }
+          await response.close();
+        });
+        fetcher.current(track);
+        final key = CacheStore.keyFor(track.resource.uri)!;
+        QueuedAudioSource source() => QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+        var audio = source();
+        expect(await readRange(audio, 0, 3), [1, 2, 3]);
+        expect(await readRange(audio, 8, 12), [9, 10, 11, 12]);
+        await gap.future.timeout(const Duration(seconds: 4));
+        expect(store.partial(key)?.bytes, 7);
+        expect(store.entry(key), isNull);
+        expect(await readRange(audio, 9, 11), [10, 11]);
+        if (restart) {
+          fetcher.close();
+          await fetcher.saved;
+          await store.load();
+          expect(store.partial(key)?.bytes, 7);
+          fetcher = CacheFetcher(store, proxy)..allowPreload = true;
+          fetcher.current(track);
+          audio = source();
+          expect(await readRange(audio, 8, 12), [9, 10, 11, 12]);
+        }
+        finish.complete();
+        await fetcher.saved;
+        final file = store.fileOf(store.entry(key)!);
+        expect(await file.readAsBytes(), List.generate(12, (i) => i + 1));
+        expect(requests, [null, 'bytes=8-', 'bytes=3-7', if (restart) 'bytes=3-7']);
+      });
+    }
+
+    test('a seek can use a server that ignores Range without exposing a hole', () async {
+      final requests = <String?>[];
+      final finish = Completer<void>();
+      server.listen((request) async {
+        requests.add(request.headers.value('range'));
+        final response = request.response;
+        if (requests.length == 1) {
+          await prefix(response);
+          await finish.future;
+          return;
+        }
+        response.add([1, 2, 3, 4, 5, 6]);
+        await response.close();
+      });
+      final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      expect(await readRange(source, 0, 3), [1, 2, 3]);
+      expect(await readRange(source, 5, 6), [6]);
+      finish.complete();
+      await fetcher.saved;
+      expect(requests, [null, 'bytes=5-']);
+      expect(await store.fileOf(store.entries.single).readAsBytes(), [1, 2, 3, 4, 5, 6]);
+    });
 
     test('a server restart without a network event keeps the preload past five failures', () async {
       final requests = <String?>[];
@@ -766,6 +883,19 @@ void main() {
       expect(fetcher.wanted, hasLength(1));
       fetcher.drop({fetcher.wanted.single.key});
       expect(fetcher.wanted, isEmpty);
+    });
+
+    test('a non-I/O failure discards unregistered temporary files and unblocks the worker', () async {
+      home = false;
+      failNextAdoption();
+      // The newest request is handled first.
+      fetcher.request([item(res('good.flac')), item(res('bad.flac'))]);
+      await fetcher.pump();
+      expect(fetched.map((uri) => uri.pathSegments.last), ['bad.flac', 'good.flac']);
+      expect(fetcher.fetching, isNull);
+      expect(fetcher.wanted.single.key, endsWith('bad.flac'));
+      expect(store.entry('192.168.1.9:9790/good.flac'), isNotNull);
+      expect(store.dir.listSync().where((file) => file.uri.pathSegments.last.startsWith('partial-')), isEmpty);
     });
 
     test('a failure does not stop the ones behind it', () async {

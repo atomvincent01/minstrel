@@ -1,10 +1,13 @@
 import 'dart:io';
 
-/// A contiguous prefix, kept separate from playable offline entries.
-/// The file length is authoritative even if the app exited during a write.
+/// The half-open ranges actually written to a growing track. A seek may
+/// extend the file past a hole, so file length alone is not playable data.
 class PartialTrack {
   File file;
-  int bytes = 0;
+  final _ranges = <(int, int)>[];
+  int get bytes => _ranges.fold(0, (n, range) => n + range.$2 - range.$1);
+  int get extent => _ranges.lastOrNull?.$2 ?? 0;
+  int? writingFrom;
   int? length;
   String? tag;
   String? profile;
@@ -13,9 +16,43 @@ class PartialTrack {
 
   PartialTrack(this.file);
 
+  /// Exclusive end of contiguous data at [at], or [at] inside a gap.
+  int endAt(int at) {
+    for (final (start, end) in _ranges) {
+      if (at < start) break;
+      if (at < end) return end;
+    }
+    return at;
+  }
+
+  int? nextStart(int at) {
+    for (final (start, _) in _ranges) {
+      if (start > at) return start;
+    }
+    return null;
+  }
+
+  /// The single writer fills gaps only. Join both neighbours when the
+  /// last write of a gap reaches a range already fetched for a seek.
+  void record(int start, int end) {
+    var i = _ranges.indexWhere((r) => r.$2 >= start);
+    if (i < 0) i = _ranges.length;
+    if (i < _ranges.length && _ranges[i].$2 == start) {
+      start = _ranges.removeAt(i).$1;
+    }
+    if (i < _ranges.length && _ranges[i].$1 == end) {
+      end = _ranges.removeAt(i).$2;
+    }
+    _ranges.insert(i, (start, end));
+  }
+
   Map<String, Object?> toJson() => {
     'file': file.uri.pathSegments.last,
     if (length != null) 'length': length,
+    if (writingFrom != null) ...{
+      'writingFrom': writingFrom,
+      'ranges': [for (final (a, b) in _ranges) [a, b]],
+    },
     if (tag != null) 'tag': tag,
     if (profile != null) 'profile': profile,
     if (mimeType != null) 'mime': mimeType,
@@ -31,11 +68,32 @@ class PartialTrack {
     if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
     final length = row['length'];
     if (length != null && (length is! int || length < stat.size)) return null;
-    return PartialTrack(file)
-      ..bytes = stat.size
+    final part = PartialTrack(file)
       ..length = length as int?
       ..tag = row['tag'] as String?
       ..profile = row['profile'] as String?
       ..mimeType = row['mime'] as String?;
+    if (row.containsKey('ranges') || row.containsKey('writingFrom')) {
+      final from = row['writingFrom'];
+      final ranges = row['ranges'];
+      if (length is! int || from is! int || from < 0 || from >= length || ranges is! List) return null;
+      part.writingFrom = from;
+      for (final pair in ranges) {
+        if (pair case [int a, int b] when a >= part.extent && a < b && b <= stat.size) {
+          part.record(a, b);
+        } else {
+          return null;
+        }
+      }
+      // A process exit may precede the next index flush. Only the active
+      // tail can be inferred from the file size, never an interior hole.
+      if (part.extent < stat.size) {
+        if (from >= stat.size) return null;
+        part.record(from > part.extent ? from : part.extent, stat.size);
+      }
+    } else {
+      part.record(0, stat.size);
+    }
+    return part;
   }
 }
