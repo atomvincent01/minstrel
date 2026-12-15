@@ -51,6 +51,19 @@
   </div>
 
   <div class="tab-panel" id="app" role="tabpanel">
+    <h3 id="app-1-2-34-64">1.2.34 (64) <span class="date">2026-12-14</span></h3>
+    <ul>
+      <li>For a network player that declares its volume range, the slider now runs evenly along the player's own scale, as its display and remote do. On a Cambridge Audio CXNv2, 15 of 30 sits in the middle. Players that don't declare a range keep the old slider, which gives the low levels more room.</li>
+    </ul>
+    <h3 id="app-1-2-33-63">1.2.33 (63) <span class="date">2026-12-14</span></h3>
+    <ul>
+      <li>The volume slider follows each network player's own scale instead of assuming 0 to 100, and shows the player's own number. A CXNv2, for example, runs from 0 to 30. The phone's volume buttons move at least one step.</li>
+      <li>Players with a fixed volume show no slider.</li>
+      <li>Each network player in <strong>Play on</strong> has a <strong>Volume control</strong> switch. Turn it off for a player that should stay at a fixed level, such as one feeding a preamp: the slider is hidden, and the phone's buttons (and on iPhone, Control Center and the lock screen) leave its volume alone.</li>
+      <li>OpenHome players that report their 0 dB level get a mark on the slider there.</li>
+      <li>CarPlay and Android Auto show the current queue (in CarPlay, as a Queue tab) and reuse cached artwork. Opening the queue from the mini player keeps your place in the list you came from.</li>
+      <li>Fixed a CarPlay crash when browsing deep into artists and albums and then opening Now Playing.</li>
+    </ul>
     <h3 id="app-1-2-32-62">1.2.32 (62) <span class="date">2026-12-13</span></h3>
     <ul>
       <li>With "Play from here on tap" on, tapping a track queues the whole album, folder or playlist and starts at that track, so Previous goes back through it. This works the same in CarPlay and Android Auto. A tapped search result still plays alone.</li>
