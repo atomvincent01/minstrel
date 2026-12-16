@@ -162,3 +162,10 @@ h3 .soon { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #
 .page table.compat { font-size: 14px; }
 .compat td:first-child { font-family: inherit; font-weight: 500; white-space: normal; width: 34%; }
 .compat td + td, .compat th + th { width: 22%; }
+.page blockquote {
+  margin: 0 0 24px;
+  padding: 4px 0 4px 20px;
+  border-left: 3px solid var(--brass);
+}
+.page blockquote p { margin: 0 0 6px; font-size: 19px; }
+.page blockquote p:last-child { font-size: 15px; color: var(--ink-soft); }

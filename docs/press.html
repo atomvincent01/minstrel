@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Press kit — Minstrel Player</title>
+<meta name="description" content="Facts, descriptions, screenshots and contact details for writing about Minstrel, the open-source player for your own music library at home, away and in the car.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Press</p>
+  <h1>Press kit</h1>
+  <p class="meta">Everything you need to write about Minstrel. Text and images on this page may be used freely in articles and reviews.</p>
+
+  <h2 id="short">In short</h2>
+  <p><strong>Minstrel</strong> is a free, open-source music player for iOS and Android that plays the music library on your own NAS or home server: on the phone, on network players around the house, and in CarPlay and Android Auto. Away from home, a small companion service called <strong>minstrel-launchpad</strong> lets the phone reach the library over mobile data, with no cloud service, account or VPN.</p>
+
+  <h2 id="different">What makes it different</h2>
+  <ul>
+    <li><strong>Your own library in the car.</strong> CarPlay and Android Auto for UPnP/DLNA and Subsonic servers such as MinimServer, Plex, Jellyfin and Navidrome, with search, voice and albums saved for places with no signal.</li>
+    <li><strong>Home and away, with nothing in between.</strong> The launchpad runs at home and connects out, either through one forwarded port or through a relay that holds no keys and cannot read the music. Phones pair by QR code, each with its own key. There are no accounts or passwords.</li>
+    <li><strong>A controller for the hi-fi.</strong> Sends the queue to streamers and network players (UPnP and OpenHome, such as WiiM and Cambridge Audio), and takes it back to the phone when you leave.</li>
+    <li><strong>Built for large and classical libraries.</strong> Browses the server's own menus, such as composer, work and conductor, the way the server defines them.</li>
+    <li><strong>Free and private.</strong> BSD-licensed, no tracking, no subscription.</li>
+  </ul>
+
+  <h2 id="why">Why it exists</h2>
+  <blockquote>
+    <p>“I built Minstrel because there was no app that connects to my media, is secure enough and has proper Android Auto.”</p>
+    <p>— Isaac Mushinsky, developer</p>
+  </blockquote>
+
+  <h2 id="facts">Facts</h2>
+  <table class="ports">
+    <tr><th>Made by</th><td>Isaac Mushinsky and other contributors</td></tr>
+    <tr><th>Platforms</th><td>iOS and iPadOS (App Store), Android (Google Play). The launchpad runs on Linux, FreeBSD, macOS, Windows and Docker (amd64, arm64).</td></tr>
+    <tr><th>Price</th><td>Free. No in-app purchases, ads or account.</td></tr>
+    <tr><th>License</th><td>BSD 3-Clause, app and launchpad</td></tr>
+    <tr><th>Servers</th><td>Any UPnP/DLNA media server (MinimServer, Gerbera, MiniDLNA, Jellyfin, Plex, Asset, NAS servers), plus Subsonic servers (Navidrome, Gonic, Airsonic) through the launchpad</td></tr>
+    <tr><th>Players</th><td>The phone itself, and UPnP/DLNA and OpenHome network players</td></tr>
+    <tr><th>Built with</th><td>Flutter (app), Go (launchpad and satellite relay)</td></tr>
+    <tr><th>First release</th><td>October 2026</td></tr>
+  </table>
+
+  <h2 id="links">Links</h2>
+  <ul>
+    <li>App Store: <a href="https://apps.apple.com/app/id6824308327">Minstrel Media Player</a></li>
+    <li>Google Play: <a href="https://play.google.com/store/apps/details?id=org.minstrelplayer.minstrel">Minstrel</a></li>
+    <li>Source: <a href="https://github.com/imush/minstrel">github.com/imush/minstrel</a> and <a href="https://github.com/imush/minstrel-launchpad">github.com/imush/minstrel-launchpad</a></li>
+    <li>Docker image: <a href="https://hub.docker.com/r/imush/minstrel-launchpad"><code>imush/minstrel-launchpad</code></a> (also <code>ghcr.io/imush/minstrel-launchpad</code>)</li>
+    <li>What's new: <a href="releases">release notes</a></li>
+  </ul>
+
+  <h2 id="video">Video</h2>
+  <p><a href="https://youtu.be/VnrbuKyn8eY">Minstrel on Android Auto</a> (40 seconds, on YouTube): picking an album from Recent, jumping by letter, and playing a Scriabin piano roll.</p>
+
+  <h2 id="images">Images</h2>
+  <p>Click any image for the full-size file. The app icon is available as <a href="icon.svg">SVG</a> and <a href="apple-touch-icon.png">PNG</a>.</p>
+  <div class="shots car">
+    <figure>
+      <a href="shots/aa-sections.jpg" title="Open full size"><img src="shots/aa-sections.jpg" width="1280" height="760" loading="lazy"
+           alt="Android Auto listing Composer, Recently Added and Recently Played from the media server"></a>
+      <figcaption>Android Auto: the server's own menu.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/aa-albums.jpg" title="Open full size"><img src="shots/aa-albums.jpg" width="1280" height="757" loading="lazy"
+           alt="Android Auto showing Artur Schnabel albums with cover art"></a>
+      <figcaption>Android Auto: albums with composer and performer.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/aa-playing.jpg" title="Open full size"><img src="shots/aa-playing.jpg" width="1280" height="757" loading="lazy"
+           alt="Android Auto playing Bach's Toccata BWV 911"></a>
+      <figcaption>Android Auto: now playing.</figcaption>
+    </figure>
+  </div>
+  <div class="shots wide">
+    <figure>
+      <a href="shots/carplay-composers.jpg" title="Open full size"><img src="shots/carplay-composers.jpg" width="1280" height="480" loading="lazy"
+        alt="CarPlay on a widescreen display listing composers from the media server, with cover art"></a>
+      <figcaption>CarPlay: browsing by composer on a widescreen display.</figcaption>
+    </figure>
+  </div>
+  <div class="shots phones">
+    <figure>
+      <a href="shots/phone-home.jpg" title="Open full size"><img src="shots/phone-home.jpg" width="360" height="800" loading="lazy"
+           alt="Minstrel's main screen listing music servers and network players"></a>
+      <figcaption>Servers and players, found automatically.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-composers.jpg" title="Open full size"><img src="shots/phone-composers.jpg" width="360" height="800" loading="lazy"
+           alt="Browsing composers from the media server's own menu"></a>
+      <figcaption>Browsing by composer.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-playing.jpg" title="Open full size"><img src="shots/phone-playing.jpg" width="360" height="800" loading="lazy"
+           alt="Now Playing with cover art, format and output"></a>
+      <figcaption>Now Playing.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/phone-navidrome-home.jpg" title="Open full size"><img src="shots/phone-navidrome-home.jpg" width="720" height="1600" loading="lazy"
+           alt="A Navidrome library in Minstrel, through the launchpad"></a>
+      <figcaption>A Navidrome library, through the launchpad.</figcaption>
+    </figure>
+  </div>
+  <div class="shots car">
+    <figure>
+      <a href="shots/launchpad-pairing.jpg" title="Open full size"><img src="shots/launchpad-pairing.jpg" width="834" height="450" loading="lazy"
+           alt="The launchpad console showing a pairing QR code"></a>
+      <figcaption>Pairing a phone with the launchpad.</figcaption>
+    </figure>
+    <figure>
+      <a href="shots/launchpad-console.jpg" title="Open full size"><img src="shots/launchpad-console.jpg" width="834" height="857" loading="lazy"
+           alt="The launchpad's web console"></a>
+      <figcaption>The launchpad's web console.</figcaption>
+    </figure>
+  </div>
+
+  <h2 id="contact">Contact</h2>
+  <p>For press questions, review access or a test build, write to <a href="mailto:support@minstrelplayer.org">support@minstrelplayer.org</a>. Discussion and announcements are on <a href="https://github.com/imush/minstrel/discussions">GitHub Discussions</a>.</p>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="press">Press</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
