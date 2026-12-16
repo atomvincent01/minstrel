@@ -105,7 +105,7 @@ class _OfflinePageState extends State<OfflinePage> {
             subtitle: const Text('Keeps going while Minstrel is open'),
           ),
         const Divider(height: 1),
-        for (final album in albums) _AlbumTile(album: album, artworkSize: _app.trackArtwork.value),
+        for (final album in albums) _AlbumTile(album: album, showArtwork: _app.trackArtwork.value),
       ],
     );
   }
@@ -148,9 +148,9 @@ class _Album {
 
 class _AlbumTile extends StatelessWidget {
   final _Album album;
-  final TrackArtworkSize artworkSize;
+  final bool showArtwork;
 
-  const _AlbumTile({required this.album, required this.artworkSize});
+  const _AlbumTile({required this.album, required this.showArtwork});
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
@@ -187,7 +187,7 @@ class _AlbumTile extends StatelessWidget {
             for (final (index, (entry, item)) in album.tracks.indexed)
               ItemTile(
                 playing: index == playingIndex,
-                artworkSize: artworkSize,
+                showArtwork: showArtwork,
                 item: item,
                 trackDetails: AppServices.instance.trackDetails,
                 onTap: () => playTappedTrack(context, album.items, index),

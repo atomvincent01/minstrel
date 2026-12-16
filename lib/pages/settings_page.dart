@@ -125,7 +125,11 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'Larger mini player',
             subtitle: 'Show the album and output separately, with extra controls when space allows.',
           ),
-          TrackArtworkSetting(preference: _app.trackArtwork),
+          PreferenceSwitch(
+            preference: _app.trackArtwork,
+            title: 'Show track artwork',
+            subtitle: 'Show thumbnails in albums, folders, search results, the queue and the playlist editor',
+          ),
           PreferenceSwitch(
             preference: _app.serverPlaylists,
             title: 'Edit server playlists',
@@ -145,31 +149,6 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
-}
-
-class TrackArtworkSetting extends StatelessWidget {
-  final SavedPreference<TrackArtworkSize> preference;
-
-  const TrackArtworkSetting({super.key, required this.preference});
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<TrackArtworkSize>(
-        valueListenable: preference,
-        builder: (context, size, _) => ListTile(
-          title: const Text('Track artwork'),
-          subtitle: const Text('Thumbnails in track lists, search results, the queue and the playlist editor'),
-          trailing: DropdownButton<TrackArtworkSize>(
-            value: size,
-            items: [
-              for (final option in TrackArtworkSize.values)
-                DropdownMenuItem(value: option, child: Text(option.label)),
-            ],
-            onChanged: (choice) {
-              if (choice != null) preference.saveFrom(context, choice);
-            },
-          ),
-        ),
-      );
 }
 
 class SecondLineSettings extends StatelessWidget {

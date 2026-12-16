@@ -612,10 +612,7 @@ void main() {
   testWidgets('returning from Queue via Now Playing keeps a short album in place across a mini player gap', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(1194, 834));
-    final previousArtwork = services.trackArtwork.value;
-    addTearDown(() => services.trackArtwork.setValue(previousArtwork));
-    await services.trackArtwork.setValue(TrackArtworkSize.small);
-    for (final pref in [services.serverPlaylists, services.trackDetails.enabled]) {
+    for (final pref in [services.serverPlaylists, services.trackArtwork, services.trackDetails.enabled]) {
       final previous = pref.value;
       addTearDown(() => pref.setEnabled(previous));
       await pref.setEnabled(true);
@@ -995,7 +992,7 @@ void main() {
       player.moved = null;
       player.removed = null;
     });
-    addTearDown(() => services.trackArtwork.setValue(TrackArtworkSize.off));
+    addTearDown(() => services.trackArtwork.setEnabled(false));
     await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
     await tester.tap(find.byTooltip('Queue'));
     await tester.pumpAndSettle();
@@ -1013,17 +1010,13 @@ void main() {
     expect(find.descendant(of: active, matching: find.byIcon(Icons.drag_handle)), findsNothing);
     expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 40));
 
-    await services.trackArtwork.setValue(TrackArtworkSize.small);
+    await services.trackArtwork.setEnabled(true);
     await tester.pumpAndSettle();
     expect(find.byType(CoverArt), findsNWidgets(3));
     final cover = find.descendant(of: active, matching: find.byType(CoverArt));
     expect(tester.getRect(bars), tester.getRect(cover));
+    expectTrackArtwork(tester, active, 44);
     expect(tester.widget<CoverArt>(cover).uri, first.albumArt);
-    expect(tester.getSize(cover), const Size.square(32));
-    await services.trackArtwork.setValue(TrackArtworkSize.large);
-    await tester.pumpAndSettle();
-    expectTrackArtwork(tester, active, cover, side: 44, gap: 4);
-    expect(tester.getRect(bars), tester.getRect(cover));
     await tester.tap(find.text('Second'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -1055,8 +1048,8 @@ void main() {
   testWidgets('the playing row follows the active queue, including a replacement at the same index', (tester) async {
     final player = services.player;
     addTearDown(() => player.loadTracks(const []));
-    await services.trackArtwork.setValue(TrackArtworkSize.small);
-    addTearDown(() => services.trackArtwork.setValue(TrackArtworkSize.off));
+    await services.trackArtwork.setEnabled(true);
+    addTearDown(() => services.trackArtwork.setEnabled(false));
     await browse(tester);
     await tap(tester, 'The album');
     final tracks = directory.tracks.whereType<DidlItem>().take(2);
@@ -1076,7 +1069,7 @@ void main() {
     player.loadTracks(tracks.toList().reversed);
     await tester.pump();
     expect(tester.widget<ItemTile>(activeRow()).item.title, 'First');
-    await services.trackArtwork.setValue(TrackArtworkSize.off);
+    await services.trackArtwork.setEnabled(false);
     await tester.pump();
     expect(indicator, findsOneWidget);
     expect(find.descendant(of: activeRow(), matching: find.byType(CoverArt)), findsNothing);
@@ -1155,7 +1148,7 @@ void main() {
     expect(header, findsOneWidget);
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);
     final compactHeight = tester.getSize(row('Third')).height;
-    await services.trackArtwork.setValue(TrackArtworkSize.small);
+    await services.trackArtwork.setEnabled(true);
     await tester.pumpAndSettle();
     expect(tester.widget<CoverArt>(artwork('First')).uri, Uri.parse('http://192.168.1.9:9790/art/one.jpg'));
     expect(tester.widget<CoverArt>(artwork('Second')).uri, Uri.parse('http://192.168.1.9:9790/art/two.jpg'));
@@ -1173,15 +1166,21 @@ void main() {
     expect(tester.widget<CoverArt>(artwork('Loose track')).uri, Uri.parse('http://192.168.1.9:9790/art/loose.jpg'));
     expect(tester.getSize(artwork('Loose track')), const Size.square(32));
     await tap(tester, 'The album');
-    await services.trackArtwork.setValue(TrackArtworkSize.large);
-    await tester.pumpAndSettle();
+    expectTrackArtwork(tester, row('First'), 32);
     expect(header, findsOneWidget);
+
+    final details = services.trackDetails.enabled;
+    final previous = details.value;
+    addTearDown(() => details.setEnabled(previous));
+    await details.setEnabled(true);
+    await tester.pumpAndSettle();
+    expectTrackArtwork(tester, row('First'), 44);
+    expectTrackArtwork(tester, row('Second'), 44);
+    // Third has no details even though the second line is enabled.
+    expectTrackArtwork(tester, row('Third'), 32);
+    expect(tester.getSize(row('Third')).height, compactHeight);
     expect(artwork('Film'), findsNothing);
-    for (final title in ['First', 'Second', 'Third']) {
-      expect(tester.getSize(row(title)).height, compactHeight);
-      expectTrackArtwork(tester, row(title), artwork(title), side: 36, gap: 2);
-    }
-    await services.trackArtwork.setValue(TrackArtworkSize.off);
+    await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));
     expect(find.descendant(of: find.byType(ItemTile), matching: find.byType(CoverArt)), findsNothing);

@@ -14,6 +14,9 @@ class CoverArt extends StatefulWidget {
   const CoverArt(this.uri,
       {super.key, this.size = 48, this.placeholder = Icons.music_note});
 
+  const CoverArt.track(Uri? uri, {Key? key, required bool hasSubtitle})
+      : this(uri, key: key, size: hasSubtitle ? 44 : 32);
+
   @override
   State<CoverArt> createState() => _CoverArtState();
 }

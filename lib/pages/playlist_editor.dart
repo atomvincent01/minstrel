@@ -290,24 +290,30 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     );
   }
 
-  Widget _trackRow(DidlItem track, int index, {Widget? actions}) => TrackDrag.row(
-    index, key: ValueKey(track.id),
-    child: ListTile(
-      tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
-      minLeadingWidth: 0,
-      horizontalTitleGap: 8,
-      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (AppServices.instance.trackArtwork.value.maxSide case final side when track.isAudio && side > 0)
-          Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: CoverArt(track.albumArt, size: side)),
-        Text('${index + 1}'),
-      ]),
-      title: actions == null || !_canSelect ? Text(track.title) : Builder(
-        builder: (context) => _range.listen(context, index, _selected, enabled: _ready, child: Text(track.title)),
+  Widget _trackRow(DidlItem track, int index, {Widget? actions}) {
+    final performer = track.performer;
+    return TrackDrag.row(
+      index, key: ValueKey(track.id),
+      child: ListTile(
+        tileColor: actions != null && _isSelected(track) ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : null,
+        minLeadingWidth: 0,
+        horizontalTitleGap: 8,
+        leading: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (AppServices.instance.trackArtwork.value && track.isAudio)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: CoverArt.track(track.albumArt, hasSubtitle: performer != null),
+            ),
+          Text('${index + 1}'),
+        ]),
+        title: actions == null || !_canSelect ? Text(track.title) : Builder(
+          builder: (context) => _range.listen(context, index, _selected, enabled: _ready, child: Text(track.title)),
+        ),
+        subtitle: performer == null ? null : Text(performer),
+        trailing: actions,
       ),
-      subtitle: track.performer == null ? null : Text(track.performer!),
-      trailing: actions,
-    ),
-  );
+    );
+  }
 
   Future<void> _showIntendedOrder(List<DidlItem> draft) => showDialog<void>(
     context: context,
