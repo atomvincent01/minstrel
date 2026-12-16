@@ -1015,6 +1015,7 @@ void main() {
     expect(find.byType(CoverArt), findsNWidgets(3));
     final cover = find.descendant(of: active, matching: find.byType(CoverArt));
     expect(tester.getRect(bars), tester.getRect(cover));
+    expectTrackArtwork(tester, active, 44);
     expect(tester.widget<CoverArt>(cover).uri, first.albumArt);
     await tester.tap(find.text('Second'));
     await tester.pump();
@@ -1165,8 +1166,20 @@ void main() {
     expect(tester.widget<CoverArt>(artwork('Loose track')).uri, Uri.parse('http://192.168.1.9:9790/art/loose.jpg'));
     expect(tester.getSize(artwork('Loose track')), const Size.square(32));
     await tap(tester, 'The album');
-    expect(artwork('First'), findsOneWidget);
+    expectTrackArtwork(tester, row('First'), 32);
     expect(header, findsOneWidget);
+
+    final details = services.trackDetails.enabled;
+    final previous = details.value;
+    addTearDown(() => details.setEnabled(previous));
+    await details.setEnabled(true);
+    await tester.pumpAndSettle();
+    expectTrackArtwork(tester, row('First'), 44);
+    expectTrackArtwork(tester, row('Second'), 44);
+    // Third has no details even though the second line is enabled.
+    expectTrackArtwork(tester, row('Third'), 32);
+    expect(tester.getSize(row('Third')).height, compactHeight);
+    expect(artwork('Film'), findsNothing);
     await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));

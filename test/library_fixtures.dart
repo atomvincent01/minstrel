@@ -6,8 +6,18 @@ import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
+import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
+
+void expectTrackArtwork(WidgetTester tester, Finder row, double side) {
+  final tile = tester.getRect(row);
+  final cover = tester.getRect(find.descendant(of: row, matching: find.byType(CoverArt)));
+  expect(cover.width, side);
+  expect(cover.height, side);
+  expect(cover.top - tile.top, greaterThanOrEqualTo(4));
+  expect(tile.bottom - cover.bottom, greaterThanOrEqualTo(4));
+}
 
 class _Output extends Fake implements LocalOutput {
   @override

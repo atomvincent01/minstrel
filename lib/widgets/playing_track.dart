@@ -159,9 +159,15 @@ class TrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final numberWidth = dense ? 24.0 : 32.0;
-    return ListTile(
+    final hasSubtitle = subtitle?.trim().isNotEmpty ?? false;
+    final cover = showArtwork ? CoverArt.track(artUri, hasSubtitle: hasSubtitle) : null;
+    final tallArtwork = cover != null && hasSubtitle;
+    const artworkInset = 4.0;
+    // Compact vertical density caps a dense ListTile's leading widget at 40.
+    final density = tallArtwork ? const VisualDensity(horizontal: -2) : VisualDensity.compact;
+    final tile = ListTile(
       dense: dense,
-      visualDensity: dense ? VisualDensity.compact : null,
+      visualDensity: dense ? density : null,
       // Tint only the background so track details retain their normal contrast.
       tileColor: checked
           ? theme.colorScheme.primary.withValues(alpha: 0.14)
@@ -174,11 +180,11 @@ class TrackTile extends StatelessWidget {
       minTileHeight: 0,
       minVerticalPadding: dense ? 0 : 8,
       titleAlignment: ListTileTitleAlignment.top,
-      leading: showArtwork
+      leading: cover != null
           ? Padding(
-              padding: const EdgeInsets.only(top: (_controlHeight - 32) / 2),
+              padding: const EdgeInsets.only(top: artworkInset),
               child: Stack(children: [
-                CoverArt(artUri, size: 32),
+                cover,
                 if (playing) const Positioned.fill(child: PlayingBars()),
               ]),
             )
@@ -186,7 +192,7 @@ class TrackTile extends StatelessWidget {
       title: Builder(builder: (context) {
         final inset = math.max(0.0, (_controlHeight - _lineHeight(context)) / 2);
         return Padding(
-          padding: EdgeInsets.only(top: inset, bottom: subtitle == null ? inset : 0),
+          padding: EdgeInsets.only(top: inset, bottom: hasSubtitle ? 0 : inset),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
@@ -211,7 +217,7 @@ class TrackTile extends StatelessWidget {
           ),
         );
       }),
-      subtitle: subtitle == null
+      subtitle: !hasSubtitle
           ? null
           : Padding(
               padding: EdgeInsetsDirectional.only(start: numberWidth + _numberGap, bottom: dense ? 6 : 4),
@@ -230,6 +236,10 @@ class TrackTile extends StatelessWidget {
       onTap: onTap,
       onLongPress: onLongPress,
     );
+    // ListTile measures the text for height. Keep both insets even at small text scales.
+    return tallArtwork
+        ? ConstrainedBox(constraints: BoxConstraints(minHeight: cover.size + 2 * artworkInset), child: tile)
+        : tile;
   }
 }
 

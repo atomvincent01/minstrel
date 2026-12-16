@@ -41,6 +41,7 @@ class _Directory extends ContentDirectory {
   final entries = ['101', '102', '103', '104'];
   final sources = {'101': '42', '102': '17', '103': '42', '104': '29'};
   String? restrictedEntry;
+  String? entryWithArtist;
   void Function()? afterRemoval;
   Object? writeError;
   Completer<void>? reading;
@@ -87,6 +88,7 @@ class _Directory extends ContentDirectory {
     return '<item id="$entry" parentID="$playlistId" restricted="${entry == restrictedEntry ? 1 : 0}"'
         '${source == null ? '' : ' refID="$source"'}><dc:title>$title</dc:title>'
         '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+        '${entry == entryWithArtist ? '<upnp:artist>Soloist</upnp:artist>' : ''}'
         '<upnp:albumArtURI>http://192.168.1.9:9790/art/$source.jpg</upnp:albumArtURI></item>';
   }
 
@@ -694,9 +696,12 @@ void main() {
   testWidgets('editor puts optional artwork on the left and selection between minus and drag on a phone', (tester) async {
     setScreenSize(tester, const Size(320, 640));
     directory.actions.add(ContentDirectory.updatePlaylistAction);
+    directory.entryWithArtist = '102';
     await edit(tester);
     expect(find.byType(CoverArt), findsNothing);
     final art = await enableArtwork(tester, 'Recording 17', '17');
+    fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 17'), 44);
+    fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 29'), 32);
     final controls = [art, find.text('2'), find.text('Recording 17'),
       for (final name in ['remove', 'select', 'drag']) find.byKey(ValueKey('$name-102'))];
     for (var i = 1; i < controls.length; i++) {
