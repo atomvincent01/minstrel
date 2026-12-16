@@ -2,6 +2,7 @@
 // already on this device.
 import 'dart:io';
 
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/cache/device_storage.dart';
@@ -10,7 +11,7 @@ import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
-import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory;
+import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, carServer;
 
 const mb = 1024 * 1024;
 
@@ -44,7 +45,7 @@ String didlFor(
 /// A network with no servers on it, so only the cache is left.
 class NoServers implements CarSource {
   @override
-  List<({String udn, String name, String? via})> get servers => const [];
+  List<CarServer> get servers => const [];
   @override
   Stream<void> get changes => const Stream.empty();
   @override
@@ -58,8 +59,7 @@ class NoServers implements CarSource {
 
 class OneServer extends NoServers {
   @override
-  List<({String udn, String name, String? via})> get servers =>
-      [(udn: 'uuid:minim', name: 'MinimServer', via: 'Home')];
+  List<CarServer> get servers => [carServer()];
 }
 
 /// A server that is listed but answers nothing: out of signal.
@@ -178,6 +178,7 @@ void main() {
 
       final servers = await car.children(CarLibrary.library);
       expect(servers.single.title, 'On this device');
+      expect(servers.single.placeholder, Icons.phone_android);
       final albums = await car.children(servers.single.id);
       expect(albums.single.title, 'Pastorale');
       final tracks = await car.children(albums.single.id);

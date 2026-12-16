@@ -55,7 +55,7 @@ class CarPlayBridge {
         'id': n.id,
         'title': n.title,
         'subtitle': n.subtitle,
-        'art': artworkCache.carUrl(n.art)?.toString(),
+        'art': artworkCache.carUrl(n.art, placeholder: n.placeholder)?.toString(),
         'current': n.current,
         'browsable': n.browsable,
         'playable': n.playable,

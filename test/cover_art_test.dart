@@ -8,11 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' show MockClient;
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/artwork_cache.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
-import 'package:minstrel/car/cache_source.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/car/carplay.dart';
@@ -185,17 +185,31 @@ void main() {
       expect(File('${folder.path}/index.json').existsSync(), isFalse);
     });
 
-    test('phone, CarPlay, Android Auto and Now Playing share covers across satellite restarts and clears', () async {
+    Future<HomeProxy> startCarArtwork() async {
       final proxy = HomeProxy();
       await proxy.start(port: 0);
       addTearDown(proxy.close);
       await restart(proxy: proxy);
+      return proxy;
+    }
+
+    test('phone, CarPlay, Android Auto and Now Playing share server and track images across restarts', () async {
+      final proxy = await startCarArtwork();
       final uri = url('/h/first/u/server/icon').replace(query: 'key=secret');
       final player = CarTestPlayer();
       addTearDown(player.dispose);
       player.loadTracks(didl([track('1', 'First'), track('2', 'Second', artwork: uri)]).cast<DidlItem>());
       player.report(1);
-      final menus = CarLibrary(CacheSource(), PhonePlayer(player), MemoryHistory());
+      final registry = DeviceRegistry(MockClient((_) async => http.Response(
+          '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+          '<UDN>uuid:music</UDN><friendlyName>Music</friendlyName><iconList>'
+          '<icon><mimetype>image/jpeg</mimetype><url>other.jpg</url></icon>'
+          '<icon><mimetype>image/png</mimetype><url>icon?key=secret</url></icon></iconList>'
+          '<serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>'
+          '<controlURL>cds</controlURL></service></serviceList></device></root>', 200)));
+      addTearDown(registry.dispose);
+      expect(await registry.setHomeServers('first', 'Home', [uri.resolve('description.xml')]), isEmpty);
+      final menus = CarLibrary(RegistrySource(registry), PhonePlayer(player), MemoryHistory());
       final modes = ValueNotifier(false);
       addTearDown(modes.dispose);
       const channel = MethodChannel('org.minstrelplayer/carplay');
@@ -206,18 +220,26 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
       });
       await CarPlayBridge(menus, player, modes).start();
-      const call = MethodCall('children', {'id': CarLibrary.queue, 'limit': 1});
-      final result = await messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(call), null);
-      final row = (channel.codec.decodeEnvelope(result!) as List).single as Map;
-      expect(row['title'], 'Second');
-      expect(row['current'], isTrue);
-      final car = Uri.parse(row['art'] as String);
-      final android = carMediaItem((await menus.children(CarLibrary.queue)).last).artUri!;
-      expect(android.scheme, 'content');
-      expect(android.queryParameters['u'], car.toString());
-      expect(car.host, '127.0.0.1');
-      expect(car.toString(), isNot(contains('secret')));
+
+      Future<Uri> carImage(String id, String title) async {
+        final call = MethodCall('children', {'id': id, 'limit': 1});
+        final result = await messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(call), null);
+        final row = (channel.codec.decodeEnvelope(result!) as List).single as Map;
+        expect(row['title'], title);
+        expect(row['current'], id == CarLibrary.queue);
+        final car = Uri.parse(row['art'] as String);
+        final android = carMediaItem((await menus.children(id)).last).artUri!;
+        expect(android.scheme, 'content');
+        expect(android.queryParameters['u'], car.toString());
+        expect(car.host, '127.0.0.1');
+        expect(car.toString(), isNot(contains('secret')));
+        return car;
+      }
+
+      final icon = await carImage(CarLibrary.library, 'Music');
+      final car = await carImage(CarLibrary.queue, 'Second');
       expect(requests, isEmpty);
+      final serverImage = http.get(icon);
       final thumbnail = http.get(car);
       final playing = AppServices.artworkFile(uri);
       expect(await read(uri), _png);
@@ -225,6 +247,8 @@ void main() {
       expect(response.statusCode, 200);
       expect(response.headers['content-type'], startsWith('image/png'));
       expect(response.bodyBytes.take(8), _png.take(8));
+      expect((await serverImage).bodyBytes, response.bodyBytes);
+      expect(requests, [uri.path]);
       final file = await images().single;
       expect(await playing, file.path);
       expect(methods, ['GET']);
@@ -245,6 +269,31 @@ void main() {
       replies.remove(uri.path);
       expect((await http.get(fresh)).statusCode, 200);
       expect(methods, ['GET', 'GET']);
+    });
+
+    test('a missing or failed server icon has a local fallback and a later visit can recover', () async {
+      await startCarArtwork();
+      final fallback = artworkCache.carUrl(null, placeholder: Icons.dns)!;
+      final phone = carArt(null, placeholder: Icons.phone_android)!;
+      expect(phone.scheme, 'content');
+      final device = Uri.parse(phone.queryParameters['u']!);
+      expect(device, isNot(fallback));
+      final png = (await http.get(fallback)).bodyBytes;
+      expect(png.take(8), _png.take(8));
+      expect((await http.get(device)).bodyBytes.take(8), _png.take(8));
+      expect(requests, isEmpty);
+      expect(artworkCache.carUrl(null), isNull);
+
+      final uri = url('/icon');
+      replies[uri.path] = [404, 200];
+      final failed = artworkCache.carUrl(uri, placeholder: Icons.dns)!;
+      expect((await http.get(failed)).bodyBytes, png);
+      expect(store.artworkPath(uri), isNull);
+      final retry = artworkCache.carUrl(uri, placeholder: Icons.dns)!;
+      expect(retry, isNot(failed));
+      expect((await http.get(retry)).bodyBytes, isNot(png));
+      expect(await read(uri), _png);
+      expect(requests, [uri.path, uri.path]);
     });
 
     test('reuses one download across sizes, restarts and proxy ports, keeping homes and queries separate', () async {

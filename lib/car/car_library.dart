@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals, visibleForTesting;
+import 'package:flutter/widgets.dart' show IconData;
 import 'package:minstrel_core/minstrel_core.dart';
 
 /// One entry in the car's menus: a folder to open, a track to play, or both.
@@ -11,22 +12,31 @@ class CarNode {
   final String title;
   final String? subtitle;
   final Uri? art;
+  final IconData? placeholder;
   final bool browsable;
   final bool playable;
   final bool current;
 
-  const CarNode(this.id, this.title,
-      {this.subtitle, this.art, this.browsable = false, this.playable = false, this.current = false});
+  const CarNode(this.id, this.title, {
+    this.subtitle,
+    this.art,
+    this.placeholder,
+    this.browsable = false,
+    this.playable = false,
+    this.current = false,
+  });
 
   @override
   String toString() => 'CarNode($id, $title)';
 }
 
+typedef CarServer = ({String udn, String name, String? via, Uri? icon, IconData placeholder});
+
 /// What the car library reads: the media servers and their content.
 abstract class CarSource {
-  List<({String udn, String name, String? via})> get servers;
+  List<CarServer> get servers;
 
-  /// Fires when servers may have come or gone.
+  /// Fires when servers or their details may have changed.
   Stream<void> get changes;
   Future<BrowseResult> browse(String udn, String objectId, {int start = 0, int count = 200});
 
@@ -87,11 +97,11 @@ class CarLibrary {
   ValueListenable<bool>? playFromHereOnTap;
 
   CarLibrary(this.source, this.player, this.store) {
-    _servers = _serverIds();
+    var servers = source.servers;
     source.changes.listen((_) {
-      final now = _serverIds();
-      if (now == _servers) return;
-      _servers = now;
+      final now = source.servers;
+      if (listEquals(now, servers)) return;
+      servers = now;
       _changed.add(library);
     });
     var previous = player.queue;
@@ -105,13 +115,10 @@ class CarLibrary {
   }
 
   final _changed = StreamController<String>.broadcast();
-  late String _servers;
 
   /// Ids whose children have changed, for the car to ask again: [top],
   /// [library], [history] or [queue].
   Stream<String> get changed => _changed.stream;
-
-  String _serverIds() => [for (final s in source.servers) '${s.udn}|${s.name}|${s.via}'].join('\n');
 
   /// The top level: shown as tabs in Android Auto and CarPlay.
   List<CarNode> roots() => [
@@ -165,7 +172,8 @@ class CarLibrary {
     if (id == library) {
       return [
         for (final s in source.servers)
-          CarNode(_id(['c', s.udn, '0']), s.name, subtitle: s.via == null ? null : 'via ${s.via}', browsable: true),
+          CarNode(_id(['c', s.udn, '0']), s.name,
+              subtitle: s.via == null ? null : 'via ${s.via}', art: s.icon, placeholder: s.placeholder, browsable: true),
       ];
     }
     final parts = _parts(id);

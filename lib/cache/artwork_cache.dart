@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show ImageByteFormat, ImageDescriptor, ImmutableBuffer, TargetImageSize, instantiateImageCodecWithSize;
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show consolidateHttpClientResponseBytes, listEquals;
@@ -54,30 +54,62 @@ class ArtworkCache extends AssetBundle {
 
   /// The native lists request images lazily. Use the same version as a
   /// Flutter tile so a cleared, replaced or expired image gets a new URL.
-  Uri? carUrl(Uri? uri) {
+  Uri? carUrl(Uri? uri, {IconData? placeholder}) {
     final server = proxy;
-    if (uri == null || server == null) return uri;
-    if (CacheStore.artworkKeyFor(uri) == null) return null;
+    if (server == null) return placeholder == null ? uri : null;
+    if (uri == null || CacheStore.artworkKeyFor(uri) == null) {
+      if (placeholder == null) return null;
+      return server.carArtwork('icon-${placeholder.codePoint}', () => _iconPng(placeholder));
+    }
     final generation = _generation;
-    return server.carArtwork(_version(uri), () async {
+    final version = _version(uri);
+    final id = placeholder == null ? version : '$version-${placeholder.codePoint}';
+    return server.carArtwork(id, () async {
       if (generation != _generation) return null;
       try {
         final data = await load(uri.toString());
-        final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-        final codec = await instantiateImageCodecWithSize(
-          await ImmutableBuffer.fromUint8List(bytes),
+        final bytes = Uint8List.sublistView(data);
+        final codec = await ui.instantiateImageCodecWithSize(
+          await ui.ImmutableBuffer.fromUint8List(bytes),
           getTargetSize: (w, h) => w >= h
-              ? TargetImageSize(width: w.clamp(1, 512))
-              : TargetImageSize(height: h.clamp(1, 512)),
+              ? ui.TargetImageSize(width: w.clamp(1, 512))
+              : ui.TargetImageSize(height: h.clamp(1, 512)),
         );
         final frame = await codec.getNextFrame().whenComplete(codec.dispose);
-        final png = await frame.image.toByteData(format: ImageByteFormat.png).whenComplete(frame.image.dispose);
-        if (png == null || generation != _generation) return null;
-        return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+        final png = await _png(frame.image);
+        if (generation != _generation) return null;
+        if (png != null) return png;
       } on Exception {
-        return null; // A missing cover must not hide a playable track.
+        // A missing cover must not hide a playable track.
       }
+      if (placeholder == null || generation != _generation) return null;
+      // Let the next visit retry the real icon even if the car cached the fallback.
+      if (_version(uri) == version) _frames.remove(uri.removeFragment());
+      return _iconPng(placeholder);
     });
+  }
+
+  static Future<Uint8List?> _png(ui.Image image) async {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png).whenComplete(image.dispose);
+    return png == null ? null : Uint8List.sublistView(png);
+  }
+
+  // Both native menus need an image, even for the phone's built-in icons.
+  static Future<Uint8List?> _iconPng(IconData icon) async {
+    const side = 128;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..drawColor(const Color(0xff514478), BlendMode.src);
+    final glyph = TextPainter(
+      text: TextSpan(
+        text: String.fromCharCode(icon.codePoint),
+        style: TextStyle(fontFamily: icon.fontFamily, fontSize: 88, height: 1, color: const Color(0xffffffff)),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    glyph.paint(canvas, Offset((side - glyph.width) / 2, (side - glyph.height) / 2));
+    glyph.dispose();
+    final picture = recorder.endRecording();
+    return _png(await picture.toImage(side, side).whenComplete(picture.dispose));
   }
 
   void _expires(Uri uri, int seconds, int generation) {
@@ -308,9 +340,9 @@ class ArtworkCache extends AssetBundle {
   // Reject login pages and broken responses without decoding another frame.
   static Future<bool> _isImage(Uint8List bytes) async {
     if (bytes.isEmpty) return false;
-    final buffer = await ImmutableBuffer.fromUint8List(bytes);
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     try {
-      (await ImageDescriptor.encoded(buffer)).dispose();
+      (await ui.ImageDescriptor.encoded(buffer)).dispose();
       return true;
     } on Exception {
       return false;

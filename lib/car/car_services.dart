@@ -1,4 +1,5 @@
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/material.dart' show IconData, Icons;
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,8 +15,10 @@ class RegistrySource implements CarSource {
   RegistrySource(this.registry);
 
   @override
-  List<({String udn, String name, String? via})> get servers =>
-      [for (final s in registry.servers) (udn: s.udn, name: s.name, via: s.via)];
+  List<CarServer> get servers => [
+        for (final s in registry.servers)
+          (udn: s.udn, name: s.name, via: s.via, icon: s.device.bestIcon?.url, placeholder: Icons.dns),
+      ];
 
   @override
   Stream<void> get changes => registry.changes;
@@ -101,9 +104,9 @@ class PrefsHistory implements CarHistoryStore {
 
 /// Android Auto shows artwork only from content:// URIs, which the app's
 /// AlbumArtProvider serves from the same artwork cache as CarPlay.
-Uri? carArt(Uri? art) {
-  if (art == null || (art.scheme != 'http' && art.scheme != 'https')) return art;
-  final source = artworkCache.carUrl(art);
+Uri? carArt(Uri? art, {IconData? placeholder}) {
+  if (placeholder == null && art?.scheme != 'http' && art?.scheme != 'https') return art;
+  final source = artworkCache.carUrl(art, placeholder: placeholder);
   if (source == null) return null;
   return Uri(scheme: 'content', host: 'org.minstrelplayer.minstrel.art', path: '/art', queryParameters: {'u': '$source'});
 }
@@ -114,7 +117,7 @@ MediaItem carMediaItem(CarNode n) => MediaItem(
       displayTitle: n.title,
       displaySubtitle: n.current ? ['Current', ?n.subtitle].where((s) => s.isNotEmpty).join(' · ') : n.subtitle,
       artist: n.subtitle,
-      artUri: carArt(n.art),
+      artUri: carArt(n.art, placeholder: n.placeholder),
       // Android has one flag: an entry is either a folder or playable.
       playable: n.playable && !n.browsable,
     );

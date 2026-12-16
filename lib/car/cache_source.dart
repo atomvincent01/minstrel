@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart' show Icons;
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -47,8 +48,10 @@ class CacheSource implements CarSource {
   /// Absent until it holds something: an empty row in the car is one more
   /// thing to read at the wheel and nothing to play.
   @override
-  List<({String udn, String name, String? via})> get servers =>
-      _items().isEmpty ? const [] : [(udn: udn, name: 'On this device', via: null)];
+  List<CarServer> get servers => [
+        if (_items().isNotEmpty)
+          (udn: udn, name: 'On this device', via: null, icon: null, placeholder: Icons.phone_android),
+      ];
 
   @override
   Future<BrowseResult> browse(String udn, String objectId, {int start = 0, int count = 200}) async {
@@ -165,8 +168,7 @@ class MergedSource implements CarSource {
   /// The cache goes last: a server at home holds the whole library, and
   /// what is on the phone is a corner of it.
   @override
-  List<({String udn, String name, String? via})> get servers =>
-      [...network.servers, ...local.servers];
+  List<CarServer> get servers => [...network.servers, ...local.servers];
 
   @override
   Stream<void> get changes => Rx.merge([network.changes, local.changes]);
