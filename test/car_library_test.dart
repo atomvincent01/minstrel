@@ -17,7 +17,7 @@ class FakeSource implements CarSource {
   List<DidlObject> trackHits = const [];
 
   final changesController = StreamController<void>.broadcast();
-  List<({String udn, String name, String? via})> list = [(udn: 'uuid:minim', name: 'MinimServer', via: 'Home')];
+  List<CarServer> list = [carServer()];
 
   FakeSource(this.tree);
 
@@ -25,7 +25,7 @@ class FakeSource implements CarSource {
   Stream<void> get changes => changesController.stream;
 
   @override
-  List<({String udn, String name, String? via})> get servers => list;
+  List<CarServer> get servers => list;
 
   /// Set to make every browse fail, as patchy coverage does.
   Object? failWith;
@@ -300,11 +300,28 @@ void main() {
     expect(player.resumed, isTrue);
   });
 
+  test('a new server icon updates the library without changing the folder id', () async {
+    final before = (await car.children(CarLibrary.library)).single;
+    final seen = <String>[];
+    car.changed.listen(seen.add);
+    final icon = Uri.parse('http://server/logo.png');
+    source.list = [carServer(icon: icon)];
+    source.changesController.add(null);
+    await pumpEventQueue();
+    source.list = [carServer(icon: icon)];
+    source.changesController.add(null);
+    await pumpEventQueue();
+    expect(seen, [CarLibrary.library]);
+    final after = (await car.children(CarLibrary.library)).single;
+    expect(after.id, before.id);
+    expect(after.art, icon);
+  });
+
   test('tells the car when servers come and go, and when Recent appears', () async {
     final seen = <String>[];
     car.changed.listen(seen.add);
     source.changesController.add(null); // a renderer, say: no change
-    source.list = [...source.list, (udn: 'uuid:b', name: 'B', via: null)];
+    source.list = [...source.list, carServer(udn: 'uuid:b', name: 'B', via: null)];
     source.changesController.add(null);
     await car.remember('u', 'a', 'A', null);
     await car.remember('u', 'b', 'B', null);

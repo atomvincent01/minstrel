@@ -190,7 +190,6 @@ class AppServices with AppPreferences {
     final carCache = CacheSource();
     final car = CarLibrary(
         MergedSource(RegistrySource(registry), carCache), PhonePlayer(player), PrefsHistory(prefs));
-    player.attachCar(car);
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
     car.playFromHereOnTap = instance.playFromHereOnTap;
     instance.carCache = carCache;
@@ -211,6 +210,8 @@ class AppServices with AppPreferences {
       unawaited(instance.homes.refreshAll());
     });
     await instance._startCache();
+    // Android Auto can ask for the library during startup. Its first rows need the artwork proxy.
+    player.attachCar(car);
     await instance._startModes();
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.

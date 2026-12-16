@@ -1,5 +1,6 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/playback/audio_handler.dart';
@@ -18,6 +19,9 @@ void expectTrackArtwork(WidgetTester tester, Finder row, double side) {
   expect(cover.top - tile.top, greaterThanOrEqualTo(4));
   expect(tile.bottom - cover.bottom, greaterThanOrEqualTo(4));
 }
+
+CarServer carServer({String udn = 'uuid:minim', String name = 'MinimServer', String? via = 'Home', Uri? icon}) =>
+    (udn: udn, name: name, via: via, icon: icon, placeholder: Icons.dns);
 
 class _Output extends Fake implements LocalOutput {
   @override
