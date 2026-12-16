@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/boolean_preference.dart';
+import 'package:minstrel/pages/settings_page.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,6 +14,35 @@ class _Preferences with AppPreferences {
 }
 
 void main() {
+  testWidgets('track artwork keeps the former switch setting and saves each menu choice', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    TrackArtworkSize restoredSize() {
+      final setting = _Preferences(prefs).trackArtwork;
+      addTearDown(setting.dispose);
+      return setting.value;
+    }
+
+    expect(restoredSize(), TrackArtworkSize.off);
+    await prefs.setBool('showTrackArtwork', false);
+    expect(restoredSize(), TrackArtworkSize.off);
+    await prefs.setBool('showTrackArtwork', true);
+    final preference = _Preferences(prefs).trackArtwork;
+    addTearDown(preference.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: TrackArtworkSetting(preference: preference))));
+    final menu = find.byType(DropdownButton<TrackArtworkSize>);
+    expect(tester.widget<DropdownButton<TrackArtworkSize>>(menu).value, TrackArtworkSize.small);
+    for (final choice in [TrackArtworkSize.large, TrackArtworkSize.off, TrackArtworkSize.small]) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice.label).last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButton<TrackArtworkSize>>(menu).value, choice);
+      await prefs.reload();
+      expect(restoredSize(), choice);
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   for (final tablet in [false, true]) {
     testWidgets('larger mini player defaults and saved choices on a ${tablet ? 'tablet' : 'phone'}', (tester) async {
       SharedPreferences.setMockInitialValues({});

@@ -77,12 +77,12 @@ class _SearchPageState extends State<SearchPage> {
       );
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+  Widget build(BuildContext context) => ValueListenableBuilder<TrackArtworkSize>(
         valueListenable: AppServices.instance.trackArtwork,
         builder: _buildPage,
       );
 
-  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
+  Widget _buildPage(BuildContext context, TrackArtworkSize trackArtwork, Widget? _) {
     final r = _result;
     return Scaffold(
       appBar: AppBar(
@@ -132,7 +132,7 @@ class _SearchPageState extends State<SearchPage> {
                           for (final (i, t) in r.tracks.indexed)
                             ItemTile(
                               item: t,
-                              showArtwork: trackArtwork,
+                              artworkSize: trackArtwork,
                               playlistChoice: choice(t, i),
                               playing: i == playingIndex,
                               trackDetails: AppServices.instance.trackDetails,

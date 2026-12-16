@@ -307,8 +307,8 @@ void main() {
   Future<Finder> enableArtwork(WidgetTester tester, String title, String id) async {
     final art = find.descendant(of: rowWithTitle(title), matching: find.byType(CoverArt));
     expect(art, findsNothing);
-    addTearDown(() => app.trackArtwork.setEnabled(false));
-    await app.trackArtwork.setEnabled(true);
+    addTearDown(() => app.trackArtwork.setValue(TrackArtworkSize.off));
+    await app.trackArtwork.setValue(TrackArtworkSize.small);
     await tester.pumpAndSettle();
     expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://192.168.1.9:9790/art/$id.jpg'));
     return art;
@@ -697,6 +697,10 @@ void main() {
     await edit(tester);
     expect(find.byType(CoverArt), findsNothing);
     final art = await enableArtwork(tester, 'Recording 17', '17');
+    expect(tester.getSize(art), const Size.square(32));
+    await app.trackArtwork.setValue(TrackArtworkSize.large);
+    await tester.pumpAndSettle();
+    fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 17'), art, side: 48, gap: 4);
     final controls = [art, find.text('2'), find.text('Recording 17'),
       for (final name in ['remove', 'select', 'drag']) find.byKey(ValueKey('$name-102'))];
     for (var i = 1; i < controls.length; i++) {
@@ -705,7 +709,7 @@ void main() {
     await selectTracks(tester, ['102']);
     expect(tester.widget<ListTile>(rowWithTitle('Recording 17')).tileColor, isNotNull);
     expect(tester.widget<ListTile>(rowWithTitle('Recording 29')).tileColor, isNull);
-    await app.trackArtwork.setEnabled(false);
+    await app.trackArtwork.setValue(TrackArtworkSize.off);
     await tester.pumpAndSettle();
     expect(find.byType(CoverArt), findsNothing);
     expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-102'))).value, isTrue);
@@ -1171,12 +1175,12 @@ void main() {
     });
   }
 
-  testWidgets('search results follow the artwork switch without losing the selected tracks', (tester) async {
+  testWidgets('search results follow the artwork setting without losing the selected tracks', (tester) async {
     await trackList(tester, search: true);
     final art = await enableArtwork(tester, 'Song A', '17');
     await tap(tester, 'Select tracks');
     await tap(tester, 'Song A');
-    await app.trackArtwork.setEnabled(false);
+    await app.trackArtwork.setValue(TrackArtworkSize.off);
     await tester.pumpAndSettle();
     expect(art, findsNothing);
     expect(find.text('1 selected'), findsOneWidget);

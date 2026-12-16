@@ -297,8 +297,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
       minLeadingWidth: 0,
       horizontalTitleGap: 8,
       leading: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (AppServices.instance.trackArtwork.value && track.isAudio)
-          Padding(padding: const EdgeInsets.only(right: 8), child: CoverArt(track.albumArt, size: 32)),
+        if (AppServices.instance.trackArtwork.value.maxSide case final side when track.isAudio && side > 0)
+          Padding(padding: const EdgeInsetsDirectional.only(end: 8), child: CoverArt(track.albumArt, size: side)),
         Text('${index + 1}'),
       ]),
       title: actions == null || !_canSelect ? Text(track.title) : Builder(

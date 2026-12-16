@@ -3,28 +3,36 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A device preference that notifies open pages after a change is saved.
-class BoolPreference extends ValueNotifier<bool> {
-  final SharedPreferences _prefs;
+class SavedPreference<T> extends ValueNotifier<T> {
   final String _key;
+  final T Function() _read;
+  final Future<bool> Function(T) _write;
 
-  BoolPreference(this._prefs, this._key, {bool defaultValue = false}) : super(_prefs.getBool(_key) ?? defaultValue);
+  SavedPreference(this._key, this._read, this._write) : super(_read());
 
-  Future<void> setEnabled(bool enabled) async {
-    if (!await _prefs.setBool(_key, enabled)) {
+  Future<void> setValue(T choice) async {
+    if (!await _write(choice)) {
       throw Exception('Could not save $_key');
     }
-    if (_prefs.getBool(_key) == enabled) value = enabled;
+    if (_read() == choice) value = choice;
   }
 
-  Future<void> saveFrom(BuildContext context, bool enabled) async {
+  Future<void> saveFrom(BuildContext context, T choice) async {
     try {
-      await setEnabled(enabled);
+      await setValue(choice);
     } on Exception {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
       }
     }
   }
+}
+
+class BoolPreference extends SavedPreference<bool> {
+  BoolPreference(SharedPreferences prefs, String key, {bool defaultValue = false})
+      : super(key, () => prefs.getBool(key) ?? defaultValue, (enabled) => prefs.setBool(key, enabled));
+
+  Future<void> setEnabled(bool enabled) => setValue(enabled);
 }
 
 class TrackDetailsPreference {

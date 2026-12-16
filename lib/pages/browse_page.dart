@@ -243,12 +243,12 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+  Widget build(BuildContext context) => ValueListenableBuilder<TrackArtworkSize>(
         valueListenable: AppServices.instance.trackArtwork,
         builder: _buildPage,
       );
 
-  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
+  Widget _buildPage(BuildContext context, TrackArtworkSize trackArtwork, Widget? _) {
     final items = _objects.whereType<DidlItem>().where((i) => i.isPlayable).toList();
     final hasItems = items.any((i) => i.isAudio);
     final shown = _shown;
@@ -400,7 +400,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // greyed because Minstrel plays music. Opening it
                         // is a job for a player built for video.
                         enabled: item.isAudio,
-                        showArtwork: trackArtwork,
+                        artworkSize: trackArtwork,
                         onTap: () => AppServices.instance.playFromHereOnTap.value
                             ? _playFromHere(item, wholeList: true)
                             : _start([item]),
@@ -643,7 +643,7 @@ class ContainerTile extends StatelessWidget {
 class ItemTile extends StatelessWidget {
   /// Whether the row can be played. Video is shown but not offered.
   final bool enabled;
-  final bool showArtwork;
+  final TrackArtworkSize artworkSize;
   final bool playing;
 
   final DidlItem item;
@@ -659,7 +659,7 @@ class ItemTile extends StatelessWidget {
       required this.onTap,
       required this.onMore,
       this.playlistChoice,
-      this.showArtwork = false,
+      this.artworkSize = TrackArtworkSize.off,
       this.playing = false,
       this.enabled = true});
 
@@ -680,7 +680,7 @@ class ItemTile extends StatelessWidget {
       number: item.trackNumber,
       artUri: item.albumArt,
       duration: item.duration,
-      showArtwork: showArtwork && item.isAudio,
+      artworkSize: item.isAudio ? artworkSize : TrackArtworkSize.off,
       playing: playing,
       checked: choice?.checked == true,
       action: choice != null

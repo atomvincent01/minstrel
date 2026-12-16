@@ -595,9 +595,9 @@ class _QueuePage extends StatelessWidget {
           ),
         ],
       ),
-      body: ValueListenableBuilder<bool>(
+      body: ValueListenableBuilder<TrackArtworkSize>(
         valueListenable: AppServices.instance.trackArtwork,
-        builder: (_, showArtwork, _) => StreamBuilder<PlaybackState>(
+        builder: (_, artworkSize, _) => StreamBuilder<PlaybackState>(
           stream: player.playbackState,
           initialData: player.playbackState.value,
           builder: (_, state) => TrackStatus.queue(
@@ -612,7 +612,7 @@ class _QueuePage extends StatelessWidget {
                   itemCount: items.length,
                   onReorderItem: player.moveQueueItem,
                   itemBuilder: (context, i) => _row(context, items[i], i,
-                      showArtwork: showArtwork, current: i == state.data?.queueIndex, playing: i == activeIndex),
+                      artworkSize: artworkSize, current: i == state.data?.queueIndex, playing: i == activeIndex),
                 );
               },
             ),
@@ -623,7 +623,7 @@ class _QueuePage extends StatelessWidget {
   }
 
   Widget _row(BuildContext context, MediaItem item, int index,
-      {required bool showArtwork, required bool current, required bool playing}) {
+      {required TrackArtworkSize artworkSize, required bool current, required bool playing}) {
     final player = AppServices.instance.player;
     return Dismissible(
       key: ObjectKey(item),
@@ -642,7 +642,7 @@ class _QueuePage extends StatelessWidget {
         number: index + 1,
         artUri: item.artUri,
         duration: item.duration,
-        showArtwork: showArtwork,
+        artworkSize: artworkSize,
         playing: playing,
         // The current entry stays put even while playback is idle.
         action: current

@@ -38,13 +38,33 @@ extension PlaylistDestinationPath on PlaylistDestination {
   ];
 }
 
+enum TrackArtworkSize {
+  off('Off', 0),
+  small('Small', 32),
+  large('Large', 48);
+
+  const TrackArtworkSize(this.label, this.maxSide);
+  final String label;
+  final double maxSide;
+}
+
 mixin AppPreferences {
   SharedPreferences get prefs;
 
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
-  late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+  static const _artworkKey = 'trackArtworkSize';
+  late final trackArtwork = SavedPreference<TrackArtworkSize>(
+    _artworkKey,
+    () {
+      // The former switch showed 32-pixel thumbnails. Preserve that choice on upgrade.
+      final saved = prefs.getString(_artworkKey);
+      return TrackArtworkSize.values.where((size) => size.name == saved).firstOrNull ??
+          (prefs.getBool('showTrackArtwork') == true ? TrackArtworkSize.small : TrackArtworkSize.off);
+    },
+    (size) => prefs.setString(_artworkKey, size.name),
+  );
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');

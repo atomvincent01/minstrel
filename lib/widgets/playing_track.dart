@@ -124,7 +124,7 @@ class TrackTile extends StatelessWidget {
   final int? number;
   final Uri? artUri;
   final Duration? duration;
-  final bool showArtwork;
+  final TrackArtworkSize artworkSize;
   final bool playing;
   final bool checked;
   final bool dense;
@@ -140,7 +140,7 @@ class TrackTile extends StatelessWidget {
     required this.number,
     required this.artUri,
     required this.duration,
-    required this.showArtwork,
+    required this.artworkSize,
     required this.playing,
     required this.action,
     required this.onTap,
@@ -159,9 +159,17 @@ class TrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final numberWidth = dense ? 24.0 : 32.0;
-    return ListTile(
+    final showArtwork = artworkSize != TrackArtworkSize.off;
+    final largeWithDetails = artworkSize == TrackArtworkSize.large && subtitle != null;
+    // Keep the 40-pixel title row and first-line controls. A second line
+    // leaves room for a taller cover, with four pixels clear above and below.
+    final side = math.min(artworkSize.maxSide, subtitle == null ? _controlHeight - 4 : 44.0);
+    final top = largeWithDetails ? 4.0 : (_controlHeight - side) / 2;
+    // Compact vertical density caps a dense ListTile's leading widget at 40.
+    final density = largeWithDetails ? const VisualDensity(horizontal: -2) : VisualDensity.compact;
+    final tile = ListTile(
       dense: dense,
-      visualDensity: dense ? VisualDensity.compact : null,
+      visualDensity: dense ? density : null,
       // Tint only the background so track details retain their normal contrast.
       tileColor: checked
           ? theme.colorScheme.primary.withValues(alpha: 0.14)
@@ -176,9 +184,9 @@ class TrackTile extends StatelessWidget {
       titleAlignment: ListTileTitleAlignment.top,
       leading: showArtwork
           ? Padding(
-              padding: const EdgeInsets.only(top: (_controlHeight - 32) / 2),
+              padding: EdgeInsets.only(top: top),
               child: Stack(children: [
-                CoverArt(artUri, size: 32),
+                CoverArt(artUri, size: side),
                 if (playing) const Positioned.fill(child: PlayingBars()),
               ]),
             )
@@ -230,6 +238,10 @@ class TrackTile extends StatelessWidget {
       onTap: onTap,
       onLongPress: onLongPress,
     );
+    // ListTile only measures the text for height, even with small system fonts.
+    return largeWithDetails
+        ? ConstrainedBox(constraints: BoxConstraints(minHeight: side + 2 * top), child: tile)
+        : tile;
   }
 }
 

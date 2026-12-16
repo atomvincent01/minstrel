@@ -9,6 +9,15 @@ import 'package:minstrel/playback/renderer_recovery.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
+void expectTrackArtwork(WidgetTester tester, Finder row, Finder artwork, {required double side, required double gap}) {
+  final tile = tester.getRect(row);
+  final cover = tester.getRect(artwork);
+  expect(cover.width, side);
+  expect(cover.height, side);
+  expect(cover.top - tile.top, greaterThanOrEqualTo(gap));
+  expect(tile.bottom - cover.bottom, greaterThanOrEqualTo(gap));
+}
+
 class _Output extends Fake implements LocalOutput {
   @override
   final playingFromCache = ValueNotifier<bool?>(null);
