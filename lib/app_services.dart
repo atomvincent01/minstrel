@@ -25,6 +25,7 @@ import 'demo/demo_music.dart';
 import 'homes.dart';
 import 'playback/audio_handler.dart';
 import 'playback/output.dart';
+import 'playback/queue_file.dart';
 import 'playback/relay.dart';
 import 'playback/renderer_output.dart';
 import 'playback/renderer_recovery.dart';
@@ -210,8 +211,6 @@ class AppServices with AppPreferences {
       unawaited(instance.homes.refreshAll());
     });
     await instance._startCache();
-    // Android Auto can ask for the library during startup. Its first rows need the artwork proxy.
-    player.attachCar(car);
     await instance._startModes();
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
@@ -226,6 +225,8 @@ class AppServices with AppPreferences {
           ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
           : null,
     );
+    // Both car menus need the artwork proxy and the restored queue on their first request.
+    player.attachCar(car);
     if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());
     await instance._startDiscovery();
   }
@@ -536,18 +537,12 @@ class AppServices with AppPreferences {
 
   /// A missing or unreadable queue must not prevent restoring the output.
   Future<QueueSnapshot?> _restoreQueue() async {
-    final file = File('${(await getApplicationSupportDirectory()).path}/queue.json');
-    player.onSnapshot = (snap) {
-      file.writeAsString(snap.encode(includeServerUdn: serverPlaylists.value || cache.enabled)).catchError((Object _) => file);
-    };
-    // iOS may kill a suspended app without warning, so save on the way out.
+    final file = QueueFile(await getApplicationSupportDirectory());
+    final snapshot = await file.read();
+    player.onSnapshot = (snap) => unawaited(file.save(snap, includeServerUdn: serverPlaylists.value || cache.enabled));
+    // Install the lifecycle hooks after reading, so startup cannot overwrite the saved queue.
     AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);
-    try {
-      final snap = await file.exists() ? QueueSnapshot.decode(await file.readAsString()) : null;
-      return snap == null ? null : _rehomed(snap);
-    } on Object {
-      return null;
-    }
+    return snapshot == null ? null : _rehomed(snapshot);
   }
 
   /// Tracks from a paired home go through the local proxy, whose port may

@@ -24,19 +24,28 @@ class LocalOutput implements Output {
       _player.positionStream,
       _player.durationStream,
       _player.currentIndexStream,
-      (PlayerState ps, Duration pos, Duration? dur, int? idx) => OutputState(
-        playing: ps.playing && ps.processingState != ProcessingState.completed,
-        buffering: ps.processingState == ProcessingState.loading ||
-            ps.processingState == ProcessingState.buffering ||
-            (ps.processingState == ProcessingState.idle && ps.playing && _canRecover),
-        completed: ps.processingState == ProcessingState.completed,
-        index: idx ?? -1,
-        position: pos == Duration.zero && _track != null && _track == _player.sequenceState.currentSource &&
-                ps.processingState != ProcessingState.ready && ps.processingState != ProcessingState.completed
-            ? _position
-            : pos,
-        duration: dur,
-      ),
+      (PlayerState ps, Duration pos, Duration? dur, int? idx) {
+        final sameTrack = _track != null && _track == _player.sequenceState.currentSource;
+        final completed = _finished || ps.processingState == ProcessingState.completed;
+        // A system pause can arrive between ticks. Use its actual offset
+        // before the app is suspended, even if the decoder later goes idle.
+        if (!ps.playing && ps.processingState == ProcessingState.ready && idx == _player.currentIndex) {
+          pos = _player.position;
+          if (sameTrack && pos > Duration.zero) _position = pos;
+        }
+        return OutputState(
+          playing: ps.playing && !completed,
+          buffering: !completed && (ps.processingState == ProcessingState.loading ||
+              ps.processingState == ProcessingState.buffering ||
+              (ps.processingState == ProcessingState.idle && ps.playing && _canRecover)),
+          completed: completed,
+          index: idx ?? -1,
+          position: pos == Duration.zero && sameTrack && ps.processingState != ProcessingState.ready && !completed
+              ? _position
+              : pos,
+          duration: dur,
+        );
+      },
     ).listen(_publish, onError: _reportError);
   }
 
@@ -181,11 +190,13 @@ class LocalOutput implements Output {
   static const _startupGrace = Duration(seconds: 30);
   static const _grace = Duration(seconds: 8);
   bool _starting = false;
+  bool _finished = false;
   Duration _delay = _grace;
   int _command = 0;
 
   int _beginCommand() {
     _cancelRecovery();
+    _finished = false;
     return ++_command;
   }
 
@@ -201,15 +212,18 @@ class LocalOutput implements Output {
       return;
     }
     final source = _player.sequenceState.currentSource;
-    // The seek-bar clock can advance past the last buffered sample.
-    final buffered = _player.bufferedPosition;
+    // The seek-bar clock can run past the buffer. After a seek or resume
+    // the reported buffer can itself lag behind the decoder's last sample.
+    final event = _player.playbackEvent;
+    final buffered = event.bufferedPosition;
     final now = _player.position;
-    final ready = _player.processingState == ProcessingState.ready;
-    final position = ready && buffered > Duration.zero && now > buffered ? buffered : now;
+    final ready = event.processingState == ProcessingState.ready;
+    final limit = buffered < event.updatePosition ? event.updatePosition : buffered;
+    final position = ready && buffered > Duration.zero && now > limit ? limit : now;
     // A failed reload may report zero. Only progress or an explicit
     // change of track/position should move the resume point.
     final changed = source != _track;
-    if (changed || position > _position || (ready && position > Duration.zero && position < _position)) {
+    if (changed || position > _position || (ready && now > Duration.zero && now < _position)) {
       _cancelRecovery();
       // Allow the initial request to finish even when the player reports
       // a saved offset or switches from loading to buffering.
@@ -225,18 +239,35 @@ class LocalOutput implements Output {
     final timer = _stall;
     _watchProgress();
     if (_stall != timer) return;
-    // Two reloads without progress on a complete local file cannot be
-    // fixed by waiting for the network. A user can still explicitly retry.
-    final source = _player.sequenceState.currentSource;
-    if (source is QueuedAudioSource && source.completeFile && _delay >= const Duration(seconds: 32)) {
-      source.stopRetries();
-      return;
-    }
-    // Replacing the same playlist preserves play intent and gapless order.
-    // Retain the timer as the attempt token until the native load finishes.
-    _starting = false;
-    if (_delay < const Duration(seconds: 32)) _delay *= 2;
     try {
+      // Give native gapless playback the entire stall deadline. Once the
+      // track is exhausted, reopening it at EOF can replay its last samples.
+      final event = _player.playbackEvent;
+      final duration = event.duration;
+      if (event.currentIndex == _player.currentIndex &&
+          (event.processingState == ProcessingState.ready || event.processingState == ProcessingState.buffering) &&
+          duration != null && duration > Duration.zero && _position >= duration && _player.position >= duration &&
+          (event.updatePosition >= duration || event.bufferedPosition >= duration)) {
+        final next = _player.nextIndex;
+        if (next != null) {
+          await skipTo(next);
+        } else {
+          _finished = true;
+          await _player.pause();
+        }
+        return;
+      }
+      // Two reloads without progress on a complete local file cannot be
+      // fixed by waiting for the network. A user can still explicitly retry.
+      final source = _player.sequenceState.currentSource;
+      if (source is QueuedAudioSource && source.completeFile && _delay >= const Duration(seconds: 32)) {
+        source.stopRetries();
+        return;
+      }
+      // Replacing the same playlist preserves play intent and gapless order.
+      // Retain the timer as the attempt token until the native load finishes.
+      _starting = false;
+      if (_delay < const Duration(seconds: 32)) _delay *= 2;
       await _setQueue(_player.currentIndex ?? 0, _position).timeout(_grace);
     } on TimeoutException {
       if (_stall == timer) _watchProgress();
@@ -338,9 +369,10 @@ class LocalOutput implements Output {
   @override
   Future<void> play() async {
     final source = _player.sequenceState.currentSource;
+    final completed = _finished || _player.processingState == ProcessingState.completed;
     final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
-    if (cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
-        (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty)) {
+    if (!completed && (cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
+        (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty))) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
       // home). The player may still count itself as playing, which makes
@@ -349,9 +381,9 @@ class LocalOutput implements Output {
       return _replace(_player.currentIndex ?? 0, known ? _position : _player.position, play: true);
     }
     final command = _beginCommand();
-    if (_player.processingState == ProcessingState.completed) {
+    if (completed) {
       _track = null;
-      await _player.seek(Duration.zero, index: 0);
+      await _player.seek(Duration.zero, index: _player.nextIndex ?? 0);
     }
     if (command == _command) {
       _start();

@@ -362,18 +362,16 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Saves now; for when the app is about to be suspended or killed.
   void saveNow() {
     _saveTimer?.cancel();
+    _saveTimer = null;
     _savedAt = DateTime.now();
     _savedIndex = _currentIndex;
     onSnapshot?.call(snapshot());
   }
 
   void _saveSoon() {
-    _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(seconds: 2), () {
-      _savedAt = DateTime.now();
-      _savedIndex = _currentIndex;
-      onSnapshot?.call(snapshot());
-    });
+    // Position ticks arrive several times a second. Keep the first deadline
+    // and capture the latest index and position when it fires.
+    _saveTimer ??= Timer(const Duration(seconds: 2), saveNow);
   }
 
   /// After a drive the phone may still have the car queue loaded. Keep its
@@ -1130,14 +1128,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       playing: active,
     );
     final index = at ?? _shownIndex ?? (s.index >= 0 ? s.index : _pendingIndex);
-    if (at == null && _shownIndex == null && s.index >= 0) _reshuffleIfRoundAgain(index);
+    final settled = at == null && _shownIndex == null && s.index >= 0;
+    if (settled) _reshuffleIfRoundAgain(index);
     final hasItem = index >= 0 && index < _entries.length;
     // Players learn a track's length only after it starts, and may report
     // zero until then (ExoPlayer at a gapless switch, renderers before the
     // next track's first poll): zero means not known yet.
-    final reported = at == null && _shownIndex == null && s.index >= 0 && s.duration != null && s.duration! > Duration.zero
-        ? s.duration
-        : null;
+    final reported = settled ? _known(s.duration) : null;
     final sent = playbackState.valueOrNull;
     if (hasItem &&
         (refreshItem || sent?.queueIndex != index || mediaItem.value?.id != _entries[index].resource.uri.toString())) {
@@ -1157,9 +1154,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         onPlayed?.call(started);
       }
     }
-    if (index != _savedIndex ||
+    // A route loss can pause the native player without calling pause().
+    // The phone may suspend the app before a delayed write gets a turn.
+    if (out.isLocal && settled && hasItem && sent?.playing == true && !s.playing && !s.completed && s.error == null) {
+      saveNow();
+    } else if (index != _savedIndex ||
         (s.playing && DateTime.now().difference(_savedAt) > const Duration(seconds: 15))) {
-      _savedIndex = index;
       _saveSoon();
     }
     final position = s.index >= 0 ? s.position : _pendingPosition;
@@ -1277,9 +1277,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> seek(Duration position) async {
-    if (_loaded) return _output.seek(position);
-    _pendingPosition = position;
-    _publish(_output.state);
+    if (_loaded) {
+      await _output.seek(position);
+    } else {
+      _pendingPosition = position;
+      _publish(_output.state);
+    }
+    _saveSoon();
   }
 
   /// True while a queue is shown but not loaded into the output.
