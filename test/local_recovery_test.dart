@@ -33,7 +33,18 @@ class _Player extends Fake implements AudioPlayer {
   @override
   int currentIndex = 0;
   @override
+  int? nextIndex;
+  @override
   Duration position = Duration.zero;
+  Duration? nativePosition;
+  @override
+  PlaybackEvent get playbackEvent => PlaybackEvent(
+        processingState: processingState,
+        currentIndex: currentIndex,
+        updatePosition: nativePosition ?? position,
+        bufferedPosition: bufferedPosition,
+        duration: duration,
+      );
   @override
   Duration bufferedPosition = Duration.zero;
   @override
@@ -57,7 +68,9 @@ class _Player extends Fake implements AudioPlayer {
   @override
   Stream<Duration> get positionStream => _events.map((_) => position);
   @override
-  Stream<Duration?> get durationStream => Stream.value(const Duration(minutes: 5));
+  Duration? duration = const Duration(minutes: 5);
+  @override
+  Stream<Duration?> get durationStream => _events.map((_) => duration);
   @override
   Stream<int?> get currentIndexStream => _events.map((_) => currentIndex);
 
@@ -112,12 +125,12 @@ void main() {
   ];
 
   Future<(_Player, LocalOutput)> start(WidgetTester tester,
-      {bool preload = true, bool loading = false, http.Client? client}) async {
+      {int index = 1, bool preload = true, bool loading = false, http.Client? client}) async {
     final player = _Player();
     final output = LocalOutput(player: player)
       ..sourceFor = ((entry) => entry.resource)
       ..preloadClient = preload ? client ?? MockClient((_) async => throw StateError('Unexpected HTTP request')) : null;
-    await output.load(entries, 1, position: loading ? resume : Duration.zero);
+    await output.load(entries, index, position: loading ? resume : Duration.zero);
     await tester.pump();
     if (!loading) {
       player.report(ProcessingState.ready, at: resume);
@@ -203,9 +216,13 @@ void main() {
     final response = await remote.request();
     expect(await response.stream.expand((b) => b).toList(), [1, 2, 3]);
     expect(output.playingFromCache.value, isFalse);
-    player.report(ProcessingState.ready, at: resume);
+    player.report(ProcessingState.ready, at: resume - const Duration(seconds: 1));
     await tester.pump();
     await output.pause();
+    player.report(ProcessingState.ready, at: resume);
+    await tester.pump();
+    expect(output.state.position, resume);
+    player.report(ProcessingState.idle, at: Duration.zero);
     cached = true;
     await tester.pump(const Duration(hours: 8));
     expect(player.loads, hasLength(1));
@@ -402,9 +419,74 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 5));
     expect(player.loads, isEmpty);
+    player.nativePosition = player.bufferedPosition;
     player.report(ProcessingState.ready, at: const Duration(seconds: 7));
     await tester.pump(const Duration(seconds: 3));
     expect(player.loads.single, (0, player.bufferedPosition));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('a stale buffer after resume cannot rewind playback or trigger a reload during progress', (tester) async {
+    final (player, output) = await start(tester);
+    player.bufferedPosition = const Duration(seconds: 5);
+    for (final seconds in [47, 52, 57]) {
+      player.report(ProcessingState.ready, at: Duration(seconds: seconds));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      expect(player.loads, isEmpty);
+    }
+    await tester.pump(const Duration(seconds: 3));
+    expect(player.loads.single, (1, const Duration(seconds: 57)));
+    await tester.runAsync(output.dispose);
+  });
+
+  for (final (index, next) in [(0, 1), (1, 0), (1, 1), (1, null)]) {
+    testWidgets('a stalled track at EOF follows the native order ($index to $next) without replaying the tail', (tester) async {
+      final (player, output) = await start(tester, index: index);
+      player.nextIndex = next;
+      player.bufferedPosition = index == 0 ? player.duration! : resume;
+      if (index == 0) player.nativePosition = resume;
+      player.report(ProcessingState.ready, at: player.duration);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 7));
+      expect(player.position, player.duration);
+      expect(player.playing, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(player.loads, isEmpty);
+      expect(output.state.completed, next == null);
+      expect(player.playing, next != null);
+      if (next == null) {
+        await tester.pump(const Duration(minutes: 1));
+        expect(player.loads, isEmpty);
+        await output.play();
+        await tester.pump();
+      }
+      expect(player.currentIndex, next ?? 0);
+      expect(player.position, Duration.zero);
+      await tester.runAsync(output.dispose);
+    });
+  }
+
+  testWidgets('an extrapolated clock at 0:00 cannot skip an unbuffered tail', (tester) async {
+    final (player, output) = await start(tester);
+    player.nextIndex = 0;
+    player.bufferedPosition = player.duration! - const Duration(milliseconds: 200);
+    player.nativePosition = player.bufferedPosition;
+    player.report(ProcessingState.ready, at: player.duration);
+    await tester.pump();
+    await tester.pump(grace);
+    expect(player.loads.single, (1, player.bufferedPosition));
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('play after a native completion in the middle of the queue keeps the next track', (tester) async {
+    final (player, output) = await start(tester, index: 0);
+    player.nextIndex = 1;
+    player.report(ProcessingState.completed, at: player.duration);
+    await tester.pump();
+    await output.play();
+    expect(player.currentIndex, 1);
+    expect(player.position, Duration.zero);
     await tester.runAsync(output.dispose);
   });
 

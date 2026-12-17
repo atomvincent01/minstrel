@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audio_service/audio_service.dart' show AudioService;
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
+import 'package:minstrel/playback/queue_file.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -85,11 +87,13 @@ class _Phone extends _Output implements LocalOutput {
   @override
   Future<List<QueueEntry>?> attach(List<QueueEntry> saved) async => null;
 
-  @override
-  Future<void> pause() async {
-    state = OutputState(index: state.index, position: state.position);
+  void report(OutputState next) {
+    state = next;
     updates?.add(state);
   }
+
+  @override
+  Future<void> pause() async => report(OutputState(index: state.index, position: state.position));
 }
 
 UpnpDevice _description(String id, String address) => UpnpDevice.parseAll(
@@ -846,6 +850,25 @@ void main() {
     expect(fresh.releases, 1);
   });
 
+  test('overlapping saves keep the last complete queue and its exact position', () async {
+    final dir = await Directory.systemTemp.createTemp('minstrel-queue-');
+    addTearDown(() => dir.delete(recursive: true));
+    final queue = QueueFile(dir);
+    expect(await queue.read(), isNull);
+    await player.playItems(items, 0);
+    final first = queue.save(player.snapshot(), includeServerUdn: false);
+    const position = Duration(milliseconds: 129345);
+    phone.state = const OutputState(index: 1, position: position);
+    final last = queue.save(player.snapshot(), includeServerUdn: true);
+    await Future.wait([first, last]);
+
+    final saved = await QueueFile(dir).read();
+    expect(saved!.entries.map((entry) => entry.item.title), ['Phone', 'WiiM']);
+    expect(saved.index, 1);
+    expect(saved.position, position);
+    expect(await dir.list().length, 1);
+  });
+
   group('CarPlay and Android Auto', () {
     late StreamController<bool> car;
     late _Registry registry;
@@ -868,6 +891,59 @@ void main() {
       home = _Renderer();
       recovery = RendererRecovery(registry, player, open: (_) => home);
     }
+
+    testWidgets('continuous position ticks cannot postpone a checkpoint indefinitely', (tester) async {
+      final updates = StreamController<OutputState>.broadcast();
+      createPlayer(updates: updates);
+      final saved = <QueueSnapshot>[];
+      player.onSnapshot = saved.add;
+      await player.playItems(items, 0);
+      for (var tick = 1; tick <= 20; tick++) {
+        phone.report(OutputState(index: 1, playing: true, position: Duration(milliseconds: tick * 100)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(saved.single.index, 1);
+      expect(saved.single.position, const Duration(seconds: 2));
+      await updates.close();
+      player.saveNow();
+    });
+
+    testWidgets('disconnect and native pause save immediately and Play restores the paused track', (tester) async {
+      final updates = StreamController<OutputState>.broadcast();
+      createPlayer(updates: updates);
+      prepareCar();
+      registry.lanServers = [];
+      recovery.start(prefs, carConnection: car.stream, useProfiles: true);
+      car.add(true);
+      await tester.pump();
+      await player.playItems(items, 1);
+      final saved = <QueueSnapshot>[];
+      player.onSnapshot = saved.add;
+      const before = Duration(seconds: 81);
+      phone.report(const OutputState(index: 1, playing: true, position: before));
+      await tester.pump();
+      car.add(false);
+      await tester.pump();
+      expect(saved.single.position, before);
+      expect(phone.state.playing, isTrue);
+
+      // A route change pauses the native player without a handler command.
+      const paused = Duration(milliseconds: 81535);
+      phone.report(const OutputState(index: 1, position: paused));
+      await tester.pump();
+      expect(saved.last.position, paused);
+      final snapshot = QueueSnapshot.decode(saved.last.encode());
+      await updates.close();
+      await car.close();
+      await registry.updates.close();
+      createPlayer();
+      player.restore(snapshot);
+      await player.play();
+      expect(phone.state.index, 1);
+      expect(phone.state.position, paused);
+      expect(phone.state.playing, isTrue);
+      player.saveNow();
+    });
 
     testWidgets('a car launch keeps the home choice across playback and a restart', (tester) async {
       prepareCar();

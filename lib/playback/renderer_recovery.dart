@@ -102,7 +102,11 @@ class RendererRecovery {
       // Detach without sending Stop or recording a new home preference.
       if (_network != null) _atHome = false;
       await _park();
-    } else if (player.output.isLocal && player.pendingRenderer.value == null) {
+    } else if (player.output.isLocal) {
+      // The car scene can disconnect before the system pauses the audio.
+      // Keep the phone's place without forcing a pause or a new handoff.
+      if (player.entries.isNotEmpty) player.saveNow();
+      if (player.pendingRenderer.value != null) return;
       if (_network == null) player.restoreOutput(_choice(_homeOutput)?.id);
       unawaited(_locate(verify: true));
     }

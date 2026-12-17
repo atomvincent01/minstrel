@@ -110,13 +110,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     return list
   }
 
-  private func fill(_ list: CPListTemplate, _ id: String) {
+  private func fill(
+    _ list: CPListTemplate, _ id: String, ready: @escaping (ArraySlice<CarNode>?) -> Void = { _ in }
+  ) {
     bridge.nodes("children", id: id, limit: CPListTemplate.maximumItemCount) {
       [weak self, weak interface, weak list] nodes in
-      guard let self, let list, let interface, self.interface === interface else { return }
+      guard let self, let list, let interface, self.interface === interface else { return ready(nil) }
       let shown = nodes.prefix(CPListTemplate.maximumItemCount)
       list.emptyViewTitleVariants = [id == "library" ? "No music servers found" : "Nothing here"]
       list.updateSections([CPListSection(items: shown.map(self.item))])
+      ready(shown)
     }
   }
 
@@ -134,9 +137,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   private func select(_ node: CarNode, _ completion: @escaping () -> Void) {
     guard let interface else { return completion() }
     if node.browsable {
+      guard let parent = interface.topTemplate else { return completion() }
       let list = list(for: node)
-      fill(list, node.id)
-      push(list) { completion() }
+      if interface.templates.count < Self.folderDepth {
+        fill(list, node.id)
+        push(list, from: parent, limit: Self.folderDepth, completion)
+        return
+      }
+      // At the last folder level, keep CarPlay's row spinner until we know
+      // whether this is another folder list or a list of tracks.
+      fill(list, node.id) { [weak self, weak parent] shown in
+        guard let self, let parent, let shown else { return completion() }
+        let hasFolders = shown.contains(where: \.browsable)
+        if hasFolders {
+          // Keep the displaced list, including its own Back action. A track
+          // list uses native Back so the album list stays exactly in place.
+          list.backButton = CPBarButton(title: "Back") { [weak self, weak list] _ in
+            guard let list else { return }
+            self?.push(parent, from: list, limit: Self.folderDepth)
+          }
+        }
+        self.push(list, from: parent, limit: hasFolders ? Self.folderDepth : Self.listDepth, completion)
+      }
     } else if node.playable {
       bridge.call("play", ["id": node.id]) { [weak self, weak interface] _ in
         completion()
@@ -166,7 +188,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     let list = CPListTemplate(title: "Queue", sections: [])
     queueList = list
     fill(list, "queue")
-    push(list) {}
+    push(list, from: nowPlayingTemplate, limit: Self.listDepth)
   }
 
   private func showNowPlaying() {
@@ -177,7 +199,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       if interface.templates.contains(where: { $0 === playing }) {
         interface.pop(to: playing, animated: true) { _, _ in done() }
       } else {
-        self.pushNow(playing, done)
+        self.pushNow(playing, limit: Self.maxDepth, done)
       }
     }
   }
@@ -186,29 +208,27 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   /// bar included, and ends the app when it goes deeper.
   private static let maxDepth = 5
 
-  /// How deep a template may land. CarPlay can push Now Playing by itself,
-  /// from its own Now Playing button or app, and that push counts against
-  /// our limit too; so everything else stops one level short and Now Playing
-  /// always has room.
-  private static func depthLimit(for template: CPTemplate) -> Int {
-    template === CPNowPlayingTemplate.shared ? maxDepth : maxDepth - 1
-  }
+  /// CarPlay can push Now Playing by itself. Leave room for it above
+  /// tracks or Queue, and for tracks above any list of albums.
+  private static let listDepth = maxDepth - 1
+  private static let folderDepth = listDepth - 1
 
-  /// Pushes a template; past its depth limit the templates above that level
-  /// give way to it, so Back skips them instead of the car closing the app.
-  private func push(_ template: CPTemplate, _ completion: @escaping () -> Void) {
+  /// Discard a late load or a second tap if the user has already moved on.
+  private func push(
+    _ template: CPTemplate, from source: CPTemplate, limit: Int,
+    _ completion: @escaping () -> Void = {}
+  ) {
     navigate { [weak self] done in
-      guard let self else { done(); return completion() }
-      self.pushNow(template) { done(); completion() }
+      guard let self, self.interface?.topTemplate === source else { done(); return completion() }
+      self.pushNow(template, limit: limit) { done(); completion() }
     }
   }
 
   /// The push itself, run as one navigation step. The depth is read from
   /// `templates`, which counts a push only once it has finished; running one
   /// step at a time is what keeps that count true.
-  private func pushNow(_ template: CPTemplate, _ done: @escaping () -> Void) {
+  private func pushNow(_ template: CPTemplate, limit: Int, _ done: @escaping () -> Void) {
     guard let interface else { return done() }
-    let limit = Self.depthLimit(for: template)
     let pushIt = { [weak self] in
       guard self?.interface === interface, interface.templates.count < limit else { return done() }
       interface.pushTemplate(template, animated: true) { _, _ in done() }
