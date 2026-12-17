@@ -691,12 +691,10 @@ class ItemTile extends StatelessWidget {
 
   Widget _buildRow(BuildContext context, Widget? _) {
     final choice = playlistChoice;
-    // Title only by default: listeners asked to fit more tracks on a phone screen.
-    final details = trackDetails.enabled.value && item.isAudio ? item.trackSubtitle(trackDetails.selected) : '';
     final tile = TrackTile(
       dense: true,
       title: item.title,
-      subtitle: details.isEmpty ? null : details,
+      subtitle: trackDetails.subtitleFor(item),
       number: item.trackNumber,
       artUri: item.albumArt,
       duration: item.duration,

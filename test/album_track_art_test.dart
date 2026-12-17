@@ -1161,7 +1161,7 @@ void main() {
   testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
     final player = services.player;
     final first = directory.tracks.first as DidlItem;
-    final second = directory.tracks[1] as DidlItem;
+    final second = didl([track('two', 'Second', album: 'Another album')]).single as DidlItem;
     player.loadTracks([first, second, first]);
     player.report(2, playing: false);
     addTearDown(() {
@@ -1190,6 +1190,14 @@ void main() {
     await services.trackArtwork.setEnabled(true);
     await tester.pumpAndSettle();
     expect(find.byType(CoverArt), findsNWidgets(3));
+    expectTrackArtwork(tester, active, 32);
+    expect(tester.widget<ListTile>(active).subtitle, isNull);
+    final details = services.trackDetails;
+    addTearDown(() => details.enabled.setEnabled(false));
+    await details.enabled.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Walter · Album'), findsNWidgets(2));
+    expect(find.descendant(of: row(2), matching: find.text('Walter · Another album')), findsOneWidget);
     final cover = find.descendant(of: active, matching: find.byType(CoverArt));
     expect(tester.getRect(bars), tester.getRect(cover));
     expectTrackArtwork(tester, active, 44);
@@ -1199,6 +1207,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.element(active), tester.element(row(2)));
     expect(tester.widget<CoverArt>(cover).uri, second.albumArt);
+    final artist = details.fields[TrackDetailField.artist]!;
+    addTearDown(() => artist.setEnabled(true));
+    await artist.setEnabled(false);
+    await tester.pump();
+    expect(find.descendant(of: active, matching: find.text('Another album')), findsOneWidget);
     expect(find.descendant(of: bars, matching: find.byType(CustomPaint)), findsOneWidget);
     expect(tester.widget<ListTile>(row(3)).tileColor, isNull);
 

@@ -88,7 +88,7 @@ class _Directory extends ContentDirectory {
     return '<item id="$entry" parentID="$playlistId" restricted="${entry == restrictedEntry ? 1 : 0}"'
         '${source == null ? '' : ' refID="$source"'}><dc:title>$title</dc:title>'
         '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
-        '${entry == entryWithArtist ? '<upnp:artist>Soloist</upnp:artist>' : ''}'
+        '${entry == entryWithArtist ? '<upnp:artist>Soloist</upnp:artist><upnp:album>Recital</upnp:album>' : ''}'
         '<upnp:albumArtURI>http://192.168.1.9:9790/art/$source.jpg</upnp:albumArtURI></item>';
   }
 
@@ -700,6 +700,11 @@ void main() {
     await edit(tester);
     expect(find.byType(CoverArt), findsNothing);
     final art = await enableArtwork(tester, 'Recording 17', '17');
+    fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 17'), 32);
+    addTearDown(() => app.trackDetails.enabled.setEnabled(false));
+    await app.trackDetails.enabled.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Soloist · Recital'), findsOneWidget);
     fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 17'), 44);
     fixtures.expectTrackArtwork(tester, rowWithTitle('Recording 29'), 32);
     final controls = [art, find.text('2'), find.text('Recording 17'),
@@ -708,13 +713,18 @@ void main() {
       expect(tester.getRect(controls[i - 1]).right, lessThanOrEqualTo(tester.getRect(controls[i]).left));
     }
     await selectTracks(tester, ['102']);
+    final album = app.trackDetails.fields[TrackDetailField.album]!;
+    addTearDown(() => album.setEnabled(true));
+    await album.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Soloist'), findsOneWidget);
     expect(tester.widget<ListTile>(rowWithTitle('Recording 17')).tileColor, isNotNull);
     expect(tester.widget<ListTile>(rowWithTitle('Recording 29')).tileColor, isNull);
     await app.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(CoverArt), findsNothing);
     expect(tester.widget<Checkbox>(find.byKey(const ValueKey('select-102'))).value, isTrue);
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('minus on a selected row removes the group by occurrence and saves the reordered draft once', (tester) async {
     directory.actions.add(ContentDirectory.updatePlaylistAction);

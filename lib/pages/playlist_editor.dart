@@ -291,7 +291,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   }
 
   Widget _trackRow(DidlItem track, int index, {Widget? actions}) {
-    final performer = track.performer;
+    final subtitle = AppServices.instance.trackDetails.subtitleFor(track);
     return TrackDrag.row(
       index, key: ValueKey(track.id),
       child: ListTile(
@@ -302,14 +302,14 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
           if (AppServices.instance.trackArtwork.value && track.isAudio)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
-              child: CoverArt.track(track.albumArt, hasSubtitle: performer != null),
+              child: CoverArt.track(track.albumArt, hasSubtitle: subtitle != null),
             ),
           Text('${index + 1}'),
         ]),
         title: actions == null || !_canSelect ? Text(track.title) : Builder(
           builder: (context) => _range.listen(context, index, _selected, enabled: _ready, child: Text(track.title)),
         ),
-        subtitle: performer == null ? null : Text(performer),
+        subtitle: subtitle == null ? null : Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: actions,
       ),
     );
@@ -332,7 +332,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: AppServices.instance.trackArtwork,
+    listenable: AppServices.instance.trackListChanges,
     builder: _buildEditor,
   );
 

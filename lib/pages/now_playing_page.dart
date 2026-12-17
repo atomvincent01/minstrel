@@ -603,24 +603,25 @@ class _QueuePage extends StatelessWidget {
           ),
         ],
       ),
-      body: ValueListenableBuilder<bool>(
-        valueListenable: AppServices.instance.trackArtwork,
-        builder: (_, showArtwork, _) => StreamBuilder<PlaybackState>(
+      body: ListenableBuilder(
+        listenable: AppServices.instance.trackListChanges,
+        builder: (_, _) => StreamBuilder<PlaybackState>(
           stream: player.playbackState,
           initialData: player.playbackState.value,
           builder: (_, state) => TrackStatus.queue(
             state.data,
             builder: (activeIndex) => StreamBuilder<List<MediaItem>>(
               stream: player.queue,
-              initialData: player.queue.value,
-              builder: (_, snapshot) {
-                final items = snapshot.data ?? const [];
+              builder: (_, _) {
+                // Capture matching occurrences together, even if a queue event is still pending.
+                final items = player.queue.value;
+                final entries = player.entries;
                 return ReorderableListView.builder(
                   buildDefaultDragHandles: false,
                   itemCount: items.length,
                   onReorderItem: player.moveQueueItem,
-                  itemBuilder: (context, i) => _row(context, items[i], i,
-                      showArtwork: showArtwork, current: i == state.data?.queueIndex, playing: i == activeIndex),
+                  itemBuilder: (context, i) => _row(context, items[i], entries.elementAtOrNull(i), i,
+                      current: i == state.data?.queueIndex, playing: i == activeIndex),
                 );
               },
             ),
@@ -630,9 +631,10 @@ class _QueuePage extends StatelessWidget {
     );
   }
 
-  Widget _row(BuildContext context, MediaItem item, int index,
-      {required bool showArtwork, required bool current, required bool playing}) {
-    final player = AppServices.instance.player;
+  Widget _row(BuildContext context, MediaItem item, QueueEntry? entry, int index,
+      {required bool current, required bool playing}) {
+    final app = AppServices.instance;
+    final player = app.player;
     return Dismissible(
       key: ObjectKey(item),
       direction: DismissDirection.endToStart,
@@ -646,11 +648,11 @@ class _QueuePage extends StatelessWidget {
       child: TrackTile(
         dense: true,
         title: item.title,
-        subtitle: item.displaySubtitle ?? item.artist,
+        subtitle: entry == null ? null : app.trackDetails.subtitleFor(entry.item),
         number: index + 1,
         artUri: item.artUri,
         duration: item.duration,
-        showArtwork: showArtwork,
+        showArtwork: app.trackArtwork.value,
         playing: playing,
         // The current entry stays put even while playback is idle.
         action: current
@@ -660,12 +662,7 @@ class _QueuePage extends StatelessWidget {
                 child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
               ),
         onTap: () => player.skipToQueueItem(index),
-        onLongPress: () {
-          final entries = player.entries;
-          if (index < entries.length) {
-            showTrackInfo(context, entries[index].item, resource: entries[index].resource);
-          }
-        },
+        onLongPress: entry == null ? null : () => showTrackInfo(context, entry.item, resource: entry.resource),
       ),
     );
   }

@@ -45,6 +45,12 @@ class TrackDetailsPreference {
           if (entry.value.value) entry.key,
       ];
 
+  String? subtitleFor(DidlItem item) {
+    if (!enabled.value || !item.isAudio) return null;
+    final text = item.trackSubtitle(selected);
+    return text.isEmpty ? null : text;
+  }
+
   void dispose() {
     enabled.dispose();
     for (final preference in fields.values) {

@@ -47,6 +47,7 @@ mixin AppPreferences {
   late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
+  late final trackListChanges = Listenable.merge([trackArtwork, trackDetails.changes]);
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
