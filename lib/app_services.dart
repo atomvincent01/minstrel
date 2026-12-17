@@ -43,6 +43,10 @@ extension PlaylistDestinationPath on PlaylistDestination {
 mixin AppPreferences {
   SharedPreferences get prefs;
 
+  static const _preloadKey = 'preloadTracks';
+  static const _cellularKey = 'preloadCellular';
+  static const _offerKey = 'offerPreloading';
+
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
@@ -50,20 +54,43 @@ mixin AppPreferences {
   late final trackListChanges = Listenable.merge([trackArtwork, trackDetails.changes]);
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
-  late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
+  late final preloadCellular = BoolPreference(prefs, _cellularKey);
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
 
   /// Older installs already have a cache budget, even if the user never
   /// touched a switch. Leave their implicit choices alone on upgrade.
-  Future<void> applyFirstRunDefaults() async {
+  Future<void> applyFirstRunDefaults({required bool mobile}) async {
     if (prefs.getKeys().isNotEmpty) return;
-    for (final option in [trackArtwork, trackDetails.enabled, shuffleAndRepeat, playFromHereOnTap]) {
+    for (final option in [
+      if (mobile) BoolPreference(prefs, _offerKey),
+      trackArtwork,
+      trackDetails.enabled,
+      shuffleAndRepeat,
+      playFromHereOnTap,
+    ]) {
       try {
         await option.setEnabled(true);
       } on Exception catch (error) {
         debugPrint('Could not save a first-run setting: $error');
       }
     }
+  }
+
+  // The car can start the app before the phone screen is ever opened.
+  // Remember the offer across launches, but never treat it as permission.
+  bool get shouldOfferPreloading => prefs.getBool(_offerKey) == true && !prefs.containsKey(_cellularKey);
+
+  int get preloadTracks => (prefs.getInt(_preloadKey) ?? 0).clamp(0, 3);
+
+  Future<bool> _savePreloadTracks(int count) => prefs.setInt(_preloadKey, count.clamp(0, 3));
+
+  Future<void> answerPreloadOffer(bool agreed) async {
+    if (!shouldOfferPreloading) return;
+    // The existing cellular listener reads the count when it enables preloading.
+    if (agreed && preloadTracks == 0 && !await _savePreloadTracks(3)) {
+      throw Exception('Could not save the preload count');
+    }
+    await preloadCellular.setEnabled(agreed);
   }
 
   static const _volumeOffKey = 'volumeOff';
@@ -155,7 +182,6 @@ class AppServices with AppPreferences {
   static const _compressionKey = 'awayCompression';
   static const _cacheOnKey = 'cacheEnabled';
   static const _cacheBudgetKey = 'cacheBudget';
-  static const _preloadKey = 'preloadTracks';
   static const _preloadNetwork = EventChannel('org.minstrelplayer/preloadNetwork');
   static const _multicast = MethodChannel('org.minstrelplayer/multicast');
 
@@ -208,7 +234,8 @@ class AppServices with AppPreferences {
     final car = CarLibrary(
         MergedSource(RegistrySource(registry), carCache), PhonePlayer(player), PrefsHistory(prefs));
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
-    await instance.applyFirstRunDefaults();
+    final mobile = Platform.isIOS || Platform.isAndroid;
+    await instance.applyFirstRunDefaults(mobile: mobile);
     car.playFromHereOnTap = instance.playFromHereOnTap;
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
@@ -233,7 +260,6 @@ class AppServices with AppPreferences {
     // on servers that are out of reach.
     final snapshot = await instance._restoreQueue();
     instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
-    final mobile = Platform.isIOS || Platform.isAndroid;
     instance.rendererRecovery.start(
       prefs,
       snapshot: snapshot,
@@ -390,10 +416,8 @@ class AppServices with AppPreferences {
     return hit.resource.withUri(cache.fileOf(hit).uri);
   }
 
-  int get preloadTracks => (prefs.getInt(_preloadKey) ?? 0).clamp(0, 3);
-
   Future<void> setPreloadTracks(int count) async {
-    await prefs.setInt(_preloadKey, count.clamp(0, 3));
+    await _savePreloadTracks(count);
     _configurePreload();
   }
 

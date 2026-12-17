@@ -623,6 +623,38 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
+  for (final answer in ['Yes', 'No']) {
+    testWidgets('the first cellular offer waits for the phone and remembers $answer', (tester) async {
+      services.registry.servers.add(server);
+      addTearDown(services.registry.servers.clear);
+      await services.prefs.setBool('offerPreloading', true);
+      addTearDown(() async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await services.preloadCellular.setEnabled(false);
+        for (final key in ['preloadTracks', 'preloadCellular', 'offerPreloading']) {
+          await services.prefs.remove(key);
+        }
+      });
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('120 MB'), findsOneWidget);
+      expect(services.preloadCellular.value, isFalse);
+      await tester.tap(find.text(answer));
+      await tester.pumpAndSettle();
+      expect(services.preloadCellular.value, answer == 'Yes');
+      expect(services.preloadTracks, answer == 'Yes' ? 3 : 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   for (final view in ['album', 'search', 'servers', 'on this device']) {
     Future<void> checkReturn(WidgetTester tester, String destination) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));

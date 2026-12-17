@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../demo/demo_music.dart';
 import '../playback/renderer_output.dart';
 import '../widgets/cover_art.dart';
@@ -25,6 +26,7 @@ class ServersPage extends StatefulWidget {
 class _ServersPageState extends State<ServersPage> {
   final _app = AppServices.instance;
   late final StreamSubscription<void> _sub;
+  AppLifecycleListener? _firstOpen;
   bool _searching = false;
 
   @override
@@ -32,12 +34,49 @@ class _ServersPageState extends State<ServersPage> {
     super.initState();
     _sub = _app.registry.changes.listen((_) => setState(() {}));
     _app.homes.addListener(_changed);
+    if (_app.shouldOfferPreloading) {
+      _firstOpen = AppLifecycleListener(onResume: _offerPreloading);
+      unawaited(_offerPreloading());
+    }
+  }
+
+  Future<void> _offerPreloading() async {
+    // Resuming an otherwise idle screen may not schedule a frame.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _firstOpen == null || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    _firstOpen?.dispose();
+    _firstOpen = null;
+    if (!_app.shouldOfferPreloading) return;
+    final agreed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Preload music over cellular?'),
+        content: const Text(
+          'Minstrel can save the playing track and up to three upcoming tracks on Wi-Fi and cellular '
+          'to keep music playing through short outages.\n\n'
+          'Three 40 MB tracks use 120 MB of data, even if you skip them. '
+          'Replaying a saved copy can save data.\n\n'
+          'Choose No to leave preloading off. You can change this in Settings under Offline.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes')),
+        ],
+      ),
+    );
+    if (mounted) await saveSetting(context, _app.answerPreloadOffer(agreed ?? false));
   }
 
   void _changed() => setState(() {});
 
   @override
   void dispose() {
+    _firstOpen?.dispose();
     _sub.cancel();
     _app.homes.removeListener(_changed);
     super.dispose();

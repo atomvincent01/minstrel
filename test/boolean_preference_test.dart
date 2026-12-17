@@ -17,18 +17,24 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final settings = _Preferences(prefs);
-    await settings.applyFirstRunDefaults();
+    await settings.applyFirstRunDefaults(mobile: true);
     expect(settings.trackArtwork.value, isTrue);
     expect(settings.trackDetails.enabled.value, isTrue);
     expect(settings.trackDetails.selected.map((field) => field.label), ['Artist', 'Album']);
     expect(settings.shuffleAndRepeat.value, isTrue);
     expect(settings.playFromHereOnTap.value, isTrue);
-    expect(prefs.getKeys(), {'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap'});
+    expect(settings.shouldOfferPreloading, isTrue);
+    expect(settings.preloadCellular.value, isFalse);
+    expect(settings.preloadTracks, 0);
+    expect(prefs.getKeys(), {
+      'offerPreloading', 'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap',
+    });
 
     await settings.trackArtwork.setEnabled(false);
     await prefs.reload();
     final restarted = _Preferences(prefs);
-    await restarted.applyFirstRunDefaults();
+    await restarted.applyFirstRunDefaults(mobile: true);
+    expect(restarted.shouldOfferPreloading, isTrue);
     expect(restarted.trackArtwork.value, isFalse);
     expect(restarted.trackDetails.enabled.value, isTrue);
     expect(restarted.shuffleAndRepeat.value, isTrue);
@@ -39,13 +45,42 @@ void main() {
     SharedPreferences.setMockInitialValues({'cacheBudget': 123456});
     final prefs = await SharedPreferences.getInstance();
     final settings = _Preferences(prefs);
-    await settings.applyFirstRunDefaults();
+    await settings.applyFirstRunDefaults(mobile: true);
+    expect(settings.shouldOfferPreloading, isFalse);
     expect(settings.trackArtwork.value, isFalse);
     expect(settings.trackDetails.enabled.value, isFalse);
     expect(settings.shuffleAndRepeat.value, isFalse);
     expect(settings.playFromHereOnTap.value, isFalse);
     expect(prefs.getKeys(), {'cacheBudget'});
   });
+
+  test('a desktop install does not offer cellular downloads', () async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = _Preferences(await SharedPreferences.getInstance());
+    await settings.applyFirstRunDefaults(mobile: false);
+    expect(settings.shouldOfferPreloading, isFalse);
+  });
+
+  for (final agreed in [false, true]) {
+    test('a saved cellular choice survives restart and cannot be answered twice ($agreed)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final settings = _Preferences(prefs);
+      await settings.applyFirstRunDefaults(mobile: true);
+      final counts = <int>[];
+      settings.preloadCellular.addListener(() => counts.add(settings.preloadTracks));
+      await settings.answerPreloadOffer(agreed);
+      expect(counts, agreed ? [3] : isEmpty);
+      await prefs.reload();
+      final restarted = _Preferences(prefs);
+      await restarted.applyFirstRunDefaults(mobile: true);
+      expect(restarted.shouldOfferPreloading, isFalse);
+      await restarted.answerPreloadOffer(!agreed);
+      expect(restarted.preloadCellular.value, agreed);
+      expect(restarted.preloadTracks, agreed ? 3 : 0);
+      expect(restarted.parallelDownloads.value, isFalse);
+    });
+  }
 
   for (final tablet in [false, true]) {
     testWidgets('larger mini player defaults and saved choices on a ${tablet ? 'tablet' : 'phone'}', (tester) async {

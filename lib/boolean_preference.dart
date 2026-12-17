@@ -16,13 +16,15 @@ class BoolPreference extends ValueNotifier<bool> {
     if (_prefs.getBool(_key) == enabled) value = enabled;
   }
 
-  Future<void> saveFrom(BuildContext context, bool enabled) async {
-    try {
-      await setEnabled(enabled);
-    } on Exception {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
-      }
+  Future<void> saveFrom(BuildContext context, bool enabled) => saveSetting(context, setEnabled(enabled));
+}
+
+Future<void> saveSetting(BuildContext context, Future<void> change) async {
+  try {
+    await change;
+  } on Exception {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
     }
   }
 }
