@@ -205,15 +205,15 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
             setState(() => _dragging = null);
           },
         );
-        final time = Text(formatDuration(elapsed));
+        // Tabular digits stop 1 and 8 from moving the colons or the slider.
+        const clock = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+        final duration = widget.duration;
+        final time = Text(formatDuration(elapsed, padTo: duration), style: clock, textDirection: TextDirection.ltr);
+        final remaining = duration != null && duration > Duration.zero
+            ? Text('-${formatDuration(duration - elapsed, padTo: duration)}', style: clock, textDirection: TextDirection.ltr)
+            : const SizedBox.shrink();
         if (widget.compact && max > 0) {
-          return Row(
-            children: [
-              time,
-              Expanded(child: slider),
-              Text('-${formatDuration(widget.duration! - elapsed)}'),
-            ],
-          );
+          return Row(children: [time, Expanded(child: slider), remaining]);
         }
         return Column(
           children: [
@@ -222,7 +222,7 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [time, Text(formatDuration(widget.duration))],
+                children: [time, remaining],
               ),
             ),
           ],
@@ -375,7 +375,11 @@ class _VolumeControl extends StatelessWidget {
       return MenuAnchor(
         onOpen: onOpen,
         menuChildren: [
-          SizedBox(width: 48, height: 168, child: RotatedBox(quarterTurns: 3, child: slider)),
+          SizedBox(
+            width: 48,
+            height: math.min(360.0, MediaQuery.sizeOf(context).height * 0.65),
+            child: RotatedBox(quarterTurns: 3, child: slider),
+          ),
         ],
         builder: (context, controller, _) => PlayerShortcut(
           onPressed: controller.isOpen ? controller.close : controller.open,
@@ -498,6 +502,7 @@ class _VolumeState extends State<_Volume> {
       final unity = out.unity;
       Widget slider = Slider(
         value: value,
+        allowedInteraction: widget.compact ? SliderInteraction.slideOnly : null,
         onChanged: (v) => out.setVolume(out.fromSlider(v)),
       );
       if (unity != null) {
@@ -561,6 +566,7 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
       value: _volume!.clamp(0, 1),
       slider: Slider(
         value: _volume!.clamp(0, 1),
+        allowedInteraction: widget.compact ? SliderInteraction.slideOnly : null,
         onChangeStart: (_) => _dragging = true,
         onChanged: (v) {
           setState(() => _volume = v);
@@ -568,7 +574,9 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
         },
         onChangeEnd: (v) {
           _dragging = false;
-          SystemVolume.set(v);
+          // The popup already sent each drag update. Lifting a finger
+          // after a tap must never write the volume back to the device.
+          if (!widget.compact) SystemVolume.set(v);
         },
       ),
     );
@@ -595,24 +603,25 @@ class _QueuePage extends StatelessWidget {
           ),
         ],
       ),
-      body: ValueListenableBuilder<bool>(
-        valueListenable: AppServices.instance.trackArtwork,
-        builder: (_, showArtwork, _) => StreamBuilder<PlaybackState>(
+      body: ListenableBuilder(
+        listenable: AppServices.instance.trackListChanges,
+        builder: (_, _) => StreamBuilder<PlaybackState>(
           stream: player.playbackState,
           initialData: player.playbackState.value,
           builder: (_, state) => TrackStatus.queue(
             state.data,
             builder: (activeIndex) => StreamBuilder<List<MediaItem>>(
               stream: player.queue,
-              initialData: player.queue.value,
-              builder: (_, snapshot) {
-                final items = snapshot.data ?? const [];
+              builder: (_, _) {
+                // Capture matching occurrences together, even if a queue event is still pending.
+                final items = player.queue.value;
+                final entries = player.entries;
                 return ReorderableListView.builder(
                   buildDefaultDragHandles: false,
                   itemCount: items.length,
                   onReorderItem: player.moveQueueItem,
-                  itemBuilder: (context, i) => _row(context, items[i], i,
-                      showArtwork: showArtwork, current: i == state.data?.queueIndex, playing: i == activeIndex),
+                  itemBuilder: (context, i) => _row(context, items[i], entries.elementAtOrNull(i), i,
+                      current: i == state.data?.queueIndex, playing: i == activeIndex),
                 );
               },
             ),
@@ -622,9 +631,10 @@ class _QueuePage extends StatelessWidget {
     );
   }
 
-  Widget _row(BuildContext context, MediaItem item, int index,
-      {required bool showArtwork, required bool current, required bool playing}) {
-    final player = AppServices.instance.player;
+  Widget _row(BuildContext context, MediaItem item, QueueEntry? entry, int index,
+      {required bool current, required bool playing}) {
+    final app = AppServices.instance;
+    final player = app.player;
     return Dismissible(
       key: ObjectKey(item),
       direction: DismissDirection.endToStart,
@@ -638,11 +648,11 @@ class _QueuePage extends StatelessWidget {
       child: TrackTile(
         dense: true,
         title: item.title,
-        subtitle: item.displaySubtitle ?? item.artist,
+        subtitle: entry == null ? null : app.trackDetails.subtitleFor(entry.item),
         number: index + 1,
         artUri: item.artUri,
         duration: item.duration,
-        showArtwork: showArtwork,
+        showArtwork: app.trackArtwork.value,
         playing: playing,
         // The current entry stays put even while playback is idle.
         action: current
@@ -652,12 +662,7 @@ class _QueuePage extends StatelessWidget {
                 child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
               ),
         onTap: () => player.skipToQueueItem(index),
-        onLongPress: () {
-          final entries = player.entries;
-          if (index < entries.length) {
-            showTrackInfo(context, entries[index].item, resource: entries[index].resource);
-          }
-        },
+        onLongPress: entry == null ? null : () => showTrackInfo(context, entry.item, resource: entry.resource),
       ),
     );
   }

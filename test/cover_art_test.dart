@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -663,6 +665,46 @@ void main() {
       await flushArtwork(tester);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   });
+
+  testWidgets('track and album artwork keeps all four corners and its aspect ratio', (tester) async {
+    const key = ValueKey('cover');
+    for (final (width, height) in [(640, 320), (320, 640), (640, 640)]) {
+      image = (await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+        final picture = recorder.endRecording();
+        final source = await picture.toImage(width, height).whenComplete(picture.dispose);
+        final data = await source.toByteData(format: ui.ImageByteFormat.png).whenComplete(source.dispose);
+        return Uint8List.sublistView(data!);
+      }))!;
+      final uri = url('/cover-$width-$height');
+      for (final art in [
+        CoverArt.track(uri, hasSubtitle: false),
+        CoverArt.track(uri, hasSubtitle: true),
+        CoverArt(uri, size: 160),
+      ]) {
+        await show(tester, RepaintBoundary(key: key, child: art));
+        await until(tester, () => decoded.evaluate().isNotEmpty);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
+        final bytes = (await tester.runAsync(() async {
+          final result = await boundary.toImage();
+          return result.toByteData().whenComplete(result.dispose);
+        }))!;
+        final side = art.size.toInt();
+        final x = width < height ? side ~/ 4 : 0;
+        final y = width > height ? side ~/ 4 : 0;
+        int alpha(int col, int row) => bytes.getUint8(4 * (row * side + col) + 3);
+        expect(boundary.size, Size.square(art.size));
+        for (final col in [x, side - x - 1]) {
+          for (final row in [y, side - y - 1]) {
+            expect(alpha(col, row), 255);
+          }
+        }
+        if (x > 0) expect(alpha(x - 1, side ~/ 2), 0);
+        if (y > 0) expect(alpha(side ~/ 2, y - 1), 0);
+      }
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   for (final status in <int?>[503, null]) {
     testWidgets('a stationary cover recovers after ${status ?? "a dropped connection"}', (tester) async {

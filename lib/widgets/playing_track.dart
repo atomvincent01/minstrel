@@ -227,7 +227,7 @@ class TrackTile extends StatelessWidget {
         height: _controlHeight,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           if (playing && !showArtwork)
-            const Padding(padding: EdgeInsets.only(right: 8), child: SizedBox.square(dimension: 24, child: PlayingBars())),
+            const Padding(padding: EdgeInsets.only(right: 8), child: PlayingBars()),
           Text(formatDuration(duration), style: theme.textTheme.bodySmall),
           action,
         ]),
@@ -288,11 +288,19 @@ class _PlayingBarsState extends State<PlayingBars> with SingleTickerProviderStat
   Widget build(BuildContext context) => Semantics(
     label: _phase.label,
     child: RepaintBoundary(
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: const Color(0xB8000000), borderRadius: BorderRadius.circular(4)),
-        child: Center(child: _controller.isAnimating
-            ? CustomPaint(size: const Size(18, 18), painter: _BarsPainter(_controller))
-            : Icon(_phase.icon, color: Colors.white, size: 20)),
+      // Shade just the indicator so rectangular covers keep their outline.
+      child: Center(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: const Color(0xB8000000), borderRadius: BorderRadius.circular(4)),
+          child: _controller.isAnimating
+              ? CustomPaint(size: const Size(18, 18), painter: _BarsPainter(_controller))
+              : Icon(_phase.icon, color: Colors.white, size: 20),
+        ),
       ),
     ),
   );

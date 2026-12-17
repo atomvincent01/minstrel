@@ -75,38 +75,44 @@ class _CoverArtState extends State<CoverArt> {
     final fallback = Container(
       width: size,
       height: size,
-      color: scheme.surfaceContainerHighest,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(size > 100 ? 12 : 4),
+      ),
       child: Icon(widget.placeholder, size: size * 0.5, color: scheme.onSurfaceVariant),
     );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size > 100 ? 12 : 4),
-      child: uri == null
-          ? fallback
-          : Image(
-              image: ResizeImage.resizeIfNeeded(
-                (size * MediaQuery.devicePixelRatioOf(context)).round(),
-                null,
-                ExactAssetImage(artworkCache.imageKey(uri), bundle: artworkCache),
-              ),
-              key: ValueKey(_retries),
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              errorBuilder: (_, error, _) {
-                _retryAfter(error);
-                return fallback;
-              },
-              frameBuilder: (_, child, frame, sync) =>
-                  sync || frame != null ? child : fallback,
-            ),
+    if (uri == null) return fallback;
+
+    // Reserve the same space while loading. Fit the whole cover at both
+    // decode and paint time, leaving the space around it transparent.
+    final pixels = (size * MediaQuery.devicePixelRatioOf(context)).round();
+    return Image(
+      image: ResizeImage(
+        ExactAssetImage(artworkCache.imageKey(uri), bundle: artworkCache),
+        width: pixels,
+        height: pixels,
+        policy: ResizeImagePolicy.fit,
+      ),
+      key: ValueKey(_retries),
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      errorBuilder: (_, error, _) {
+        _retryAfter(error);
+        return fallback;
+      },
+      frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : fallback,
     );
   }
 }
 
-String formatDuration(Duration? d) {
+/// Use [padTo] for a playback clock whose fields must not change width.
+String formatDuration(Duration? d, {Duration? padTo}) {
   if (d == null) return '';
-  final h = d.inHours;
-  final m = d.inMinutes.remainder(60);
+  final extent = padTo != null && padTo > d ? padTo : d;
+  final m = d.inMinutes.remainder(60).toString().padLeft(extent.inMinutes >= 10 ? 2 : 1, '0');
   final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-  return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$s' : '$m:$s';
+  if (extent.inHours == 0) return '$m:$s';
+  final h = d.inHours.toString().padLeft(extent.inHours.toString().length, '0');
+  return '$h:$m:$s';
 }
