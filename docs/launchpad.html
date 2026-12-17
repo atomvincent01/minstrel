@@ -113,6 +113,21 @@ docker logs launchpad          # shows the console's setup link</code></pre>
     log for the setup link. It follows <code>:latest</code>, so unRAID offers
     each release as an update.</p>
 
+  <h3 id="truenas">TrueNAS SCALE</h3>
+  <p>In <em>Apps → Discover Apps</em>, search for <strong>Minstrel
+    Launchpad</strong> (Community train) and install it. Leave
+    <em>Host Network</em> on: without it, media servers aren't found
+    automatically and have to be added by URL on the console. The catalog
+    app uses TrueNAS's own default ports, not the ones listed under
+    <a href="#ports">Ports</a>:</p>
+  <ul>
+    <li><strong>30670</strong>: the main service, the one to forward for direct access from outside (in place of 7443).</li>
+    <li><strong>30671</strong>: the console (in place of 7444). The app's <em>Console</em> button opens it.</li>
+    <li><strong>30672</strong>: the Subsonic bridge (in place of 7445).</li>
+  </ul>
+  <p>You can change them in the app's settings. Open the app's logs for the
+    setup link. TrueNAS offers each new release as an update.</p>
+
   <h2 id="binaries">Binaries</h2>
   <p>One static program with no dependencies, for Linux, FreeBSD, macOS and
     Windows. Download it from the
@@ -204,7 +219,7 @@ brew install ffmpeg          # macOS</code></pre>
   </div>
 
   <h2 id="ports">Ports</h2>
-  <p>The launchpad uses three ports. Only the first ever needs a router port forward, and only for direct access from outside.</p>
+  <p>The launchpad uses three ports. Only the first ever needs a router port forward, and only for direct access from outside. These are the defaults; the TrueNAS SCALE app uses 30670, 30671 and 30672 instead (see <a href="#truenas">TrueNAS SCALE</a>).</p>
   <table class="ports">
     <thead><tr><th>Port</th><th>What it's for</th><th>Reached from</th></tr></thead>
     <tbody>
