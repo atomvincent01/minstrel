@@ -13,6 +13,40 @@ class _Preferences with AppPreferences {
 }
 
 void main() {
+  test('a fresh install offers track details and playback controls without changing playback modes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = _Preferences(prefs);
+    await settings.applyFirstRunDefaults();
+    expect(settings.trackArtwork.value, isTrue);
+    expect(settings.trackDetails.enabled.value, isTrue);
+    expect(settings.trackDetails.selected.map((field) => field.label), ['Artist', 'Album']);
+    expect(settings.shuffleAndRepeat.value, isTrue);
+    expect(settings.playFromHereOnTap.value, isTrue);
+    expect(prefs.getKeys(), {'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap'});
+
+    await settings.trackArtwork.setEnabled(false);
+    await prefs.reload();
+    final restarted = _Preferences(prefs);
+    await restarted.applyFirstRunDefaults();
+    expect(restarted.trackArtwork.value, isFalse);
+    expect(restarted.trackDetails.enabled.value, isTrue);
+    expect(restarted.shuffleAndRepeat.value, isTrue);
+    expect(restarted.playFromHereOnTap.value, isTrue);
+  });
+
+  test('an upgrade preserves implicit settings even when only the automatic budget was saved', () async {
+    SharedPreferences.setMockInitialValues({'cacheBudget': 123456});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = _Preferences(prefs);
+    await settings.applyFirstRunDefaults();
+    expect(settings.trackArtwork.value, isFalse);
+    expect(settings.trackDetails.enabled.value, isFalse);
+    expect(settings.shuffleAndRepeat.value, isFalse);
+    expect(settings.playFromHereOnTap.value, isFalse);
+    expect(prefs.getKeys(), {'cacheBudget'});
+  });
+
   for (final tablet in [false, true]) {
     testWidgets('larger mini player defaults and saved choices on a ${tablet ? 'tablet' : 'phone'}', (tester) async {
       SharedPreferences.setMockInitialValues({});

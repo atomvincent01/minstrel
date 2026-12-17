@@ -53,6 +53,19 @@ mixin AppPreferences {
   late final preloadCellular = BoolPreference(prefs, 'preloadCellular');
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
 
+  /// Older installs already have a cache budget, even if the user never
+  /// touched a switch. Leave their implicit choices alone on upgrade.
+  Future<void> applyFirstRunDefaults() async {
+    if (prefs.getKeys().isNotEmpty) return;
+    for (final option in [trackArtwork, trackDetails.enabled, shuffleAndRepeat, playFromHereOnTap]) {
+      try {
+        await option.setEnabled(true);
+      } on Exception catch (error) {
+        debugPrint('Could not save a first-run setting: $error');
+      }
+    }
+  }
+
   static const _volumeOffKey = 'volumeOff';
 
   static void loadVolumeControls(SharedPreferences prefs) {
@@ -195,6 +208,7 @@ class AppServices with AppPreferences {
     final car = CarLibrary(
         MergedSource(RegistrySource(registry), carCache), PhonePlayer(player), PrefsHistory(prefs));
     instance = AppServices._(client, registry, player, prefs, await Homes.start(registry), car);
+    await instance.applyFirstRunDefaults();
     car.playFromHereOnTap = instance.playFromHereOnTap;
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
