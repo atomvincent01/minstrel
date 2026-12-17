@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
@@ -16,10 +17,11 @@ import 'queued_audio_source.dart';
 class LocalOutput implements Output {
   final AudioPlayer _player;
   final _states = BehaviorSubject<OutputState>.seeded(OutputState.idle);
-  late final StreamSubscription<void> _sub;
+  final _subscriptions = CompositeSubscription();
 
-  LocalOutput({AudioPlayer? player}) : _player = player ?? AudioPlayer() {
-    _sub = Rx.combineLatest4(
+  LocalOutput({AudioPlayer? player, AudioSession? session})
+      : _player = player ?? AudioPlayer(handleInterruptions: session == null) {
+    Rx.combineLatest4(
       _player.playerStateStream,
       _player.positionStream,
       _player.durationStream,
@@ -30,7 +32,7 @@ class LocalOutput implements Output {
         // A system pause can arrive between ticks. Use its actual offset
         // before the app is suspended, even if the decoder later goes idle.
         if (!ps.playing && ps.processingState == ProcessingState.ready && idx == _player.currentIndex) {
-          pos = _player.position;
+          pos = _resumePosition(_player.position);
           if (sameTrack && pos > Duration.zero) _position = pos;
         }
         return OutputState(
@@ -40,13 +42,56 @@ class LocalOutput implements Output {
               (ps.processingState == ProcessingState.idle && ps.playing && _canRecover)),
           completed: completed,
           index: idx ?? -1,
-          position: pos == Duration.zero && sameTrack && ps.processingState != ProcessingState.ready && !completed
+          position: pos == Duration.zero && sameTrack && !completed &&
+              (!ps.playing || ps.processingState != ProcessingState.ready)
               ? _position
               : pos,
           duration: dur,
         );
       },
-    ).listen(_publish, onError: _reportError);
+    ).listen(_publish, onError: _reportError).addTo(_subscriptions);
+    if (session != null) {
+      // Serialize the native pause and resume. A call can end while the
+      // decoder is still pausing. Route loss and user commands take priority.
+      session.interruptionEventStream.asyncMap(_interrupt).listen(null, onError: _reportError).addTo(_subscriptions);
+      session.becomingNoisyEventStream.asyncMap((_) => pause())
+          .listen(null, onError: _reportError).addTo(_subscriptions);
+    }
+  }
+
+  AudioSource? _interrupted;
+
+  /// Losing the car during a call must not start music on the handset.
+  void cancelAutoResume() {
+    if (_interrupted != null) _beginCommand();
+  }
+
+  Future<void> _interrupt(AudioInterruptionEvent event) async {
+    // Music uses system ducking. A navigation prompt does not interrupt playback.
+    if (event.type == AudioInterruptionType.duck) return;
+    final source = _player.sequenceState.currentSource;
+    if (event.begin) {
+      // iOS only tells us whether to resume at the end. On Android,
+      // unknown means permanent loss of audio focus.
+      final transient = event.type == AudioInterruptionType.pause || defaultTargetPlatform == TargetPlatform.iOS;
+      if (!transient) cancelAutoResume();
+      if (!_player.playing || _finished || _player.processingState == ProcessingState.completed) return;
+      final paused = pause();
+      if (transient) _interrupted = source;
+      await paused;
+    } else {
+      try {
+        if (event.type == AudioInterruptionType.pause && _interrupted != null && _interrupted == source &&
+            !_player.playing && _player.processingState != ProcessingState.completed) {
+          // Keep the new Play command cancellable while it reopens the queue.
+          final resumed = play();
+          _interrupted = source;
+          await resumed;
+        }
+      } finally {
+        _interrupted = null;
+      }
+    }
   }
 
   /// Null until the current track's source is known.
@@ -179,7 +224,7 @@ class LocalOutput implements Output {
   OutputState get state => _states.value;
 
   // just_audio keeps playing true across network errors, including idle.
-  // Its interruption handler, like a user pause, turns it off.
+  // An interruption, like a user pause, turns it off.
   bool get _canRecover {
     final source = _player.sequenceState.currentSource;
     return preloadClient != null && source is QueuedAudioSource && !source.blocked;
@@ -195,6 +240,7 @@ class LocalOutput implements Output {
   int _command = 0;
 
   int _beginCommand() {
+    _interrupted = null;
     _cancelRecovery();
     _finished = false;
     return ++_command;
@@ -206,20 +252,25 @@ class LocalOutput implements Output {
     _delay = _grace;
   }
 
-  void _watchProgress() {
-    if (!_player.playing || _player.processingState == ProcessingState.completed || !_canRecover) {
-      _cancelRecovery();
-      return;
-    }
-    final source = _player.sequenceState.currentSource;
+  Duration _resumePosition(Duration now) {
     // The seek-bar clock can run past the buffer. After a seek or resume
     // the reported buffer can itself lag behind the decoder's last sample.
     final event = _player.playbackEvent;
     final buffered = event.bufferedPosition;
-    final now = _player.position;
     final ready = event.processingState == ProcessingState.ready;
     final limit = buffered < event.updatePosition ? event.updatePosition : buffered;
-    final position = ready && buffered > Duration.zero && now > limit ? limit : now;
+    return ready && buffered > Duration.zero && now > limit ? limit : now;
+  }
+
+  void _watchProgress() {
+    if (!_player.playing || _player.processingState == ProcessingState.completed) {
+      _cancelRecovery();
+      return;
+    }
+    final source = _player.sequenceState.currentSource;
+    final ready = _player.processingState == ProcessingState.ready;
+    final now = _player.position;
+    final position = _resumePosition(now);
     // A failed reload may report zero. Only progress or an explicit
     // change of track/position should move the resume point.
     final changed = source != _track;
@@ -232,7 +283,24 @@ class LocalOutput implements Output {
       _track = source;
       _position = position;
     }
-    _stall ??= Timer(_starting ? _startupGrace : _delay, _recover);
+    // Let the native player advance first. Direct sources only need the
+    // end-of-track fallback, never a network retry.
+    if (_atEnd) {
+      _stall ??= Timer(_grace, _recover);
+    } else if (_canRecover) {
+      _stall ??= Timer(_starting ? _startupGrace : _delay, _recover);
+    } else {
+      _cancelRecovery();
+    }
+  }
+
+  bool get _atEnd {
+    final event = _player.playbackEvent;
+    final duration = event.duration;
+    return event.currentIndex == _player.currentIndex &&
+        (event.processingState == ProcessingState.ready || event.processingState == ProcessingState.buffering) &&
+        duration != null && duration > Duration.zero && _position >= duration && _player.position >= duration &&
+        (event.updatePosition >= duration || event.bufferedPosition >= duration);
   }
 
   Future<void> _recover() async {
@@ -240,14 +308,8 @@ class LocalOutput implements Output {
     _watchProgress();
     if (_stall != timer) return;
     try {
-      // Give native gapless playback the entire stall deadline. Once the
-      // track is exhausted, reopening it at EOF can replay its last samples.
-      final event = _player.playbackEvent;
-      final duration = event.duration;
-      if (event.currentIndex == _player.currentIndex &&
-          (event.processingState == ProcessingState.ready || event.processingState == ProcessingState.buffering) &&
-          duration != null && duration > Duration.zero && _position >= duration && _player.position >= duration &&
-          (event.updatePosition >= duration || event.bufferedPosition >= duration)) {
+      // Reopening an exhausted track at EOF can replay its last samples.
+      if (_atEnd) {
         final next = _player.nextIndex;
         if (next != null) {
           await skipTo(next);
@@ -371,13 +433,14 @@ class LocalOutput implements Output {
     final source = _player.sequenceState.currentSource;
     final completed = _finished || _player.processingState == ProcessingState.completed;
     final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
-    if (!completed && (cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
+    final known = _track != null && _track == source;
+    final reset = !_player.playing && known && _position > Duration.zero && _player.position == Duration.zero;
+    if (!completed && (reset || cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
         (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty))) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
       // home). The player may still count itself as playing, which makes
       // play() do nothing, so load the queue again where it was.
-      final known = _track != null && _track == source;
       return _replace(_player.currentIndex ?? 0, known ? _position : _player.position, play: true);
     }
     final command = _beginCommand();
@@ -433,7 +496,7 @@ class LocalOutput implements Output {
   @override
   Future<void> dispose() async {
     _beginCommand();
-    await _sub.cancel();
+    await _subscriptions.cancel();
     await _player.dispose();
     await _states.close();
     playingFromCache.dispose();

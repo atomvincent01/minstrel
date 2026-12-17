@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,6 +14,21 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'library_fixtures.dart';
+
+class _Session extends Fake implements AudioSession {
+  @override
+  final PublishSubject<AudioInterruptionEvent> interruptionEventStream = PublishSubject();
+  @override
+  final PublishSubject<void> becomingNoisyEventStream = PublishSubject();
+
+  _Session() {
+    addTearDown(interruptionEventStream.close);
+    addTearDown(becomingNoisyEventStream.close);
+  }
+
+  void interrupt(bool begin, AudioInterruptionType type) =>
+      interruptionEventStream.add(AudioInterruptionEvent(begin, type));
+}
 
 class _Reserve extends Fake implements CacheFetcher {
   @override
@@ -124,11 +141,21 @@ void main() {
       QueueEntry(item, item.resources.first),
   ];
 
+  Future<Uri> cachedTrack(WidgetTester tester) async {
+    final file = (await tester.runAsync(() async {
+      final dir = await Directory.systemTemp.createTemp('decoder-');
+      return File('${dir.path}/track.flac').writeAsBytes([0, 1, 2]);
+    }))!;
+    addTearDown(() => file.parent.delete(recursive: true));
+    return file.uri;
+  }
+
   Future<(_Player, LocalOutput)> start(WidgetTester tester,
-      {int index = 1, bool preload = true, bool loading = false, http.Client? client}) async {
+      {int index = 1, bool preload = true, bool loading = false, http.Client? client,
+      AudioSession? session, Uri? cached}) async {
     final player = _Player();
-    final output = LocalOutput(player: player)
-      ..sourceFor = ((entry) => entry.resource)
+    final output = LocalOutput(player: player, session: session)
+      ..sourceFor = ((entry) => cached == null ? entry.resource : entry.resource.withUri(cached))
       ..preloadClient = preload ? client ?? MockClient((_) async => throw StateError('Unexpected HTTP request')) : null;
     await output.load(entries, index, position: loading ? resume : Duration.zero);
     await tester.pump();
@@ -138,6 +165,179 @@ void main() {
     }
     player.loads.clear();
     return (player, output);
+  }
+
+  const mobile = TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android});
+  for (final preload in [false, true]) {
+    testWidgets('a call resumes once at the last playable sample with preload $preload', (tester) async {
+      final session = _Session();
+      final (player, output) = await start(tester, session: session, preload: preload);
+      final tail = player.duration! - const Duration(milliseconds: 200);
+      player.nextIndex = 0;
+      player.bufferedPosition = tail;
+      player.nativePosition = tail;
+      player.report(ProcessingState.ready, at: player.duration);
+      await tester.pump();
+      final ios = defaultTargetPlatform == TargetPlatform.iOS;
+      session.interrupt(true, ios ? AudioInterruptionType.unknown : AudioInterruptionType.pause);
+      await tester.pump();
+      expect(player.playing, isFalse);
+      player.report(preload ? ProcessingState.idle : ProcessingState.ready, at: Duration.zero);
+      await tester.pump(const Duration(minutes: 2));
+      expect(output.state.position, tail);
+      expect(player.loads, isEmpty);
+      session.interrupt(false, AudioInterruptionType.pause);
+      session.interrupt(false, AudioInterruptionType.pause);
+      await tester.pump();
+      expect(player.loads.single, (1, tail));
+      expect(player.plays, 2);
+      await tester.runAsync(output.dispose);
+      expect(session.interruptionEventStream.hasListener, isFalse);
+      expect(session.becomingNoisyEventStream.hasListener, isFalse);
+    }, variant: mobile);
+  }
+
+  testWidgets('two calls during cached playback preserve the offset and advance once at EOF', (tester) async {
+    final session = _Session();
+    final (player, output) = await start(tester, session: session, index: 0, cached: await cachedTrack(tester));
+    player.nextIndex = 1;
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
+    Future<void> readCachedByte(int offset) async {
+      final source = player.sequenceState.currentSource as QueuedAudioSource;
+      final data = await tester.runAsync(() async {
+        final response = await source.request(offset, offset + 1);
+        return response.stream.expand((bytes) => bytes).toList();
+      });
+      expect(data, [offset]);
+      expect(output.playingFromCache.value, isTrue);
+    }
+
+    try {
+      await readCachedByte(0);
+      session.interrupt(true, AudioInterruptionType.unknown);
+      await tester.pump();
+      player.report(ProcessingState.ready, at: Duration.zero);
+      session.interrupt(false, AudioInterruptionType.unknown);
+      await tester.pump();
+      expect(player.playing, isFalse);
+      expect(output.state.position, resume);
+      await output.play();
+      await tester.pump();
+      expect(player.loads.single, (0, resume));
+      await readCachedByte(1);
+
+      const later = Duration(minutes: 3);
+      player.report(ProcessingState.ready, at: later);
+      await tester.pump();
+      session.interrupt(true, ios ? AudioInterruptionType.unknown : AudioInterruptionType.pause);
+      await tester.pump();
+      player.report(ProcessingState.idle, at: Duration.zero);
+      session.interrupt(false, AudioInterruptionType.pause);
+      await tester.pump();
+      expect(player.playing, isTrue);
+      expect(player.loads.last, (0, later));
+      await readCachedByte(2);
+
+      player.bufferedPosition = player.duration!;
+      player.report(ProcessingState.ready, at: player.duration);
+      await tester.pump();
+      await tester.pump(grace);
+      expect(player.currentIndex, 1);
+      expect(player.position, Duration.zero);
+      expect(player.loads, [(0, resume), (0, later)]);
+    } finally {
+      await tester.runAsync(output.dispose);
+    }
+  }, variant: mobile);
+
+  testWidgets('a direct track after a call advances only when the native player reaches the end', (tester) async {
+    final session = _Session();
+    final (player, output) = await start(tester, session: session, preload: false, index: 0);
+    player.nextIndex = 1;
+    session.interrupt(true, AudioInterruptionType.pause);
+    session.interrupt(false, AudioInterruptionType.pause);
+    await tester.pump();
+    expect(player.playing, isTrue);
+    player.bufferedPosition = player.duration! - const Duration(milliseconds: 200);
+    player.nativePosition = player.bufferedPosition;
+    player.report(ProcessingState.ready, at: player.duration);
+    await tester.pump();
+    await tester.pump(grace);
+    expect(player.currentIndex, 0);
+    player.bufferedPosition = player.duration!;
+    player.report(ProcessingState.ready);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 7));
+    expect(player.currentIndex, 0);
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.currentIndex, 1);
+    expect(player.position, Duration.zero);
+    expect(player.loads, isEmpty);
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('disconnect while reopening an interrupted queue cancels the pending start', (tester) async {
+    final session = _Session();
+    final (player, output) = await start(tester, session: session);
+    session.interrupt(true, AudioInterruptionType.pause);
+    await tester.pump();
+    final pending = player.pending = Completer<Duration?>();
+    player.report(ProcessingState.idle, at: Duration.zero);
+    session.interrupt(false, AudioInterruptionType.pause);
+    await tester.pump();
+    expect(player.loads.single, (1, resume));
+    output.cancelAutoResume();
+    pending.complete(null);
+    await tester.pump();
+    expect(player.playing, isFalse);
+    expect(player.plays, 1);
+    await tester.runAsync(output.dispose);
+  });
+
+  testWidgets('iOS without shouldResume waits for Play and keeps the offset through a decoder reset', (tester) async {
+    final session = _Session();
+    final (player, output) = await start(tester, session: session, preload: false);
+    session.interrupt(true, AudioInterruptionType.unknown);
+    await tester.pump();
+    player.report(ProcessingState.ready, at: Duration.zero);
+    session.interrupt(false, AudioInterruptionType.unknown);
+    session.interrupt(false, AudioInterruptionType.pause);
+    await tester.pump();
+    expect(player.playing, isFalse);
+    expect(output.state.position, resume);
+    await output.play();
+    expect(player.loads.single, (1, resume));
+    await tester.runAsync(output.dispose);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  for (final action in ['already paused', 'pause', 'stop', 'disconnect', 'unplug', 'permanent loss', 'skip']) {
+    testWidgets('a focus gain cannot override $action', (tester) async {
+      final session = _Session();
+      final (player, output) = await start(tester, session: session);
+      session.interrupt(true, AudioInterruptionType.duck);
+      session.interrupt(false, AudioInterruptionType.duck);
+      await tester.pump();
+      expect(player.playing, isTrue);
+      if (action == 'already paused') await output.pause();
+      session.interrupt(true, AudioInterruptionType.pause);
+      await tester.pump();
+      expect(player.playing, isFalse);
+      switch (action) {
+        case 'pause': await output.pause();
+        case 'stop': await output.stop();
+        case 'disconnect': output.cancelAutoResume();
+        case 'unplug': session.becomingNoisyEventStream.add(null);
+        case 'permanent loss': session.interrupt(true, AudioInterruptionType.unknown);
+        case 'skip': await output.skipTo(0);
+      }
+      await tester.pump();
+      session.interrupt(false, AudioInterruptionType.pause);
+      await tester.pump();
+      expect(player.playing, isFalse);
+      expect(player.plays, 1);
+      expect(player.loads, isEmpty);
+      await tester.runAsync(output.dispose);
+    }, variant: const TargetPlatformVariant({TargetPlatform.android}));
   }
 
   testWidgets('reserve follows playback even when the preload window is unchanged', (tester) async {
@@ -337,12 +537,9 @@ void main() {
     final player = _Player();
     final output = LocalOutput(player: player)
       ..preloadClient = MockClient((_) => throw StateError('Unexpected HTTP request'));
-    final file = await tester.runAsync(() async {
-      final dir = await Directory.systemTemp.createTemp('decoder-');
-      return File('${dir.path}/bad.flac').writeAsBytes([0, 0, 0]);
-    });
+    final cached = await cachedTrack(tester);
     try {
-      output.sourceFor = (entry) => entry.resource.withUri(file!.uri);
+      output.sourceFor = (entry) => entry.resource.withUri(cached);
       await output.load(entries, 1);
       await tester.pump();
       final current = player.audioSources.last as QueuedAudioSource;
@@ -354,7 +551,6 @@ void main() {
       expect(output.state.error, 'Track unavailable');
     } finally {
       await tester.runAsync(output.dispose);
-      await tester.runAsync(() => file!.parent.delete(recursive: true));
     }
   });
 

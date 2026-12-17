@@ -24,6 +24,7 @@ import 'car/carplay.dart';
 import 'demo/demo_music.dart';
 import 'homes.dart';
 import 'playback/audio_handler.dart';
+import 'playback/local_output.dart';
 import 'playback/output.dart';
 import 'playback/queue_file.dart';
 import 'playback/relay.dart';
@@ -157,9 +158,10 @@ class AppServices with AppPreferences {
     final client = http.Client();
     // Music playback: keeps playing in the background and with the screen
     // locked, and shows Now Playing controls.
-    await (await AudioSession.instance).configure(const AudioSessionConfiguration.music());
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
     final player = await AudioService.init(
-      builder: MinstrelAudioHandler.new,
+      builder: () => MinstrelAudioHandler(localOutput: LocalOutput(session: session)),
       artworkFile: artworkFile,
       queueArtwork: Platform.isAndroid ? carArt : null,
       config: const AudioServiceConfig(

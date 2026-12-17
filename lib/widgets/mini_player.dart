@@ -9,36 +9,48 @@ import 'scrolling_text.dart';
 
 /// Keep the current list in place even if its viewport grows while covered.
 Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
-    {bool Function()? sameList, Future<void> Function()? reloadPages}) async {
+    {bool Function()? sameList}) async {
   final controller = PrimaryScrollController.maybeOf(context);
   final original = controller?.positions.singleOrNull;
   final offset = original?.pixels;
+  final navigator = Navigator.of(context);
   final route = MaterialPageRoute<void>(builder: (_) => page);
-  await Navigator.push(context, route);
-  if (controller == null || offset == null) return;
+  final popped = navigator.push(route);
+  if (controller == null || offset == null) return popped;
 
-  // A breadcrumb can pop several pages and a new search can replace the list.
-  bool current() => context.mounted && ModalRoute.isCurrentOf(context) == true &&
-      (sameList?.call() ?? controller.positions.contains(original));
-  bool restore() {
+  // Restore before the first frame of the reverse transition. An interactive
+  // Back gesture reveals the previous page even before the pop is committed.
+  final gesture = navigator.userGestureInProgressNotifier;
+  void restore({bool settled = false}) {
+    if (!context.mounted || !(sameList?.call() ?? controller.positions.contains(original))) return;
     final position = controller.positions.singleOrNull;
-    if (position == null || !position.hasContentDimensions) return false;
-    final target = offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+    if (position == null || !position.hasContentDimensions) return;
+    // A covered list can still report the old viewport. Let the incoming
+    // layout apply the new scroll bounds before clamping the saved offset.
+    final target = settled ? offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble() : offset;
     if (position.pixels != target) position.jumpTo(target);
-    return offset <= position.maxScrollExtent;
   }
 
-  // Restore as soon as the list is visible. A pop starts the reverse
-  // transition, but the viewport can still change and clamp the offset.
-  await WidgetsBinding.instance.endOfFrame;
-  if (current()) restore();
+  void preview() {
+    if (gesture.value && route.isCurrent) restore();
+  }
+
+  void onTransition(AnimationStatus status) {
+    if (status == AnimationStatus.reverse) restore();
+  }
+
+  final animation = route.animation!;
+  gesture.addListener(preview);
+  animation.addStatusListener(onTransition);
+  try {
+    await popped;
+  } finally {
+    gesture.removeListener(preview);
+    animation.removeStatusListener(onTransition);
+  }
   await route.completed;
-  if (!current() || restore() || reloadPages == null) return;
-  // A refresh can leave only the first page. Move to its end before loading
-  // the missing rows so the lazy list can update its estimated scroll range.
-  await reloadPages();
-  await WidgetsBinding.instance.endOfFrame;
-  if (current()) restore();
+  // A resize or a change to the mini player can alter the available range.
+  if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(settled: true);
 }
 
 /// Compact player shown under every page while something is queued.
@@ -86,6 +98,7 @@ class MiniPlayer extends StatelessWidget {
     final open = onOpen ?? push;
     return StreamBuilder<MediaItem?>(
       stream: player.mediaItem,
+      initialData: player.mediaItem.value,
       builder: (context, snap) {
         final item = snap.data;
         if (item == null) return const SizedBox.shrink();

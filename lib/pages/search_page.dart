@@ -70,11 +70,8 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _open(DidlContainer c) => Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-            builder: (_) => BrowsePage.forContainer(server: widget.server, container: c)),
-      );
+  void _open(DidlContainer c) =>
+      pushKeepingScrollPosition(context, BrowsePage.forContainer(server: widget.server, container: c));
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(

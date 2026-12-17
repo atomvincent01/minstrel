@@ -65,6 +65,7 @@ class _BrowsePageState extends State<BrowsePage> {
   /// The page being fetched, which callers wait for rather than start
   /// another.
   Future<void>? _loading;
+  bool _refreshPending = false;
   bool _done = false;
   Object? _error;
 
@@ -83,7 +84,7 @@ class _BrowsePageState extends State<BrowsePage> {
 
   void _watchPlaylist() {
     _playlist = widget.playlist;
-    _playlistChanges = widget.server.changesToPlaylistFolder(widget.containerId).listen((_) => _reload());
+    _playlistChanges = widget.server.changesToPlaylistFolder(widget.containerId).listen((_) => _loadMore(refresh: true));
   }
 
   @override
@@ -92,7 +93,10 @@ class _BrowsePageState extends State<BrowsePage> {
     if (widget.server != oldWidget.server || widget.containerId != oldWidget.containerId) {
       _playlistChanges.cancel();
       _watchPlaylist();
-      _reload();
+      _clearRows();
+      _done = false;
+      _error = null;
+      _loadMore(refresh: true);
     }
   }
 
@@ -111,8 +115,8 @@ class _BrowsePageState extends State<BrowsePage> {
     if (text != null && text.isNotEmpty) unawaited(_loadPages());
   }
 
-  Future<void> _loadPages({int? limit}) async {
-    while (!_done && _error == null && mounted && (limit == null || _objects.length < limit)) {
+  Future<void> _loadPages() async {
+    while (mounted && (_loading != null || (!_done && _error == null))) {
       await _loadMore();
     }
   }
@@ -139,44 +143,62 @@ class _BrowsePageState extends State<BrowsePage> {
     }).toList();
   }
 
-  Future<void> _reload() async {
-    await _loading;
-    if (!mounted) return;
-    setState(() {
-      _objects.clear();
-      _playlistSiblings.clear();
-      _done = false;
-      _error = null;
-    });
-    await _loadMore();
+  void _clearRows() {
+    _objects.clear();
+    _playlistSiblings.clear();
   }
 
-  /// Fetches the next page. While one is on its way this returns it, so
-  /// [_loadPages] waits for it instead of spinning.
-  Future<void> _loadMore() {
-    if (_done) return Future.value();
-    return _loading ??= _fetchPage().whenComplete(() {
+  /// Share the pending request with filters and playback. A playlist edit
+  /// during paging must start again at page zero before those callers resume.
+  Future<void> _loadMore({bool refresh = false}) {
+    final loading = _loading;
+    if (loading != null) {
+      if (refresh) _refreshPending = true;
+      return loading;
+    }
+    if (_done && !refresh) return Future.value();
+    return _loading = _fetchPage(refresh).whenComplete(() async {
       _loading = null;
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (_refreshPending) {
+        _refreshPending = false;
+        await _loadMore(refresh: true);
+      } else {
+        setState(() {});
+      }
     });
   }
 
-  Future<void> _fetchPage() async {
+  Future<void> _fetchPage(bool refresh) async {
+    // A playlist edit can refresh a folder while its child is open. Keep
+    // the old rows until the entire previously loaded range is ready.
+    final source = widget;
+    bool current() => mounted && widget.server == source.server && widget.containerId == source.containerId;
+    final rows = <DidlObject>[];
+    var done = false;
     try {
-      final start = _objects.length;
-      final page = await widget.server.contentDirectory
-          .browse(widget.containerId, start: start, count: _pageSize);
-      _objects.addAll(page.objects);
-      for (final o in page.objects) {
-        final resource = o.playlistResource;
-        if (resource != null && o.parentId.isNotEmpty) {
-          (_playlistSiblings[(o.parentId, resource.uri)] ??= []).add(o);
-        }
-      }
-      _done = page.nextStart(start) == null;
+      do {
+        final start = refresh ? rows.length : _objects.length;
+        final page = await source.server.contentDirectory
+            .browse(source.containerId, start: start, count: _pageSize);
+        if (!current()) return;
+        rows.addAll(page.objects);
+        done = page.nextStart(start) == null;
+      } while (refresh && !done && rows.length < _objects.length);
+      _done = done;
       _error = null;
     } on Object catch (e) {
+      if (!current()) return;
+      _done = false;
       _error = e;
+    }
+    if (refresh) _clearRows();
+    _objects.addAll(rows);
+    for (final o in rows) {
+      final resource = o.playlistResource;
+      if (resource != null && o.parentId.isNotEmpty) {
+        (_playlistSiblings[(o.parentId, resource.uri)] ??= []).add(o);
+      }
     }
   }
 
@@ -260,10 +282,8 @@ class _BrowsePageState extends State<BrowsePage> {
     final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
     final showHeader = isLeaf && headerArt != null;
-    final loaded = _objects.length;
     final listId = _listId;
-    void open(Widget page) => pushKeepingScrollPosition(context, page,
-        sameList: () => _listId == listId, reloadPages: () => _loadPages(limit: loaded));
+    void open(Widget page) => pushKeepingScrollPosition(context, page, sameList: () => _listId == listId);
 
     return Scaffold(
       appBar: AppBar(
@@ -279,7 +299,7 @@ class _BrowsePageState extends State<BrowsePage> {
             IconButton(tooltip: 'Close filter', icon: const Icon(Icons.close), onPressed: () => _setFilter(null))
           else if (_objects.length > 12 || !_done)
             IconButton(tooltip: 'Filter', icon: const Icon(Icons.filter_list), onPressed: () => _setFilter('')),
-          if (!filtering) _SearchButton(server: widget.server),
+          if (!filtering) _SearchButton(server: widget.server, onOpen: open),
           const OutputButton(),
           if (hasItems && !filtering)
             IconButton(
@@ -571,8 +591,9 @@ class _TitleBar extends StatelessWidget {
 
 class _SearchButton extends StatefulWidget {
   final MediaServer server;
+  final ValueChanged<Widget> onOpen;
 
-  const _SearchButton({required this.server});
+  const _SearchButton({required this.server, required this.onOpen});
 
   @override
   State<_SearchButton> createState() => _SearchButtonState();
@@ -589,8 +610,7 @@ class _SearchButtonState extends State<_SearchButton> {
             : IconButton(
                 tooltip: 'Search ${widget.server.name}',
                 icon: const Icon(Icons.search),
-                onPressed: () => Navigator.push(context,
-                    MaterialPageRoute<void>(builder: (_) => SearchPage(server: widget.server))),
+                onPressed: () => widget.onOpen(SearchPage(server: widget.server)),
               ),
       );
 }

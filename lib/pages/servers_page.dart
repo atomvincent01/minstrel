@@ -92,6 +92,9 @@ class _ServersPageState extends State<ServersPage> {
     final servers = _app.registry.servers;
     final manual = _app.manualDevices.toSet();
     final homes = _app.homes.homes;
+    void open(Widget page) => pushKeepingScrollPosition(context, page);
+    void offline() => open(const OfflinePage());
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Minstrel'),
@@ -99,8 +102,7 @@ class _ServersPageState extends State<ServersPage> {
           IconButton(
             tooltip: 'Add home',
             icon: const Icon(Icons.add_home),
-            onPressed: () => Navigator.push(
-                context, MaterialPageRoute<void>(builder: (_) => const AddHomePage())),
+            onPressed: () => open(const AddHomePage()),
           ),
           IconButton(
             tooltip: 'Add server by address',
@@ -118,8 +120,7 @@ class _ServersPageState extends State<ServersPage> {
           IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings),
-            onPressed: () => Navigator.push(
-                context, MaterialPageRoute<void>(builder: (_) => const SettingsPage())),
+            onPressed: () => open(const SettingsPage()),
           ),
         ],
       ),
@@ -144,8 +145,7 @@ class _ServersPageState extends State<ServersPage> {
                     ? _app.cache.enabled ? 'Nothing kept yet' : 'Turned off'
                     : '${_app.cache.entries.length} tracks · '
                         '${formatBytes(_app.cache.bytes)}'),
-                onTap: () => Navigator.push(
-                    context, MaterialPageRoute(builder: (_) => const OfflinePage())),
+                onTap: offline,
               ),
             ),
             if (servers.isEmpty)
@@ -165,7 +165,7 @@ class _ServersPageState extends State<ServersPage> {
               ),
             ListenableBuilder(
               listenable: _app.demoAlways,
-              builder: (context, _) => _app.offersDemo ? const _DemoOffer() : const SizedBox.shrink(),
+              builder: (context, _) => _app.offersDemo ? _DemoOffer(offline) : const SizedBox.shrink(),
             ),
             for (final s in servers)
               ListTile(
@@ -184,12 +184,7 @@ class _ServersPageState extends State<ServersPage> {
                           setState(() {});
                         })
                     : null,
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => BrowsePage(server: s, containerId: '0', title: s.name),
-                  ),
-                ),
+                onTap: () => open(BrowsePage(server: s, containerId: '0', title: s.name)),
               ),
             const _Header('Play on'),
             _OutputTile(id: 'local', name: 'This device', icon: Icons.smartphone),
@@ -216,7 +211,9 @@ class _ServersPageState extends State<ServersPage> {
 /// download while it runs. The tracks land in the cache, so once they are
 /// held this points there rather than offering them again.
 class _DemoOffer extends StatelessWidget {
-  const _DemoOffer();
+  final VoidCallback open;
+
+  const _DemoOffer(this.open);
 
   @override
   Widget build(BuildContext context) {
@@ -229,7 +226,6 @@ class _DemoOffer extends StatelessWidget {
         final held = DemoMusic.heldIn(app.cache);
         final waiting = app.cacheFetcher.wanted.where((w) => DemoMusic.isDemo(w.key)).length;
         final theme = Theme.of(context);
-        void open() => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const OfflinePage()));
         return Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: switch ((held, waiting)) {

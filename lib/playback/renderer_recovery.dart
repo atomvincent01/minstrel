@@ -105,6 +105,7 @@ class RendererRecovery {
     } else if (player.output.isLocal) {
       // The car scene can disconnect before the system pauses the audio.
       // Keep the phone's place without forcing a pause or a new handoff.
+      player.localOutput.cancelAutoResume();
       if (player.entries.isNotEmpty) player.saveNow();
       if (player.pendingRenderer.value != null) return;
       if (_network == null) player.restoreOutput(_choice(_homeOutput)?.id);

@@ -205,15 +205,15 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
             setState(() => _dragging = null);
           },
         );
-        final time = Text(formatDuration(elapsed));
+        // Tabular digits stop 1 and 8 from moving the colons or the slider.
+        const clock = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+        final duration = widget.duration;
+        final time = Text(formatDuration(elapsed, padTo: duration), style: clock, textDirection: TextDirection.ltr);
+        final remaining = duration != null && duration > Duration.zero
+            ? Text('-${formatDuration(duration - elapsed, padTo: duration)}', style: clock, textDirection: TextDirection.ltr)
+            : const SizedBox.shrink();
         if (widget.compact && max > 0) {
-          return Row(
-            children: [
-              time,
-              Expanded(child: slider),
-              Text('-${formatDuration(widget.duration! - elapsed)}'),
-            ],
-          );
+          return Row(children: [time, Expanded(child: slider), remaining]);
         }
         return Column(
           children: [
@@ -222,7 +222,7 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [time, Text(formatDuration(widget.duration))],
+                children: [time, remaining],
               ),
             ),
           ],
@@ -375,7 +375,11 @@ class _VolumeControl extends StatelessWidget {
       return MenuAnchor(
         onOpen: onOpen,
         menuChildren: [
-          SizedBox(width: 48, height: 168, child: RotatedBox(quarterTurns: 3, child: slider)),
+          SizedBox(
+            width: 48,
+            height: math.min(360.0, MediaQuery.sizeOf(context).height * 0.65),
+            child: RotatedBox(quarterTurns: 3, child: slider),
+          ),
         ],
         builder: (context, controller, _) => PlayerShortcut(
           onPressed: controller.isOpen ? controller.close : controller.open,
@@ -498,6 +502,7 @@ class _VolumeState extends State<_Volume> {
       final unity = out.unity;
       Widget slider = Slider(
         value: value,
+        allowedInteraction: widget.compact ? SliderInteraction.slideOnly : null,
         onChanged: (v) => out.setVolume(out.fromSlider(v)),
       );
       if (unity != null) {
@@ -561,6 +566,7 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
       value: _volume!.clamp(0, 1),
       slider: Slider(
         value: _volume!.clamp(0, 1),
+        allowedInteraction: widget.compact ? SliderInteraction.slideOnly : null,
         onChangeStart: (_) => _dragging = true,
         onChanged: (v) {
           setState(() => _volume = v);
@@ -568,7 +574,9 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
         },
         onChangeEnd: (v) {
           _dragging = false;
-          SystemVolume.set(v);
+          // The popup already sent each drag update. Lifting a finger
+          // after a tap must never write the volume back to the device.
+          if (!widget.compact) SystemVolume.set(v);
         },
       ),
     );

@@ -81,6 +81,9 @@ class _Phone extends _Output implements LocalOutput {
   _Phone({this.updates}) : super('local');
 
   final StreamController<OutputState>? updates;
+  bool resumeCancelled = false;
+  @override
+  void cancelAutoResume() => resumeCancelled = true;
   @override
   Stream<OutputState> get states => updates?.stream ?? super.states;
 
@@ -926,6 +929,7 @@ void main() {
       await tester.pump();
       expect(saved.single.position, before);
       expect(phone.state.playing, isTrue);
+      expect(phone.resumeCancelled, isTrue);
 
       // A route change pauses the native player without a handler command.
       const paused = Duration(milliseconds: 81535);
