@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- The QR scanner's camera plugin asks for the microphone too; scanning never records. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove"/>
     <application
         android:label="Minstrel"
         android:name=".MinstrelApplication"
@@ -64,6 +66,8 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- A disabled Play Services hook from image_picker, which comes with the QR scanner. -->
+        <service android:name="com.google.android.gms.metadata.ModuleDependencies" tools:node="remove"/>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

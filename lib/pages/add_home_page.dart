@@ -4,7 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:flutter_zxing/scanner.dart';
 
 import '../app_services.dart';
 import '../homes.dart';
@@ -21,6 +21,8 @@ class AddHomePage extends StatefulWidget {
 class _AddHomePageState extends State<AddHomePage> {
   final _link = TextEditingController();
   final _deviceName = TextEditingController(text: Homes.deviceName);
+  // zxing-cpp rather than ML Kit: no Google libraries, so F-Droid can build it.
+  final _scanner = ScannerController(formats: {BarcodeFormat.qrCode}, scanWindow: const ScanWindow.full());
   PairingInvitation? _invitation;
   bool _pairing = false;
   String? _error;
@@ -29,6 +31,7 @@ class _AddHomePageState extends State<AddHomePage> {
   void dispose() {
     _link.dispose();
     _deviceName.dispose();
+    _scanner.dispose();
     super.dispose();
   }
 
@@ -104,11 +107,12 @@ class _AddHomePageState extends State<AddHomePage> {
               borderRadius: BorderRadius.circular(12),
               child: AspectRatio(
                 aspectRatio: 1,
-                child: MobileScanner(
+                child: BarcodeScanner(
+                  controller: _scanner,
                   onDetect: (capture) {
                     for (final code in capture.barcodes) {
-                      final v = code.rawValue;
-                      if (v != null && PairingInvitation.parse(v) != null) {
+                      final v = code.text;
+                      if (PairingInvitation.parse(v) != null) {
                         _use(v);
                         return;
                       }
