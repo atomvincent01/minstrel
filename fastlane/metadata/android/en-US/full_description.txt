@@ -1,0 +1,15 @@
+<p>Minstrel plays the music library on your own NAS or home server: on the phone, on network players around the house, and in Android Auto. Away from home, a small companion service called <i>minstrel-launchpad</i> lets the phone reach the library over mobile data, with no cloud service, account or VPN.</p>
+
+<p><b>Your own library in the car.</b> Android Auto for UPnP/DLNA and Subsonic servers such as MinimServer, Gerbera, Jellyfin, Plex and Navidrome, with search, voice requests and albums kept on the phone for places with no signal.</p>
+
+<p><b>Home and away, with nothing in between.</b> The launchpad runs at home next to your media server and connects out, either through one forwarded port or through a relay that holds no keys and cannot read the music. Phones pair by QR code, each with its own key. There are no accounts or passwords.</p>
+
+<p><b>A controller for the hi-fi.</b> Sends the queue to streamers and network players (UPnP and OpenHome, such as WiiM and Cambridge Audio), and takes it back to the phone when you leave.</p>
+
+<p><b>Built for large and classical libraries.</b> Browses the server's own menus, such as composer, work and conductor, the way the server defines them.</p>
+
+<p><b>Free and private.</b> BSD-licensed, no ads, no tracking, no subscription.</p>
+
+<p>Minstrel needs a music server on your network or a paired launchpad; it has no music of its own. Setup guides: https://minstrelplayer.org</p>
+
+<p><b>Android Auto:</b> Android Auto lists media apps from Google Play without extra steps. If Minstrel is missing from your car's app list after installing it from F-Droid, turn on "Unknown sources" in Android Auto's own developer settings on your phone. That setting applies to other apps installed outside Google Play too.</p>

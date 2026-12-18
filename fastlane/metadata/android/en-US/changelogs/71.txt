@@ -1,0 +1,1 @@
+Covers shown whole, never cropped. Now Playing shows the time remaining. Taller mini player volume slider that only responds to dragging. Lists return to the same place. Playback resumes properly after a phone call. Draws edge-to-edge on Android 14 and older. QR pairing uses an open-source scanner.
