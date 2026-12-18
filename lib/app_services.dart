@@ -78,11 +78,6 @@ mixin AppPreferences {
         prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
       );
 
-  /// Offer the demo music even with servers of one's own, and keep it: for
-  /// trying the app, or testing it, at home. Hidden behind taps on the
-  /// version in Settings.
-  late final demoAlways = BoolPreference(prefs, 'demoAlways');
-
   String _playlistDestinationKey(MediaServer server) =>
       'playlistDestinationPath.${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
 
@@ -323,7 +318,8 @@ class AppServices with AppPreferences {
     // The demo is for when there is nothing else; once there is, it goes.
     registry.changes.listen((_) => _retireDemoSoon());
     homes.addListener(_retireDemoSoon);
-    demoAlways.addListener(_retireDemoSoon);
+    // Earlier builds could keep the demo alongside one's own servers.
+    unawaited(prefs.remove('demoAlways'));
     _retireDemoSoon();
   }
 
@@ -333,7 +329,7 @@ class AppServices with AppPreferences {
       registry.servers.isNotEmpty || homes.homes.isNotEmpty || manualDevices.isNotEmpty;
 
   /// Whether the servers page offers [DemoMusic].
-  bool get offersDemo => demoAlways.value || !hasOwnMusic;
+  bool get offersDemo => !hasOwnMusic;
 
   Timer? _demoTimer;
 

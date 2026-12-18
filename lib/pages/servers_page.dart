@@ -163,10 +163,7 @@ class _ServersPageState extends State<ServersPage> {
                           'or add a server by address over a VPN.',
                 ),
               ),
-            ListenableBuilder(
-              listenable: _app.demoAlways,
-              builder: (context, _) => _app.offersDemo ? _DemoOffer(offline) : const SizedBox.shrink(),
-            ),
+            if (_app.offersDemo) _DemoOffer(offline),
             for (final s in servers)
               ListTile(
                 leading: CoverArt(s.device.bestIcon?.url, size: 40, placeholder: Icons.dns),
