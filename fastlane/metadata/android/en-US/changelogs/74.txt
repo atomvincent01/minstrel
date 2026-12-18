@@ -1,0 +1,1 @@
+The question mark at the top of Settings opens the user guide in your browser. The guide now explains each setting and the first-run choices.
