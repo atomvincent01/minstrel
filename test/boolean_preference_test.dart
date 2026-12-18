@@ -23,18 +23,18 @@ void main() {
     expect(settings.trackDetails.selected.map((field) => field.label), ['Artist', 'Album']);
     expect(settings.shuffleAndRepeat.value, isTrue);
     expect(settings.playFromHereOnTap.value, isTrue);
-    expect(settings.shouldOfferPreloading, isTrue);
+    expect(settings.shouldShowWelcome, isTrue);
     expect(settings.preloadCellular.value, isFalse);
-    expect(settings.preloadTracks, 0);
+    expect(settings.preloadTracks, 3);
     expect(prefs.getKeys(), {
-      'offerPreloading', 'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap',
+      'mobilePlaybackDefaults', 'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap',
     });
 
     await settings.trackArtwork.setEnabled(false);
     await prefs.reload();
     final restarted = _Preferences(prefs);
     await restarted.applyFirstRunDefaults(mobile: true);
-    expect(restarted.shouldOfferPreloading, isTrue);
+    expect(restarted.shouldShowWelcome, isTrue);
     expect(restarted.trackArtwork.value, isFalse);
     expect(restarted.trackDetails.enabled.value, isTrue);
     expect(restarted.shuffleAndRepeat.value, isTrue);
@@ -46,7 +46,8 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final settings = _Preferences(prefs);
     await settings.applyFirstRunDefaults(mobile: true);
-    expect(settings.shouldOfferPreloading, isFalse);
+    expect(settings.shouldShowWelcome, isFalse);
+    expect(settings.preloadTracks, 0);
     expect(settings.trackArtwork.value, isFalse);
     expect(settings.trackDetails.enabled.value, isFalse);
     expect(settings.shuffleAndRepeat.value, isFalse);
@@ -58,29 +59,50 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final settings = _Preferences(await SharedPreferences.getInstance());
     await settings.applyFirstRunDefaults(mobile: false);
-    expect(settings.shouldOfferPreloading, isFalse);
+    expect(settings.shouldShowWelcome, isFalse);
+    expect(settings.preloadTracks, 0);
   });
 
-  for (final agreed in [false, true]) {
-    test('a saved cellular choice survives restart and cannot be answered twice ($agreed)', () async {
+  for (final (classical, cellular) in [(false, false), (true, false), (false, true), (true, true)]) {
+    test('welcome choices survive restart (classical $classical, cellular $cellular)', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final settings = _Preferences(prefs);
       await settings.applyFirstRunDefaults(mobile: true);
       final counts = <int>[];
       settings.preloadCellular.addListener(() => counts.add(settings.preloadTracks));
-      await settings.answerPreloadOffer(agreed);
-      expect(counts, agreed ? [3] : isEmpty);
+      await settings.finishWelcome(classical: classical, cellular: cellular);
+      expect(counts, cellular ? [3] : isEmpty);
       await prefs.reload();
       final restarted = _Preferences(prefs);
       await restarted.applyFirstRunDefaults(mobile: true);
-      expect(restarted.shouldOfferPreloading, isFalse);
-      await restarted.answerPreloadOffer(!agreed);
-      expect(restarted.preloadCellular.value, agreed);
-      expect(restarted.preloadTracks, agreed ? 3 : 0);
+      expect(restarted.shouldShowWelcome, isFalse);
+      await restarted.finishWelcome(classical: !classical, cellular: !cellular);
+      expect(restarted.preloadCellular.value, cellular);
+      expect(restarted.preloadTracks, 3);
+      expect(restarted.trackArtwork.value, !classical);
+      expect(restarted.trackDetails.enabled.value, isTrue);
+      expect(restarted.trackDetails.selected.map((field) => field.label),
+          classical ? ['Composer', 'Artist'] : ['Artist', 'Album']);
+      expect(restarted.shuffleAndRepeat.value, !classical);
+      expect(restarted.playFromHereOnTap.value, isTrue);
+      expect(restarted.serverPlaylists.value, isFalse);
       expect(restarted.parallelDownloads.value, isFalse);
     });
   }
+
+  test('an upgrade keeps the original credit order and explicit preload settings', () async {
+    SharedPreferences.setMockInitialValues({
+      'trackDetail.composer': true, 'trackDetail.album': false, 'showTrackDetails': true,
+      'preloadTracks': 1, 'preloadCellular': true,
+    });
+    final settings = _Preferences(await SharedPreferences.getInstance());
+    await settings.applyFirstRunDefaults(mobile: true);
+    expect(settings.shouldShowWelcome, isFalse);
+    expect(settings.trackDetails.selected.map((field) => field.label), ['Artist', 'Composer']);
+    expect(settings.preloadTracks, 1);
+    expect(settings.preloadCellular.value, isTrue);
+  });
 
   for (final tablet in [false, true]) {
     testWidgets('larger mini player defaults and saved choices on a ${tablet ? 'tablet' : 'phone'}', (tester) async {

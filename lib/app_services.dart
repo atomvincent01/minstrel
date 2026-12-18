@@ -43,9 +43,9 @@ extension PlaylistDestinationPath on PlaylistDestination {
 mixin AppPreferences {
   SharedPreferences get prefs;
 
-  static const _preloadKey = 'preloadTracks';
   static const _cellularKey = 'preloadCellular';
-  static const _offerKey = 'offerPreloading';
+  static const _preloadKey = 'preloadTracks';
+  static const _mobileDefaultsKey = 'mobilePlaybackDefaults';
 
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
@@ -62,7 +62,7 @@ mixin AppPreferences {
   Future<void> applyFirstRunDefaults({required bool mobile}) async {
     if (prefs.getKeys().isNotEmpty) return;
     for (final option in [
-      if (mobile) BoolPreference(prefs, _offerKey),
+      if (mobile) BoolPreference(prefs, _mobileDefaultsKey),
       trackArtwork,
       trackDetails.enabled,
       shuffleAndRepeat,
@@ -77,20 +77,18 @@ mixin AppPreferences {
   }
 
   // The car can start the app before the phone screen is ever opened.
-  // Remember the offer across launches, but never treat it as permission.
-  bool get shouldOfferPreloading => prefs.getBool(_offerKey) == true && !prefs.containsKey(_cellularKey);
+  // An explicit Wi-Fi-only choice also completes the welcome screen.
+  bool get _mobileDefaults => prefs.getBool(_mobileDefaultsKey) == true;
+  bool get shouldShowWelcome => _mobileDefaults && !prefs.containsKey(_cellularKey);
 
-  int get preloadTracks => (prefs.getInt(_preloadKey) ?? 0).clamp(0, 3);
+  int get preloadTracks => (prefs.getInt(_preloadKey) ?? (_mobileDefaults ? 3 : 0)).clamp(0, 3);
 
-  Future<bool> _savePreloadTracks(int count) => prefs.setInt(_preloadKey, count.clamp(0, 3));
-
-  Future<void> answerPreloadOffer(bool agreed) async {
-    if (!shouldOfferPreloading) return;
-    // The existing cellular listener reads the count when it enables preloading.
-    if (agreed && preloadTracks == 0 && !await _savePreloadTracks(3)) {
-      throw Exception('Could not save the preload count');
-    }
-    await preloadCellular.setEnabled(agreed);
+  Future<void> finishWelcome({required bool classical, required bool cellular}) async {
+    if (!shouldShowWelcome) return;
+    await trackArtwork.applyDefault(!classical);
+    await shuffleAndRepeat.applyDefault(!classical);
+    await trackDetails.setClassicalCredits(classical);
+    await preloadCellular.setEnabled(cellular);
   }
 
   static const _volumeOffKey = 'volumeOff';
@@ -417,7 +415,7 @@ class AppServices with AppPreferences {
   }
 
   Future<void> setPreloadTracks(int count) async {
-    await _savePreloadTracks(count);
+    await prefs.setInt(AppPreferences._preloadKey, count.clamp(0, 3));
     _configurePreload();
   }
 

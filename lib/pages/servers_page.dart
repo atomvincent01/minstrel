@@ -34,13 +34,13 @@ class _ServersPageState extends State<ServersPage> {
     super.initState();
     _sub = _app.registry.changes.listen((_) => setState(() {}));
     _app.homes.addListener(_changed);
-    if (_app.shouldOfferPreloading) {
-      _firstOpen = AppLifecycleListener(onResume: _offerPreloading);
-      unawaited(_offerPreloading());
+    if (_app.shouldShowWelcome) {
+      _firstOpen = AppLifecycleListener(onResume: _showWelcome);
+      unawaited(_showWelcome());
     }
   }
 
-  Future<void> _offerPreloading() async {
+  Future<void> _showWelcome() async {
     // Resuming an otherwise idle screen may not schedule a frame.
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _firstOpen == null || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
@@ -49,27 +49,51 @@ class _ServersPageState extends State<ServersPage> {
     }
     _firstOpen?.dispose();
     _firstOpen = null;
-    if (!_app.shouldOfferPreloading) return;
-    final agreed = await showDialog<bool>(
+    if (!_app.shouldShowWelcome) return;
+    var classical = false;
+    var cellular = false;
+    final confirmed = await showDialog<bool>(
       context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('Preload music over cellular?'),
-        content: const Text(
-          'Minstrel can save the playing track and up to three upcoming tracks on Wi-Fi and cellular '
-          'to keep music playing through short outages.\n\n'
-          'Three 40 MB tracks use 120 MB of data, even if you skip them. '
-          'Replaying a saved copy can save data.\n\n'
-          'Choose No to leave preloading off. You can change this in Settings under Offline.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('No')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes')),
-        ],
-      ),
+      builder: (dialog) => StatefulBuilder(builder: (context, update) {
+        Widget choices(String first, String second, bool value, ValueChanged<bool> select) =>
+            Wrap(spacing: 8, children: [
+              for (final (label, choice) in [(first, false), (second, true)])
+                ChoiceChip(
+                  label: Text(label),
+                  selected: value == choice,
+                  onSelected: (_) => update(() => select(choice)),
+                ),
+            ]);
+
+        final text = Theme.of(context).textTheme;
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          title: const Text('Welcome to Minstrel'),
+          content: SizedBox(
+            width: 380,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('What do you mostly listen to?', style: text.titleMedium),
+              choices('Popular', 'Classical', classical, (value) => classical = value),
+              const SizedBox(height: 16),
+              Text('Which networks should Minstrel use to preload music?', style: text.titleMedium),
+              const Text('Minstrel saves up to three tracks ahead so music can keep playing when you lose signal.'),
+              choices('Wi-Fi only', 'Wi-Fi and cellular', cellular, (value) => cellular = value),
+              const SizedBox(height: 16),
+              Text('This sets some options for you. You can change all of them later in Settings.', style: text.bodySmall),
+            ]),
+          ),
+          actions: [
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Continue')),
+          ],
+        );
+      }),
     );
-    if (mounted) await saveSetting(context, _app.answerPreloadOffer(agreed ?? false));
+    if (!mounted) return;
+    await saveSetting(context, _app.finishWelcome(
+      classical: confirmed == true && classical,
+      cellular: confirmed == true && cellular,
+    ));
   }
 
   void _changed() => setState(() {});

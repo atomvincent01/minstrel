@@ -275,7 +275,7 @@ class _OfflineCacheState extends State<_OfflineCache> {
             PreferenceSwitch(
               preference: _app.preloadCellular,
               title: 'Also preload on cellular',
-              subtitle: 'This can use a lot of mobile data, especially with lossless music.',
+              subtitle: 'Keep music ready through gaps in reception. Tracks you skip may already have used mobile data.',
             ),
             PreferenceSwitch(
               preference: _app.parallelDownloads,
