@@ -1,0 +1,1 @@
+New installs open with a short welcome: popular or classical listening, and whether to preload over cellular as well as Wi-Fi. Classical shows the composer first under each track. New installs play the whole list from the tapped track and preload three tracks on Wi-Fi. Updates keep your settings.
