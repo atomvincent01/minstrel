@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../boolean_preference.dart';
 import '../demo/demo_music.dart';
 import '../playback/renderer_output.dart';
 import '../widgets/cover_art.dart';
@@ -25,6 +26,7 @@ class ServersPage extends StatefulWidget {
 class _ServersPageState extends State<ServersPage> {
   final _app = AppServices.instance;
   late final StreamSubscription<void> _sub;
+  AppLifecycleListener? _firstOpen;
   bool _searching = false;
 
   @override
@@ -32,12 +34,73 @@ class _ServersPageState extends State<ServersPage> {
     super.initState();
     _sub = _app.registry.changes.listen((_) => setState(() {}));
     _app.homes.addListener(_changed);
+    if (_app.shouldShowWelcome) {
+      _firstOpen = AppLifecycleListener(onResume: _showWelcome);
+      unawaited(_showWelcome());
+    }
+  }
+
+  Future<void> _showWelcome() async {
+    // Resuming an otherwise idle screen may not schedule a frame.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _firstOpen == null || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    _firstOpen?.dispose();
+    _firstOpen = null;
+    if (!_app.shouldShowWelcome) return;
+    var classical = false;
+    var cellular = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(builder: (context, update) {
+        Widget choices(String first, String second, bool value, ValueChanged<bool> select) =>
+            Wrap(spacing: 8, children: [
+              for (final (label, choice) in [(first, false), (second, true)])
+                ChoiceChip(
+                  label: Text(label),
+                  selected: value == choice,
+                  onSelected: (_) => update(() => select(choice)),
+                ),
+            ]);
+
+        final text = Theme.of(context).textTheme;
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          title: const Text('Welcome to Minstrel'),
+          content: SizedBox(
+            width: 380,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('What do you mostly listen to?', style: text.titleMedium),
+              choices('Popular', 'Classical', classical, (value) => classical = value),
+              const SizedBox(height: 16),
+              Text('Which networks should Minstrel use to preload music?', style: text.titleMedium),
+              const Text('Minstrel saves up to three tracks ahead so music can keep playing when you lose signal.'),
+              choices('Wi-Fi only', 'Wi-Fi and cellular', cellular, (value) => cellular = value),
+              const SizedBox(height: 16),
+              Text('This sets some options for you. You can change all of them later in Settings.', style: text.bodySmall),
+            ]),
+          ),
+          actions: [
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Continue')),
+          ],
+        );
+      }),
+    );
+    if (!mounted) return;
+    await saveSetting(context, _app.finishWelcome(
+      classical: confirmed == true && classical,
+      cellular: confirmed == true && cellular,
+    ));
   }
 
   void _changed() => setState(() {});
 
   @override
   void dispose() {
+    _firstOpen?.dispose();
     _sub.cancel();
     _app.homes.removeListener(_changed);
     super.dispose();

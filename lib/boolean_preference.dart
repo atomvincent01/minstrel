@@ -9,6 +9,12 @@ class BoolPreference extends ValueNotifier<bool> {
 
   BoolPreference(this._prefs, this._key, {bool defaultValue = false}) : super(_prefs.getBool(_key) ?? defaultValue);
 
+  /// A preset can leave an implicit default alone. An explicit choice must
+  /// still be saved even if its value happens to match the default.
+  Future<void> applyDefault(bool enabled) async {
+    if (value != enabled) await setEnabled(enabled);
+  }
+
   Future<void> setEnabled(bool enabled) async {
     if (!await _prefs.setBool(_key, enabled)) {
       throw Exception('Could not save $_key');
@@ -16,34 +22,47 @@ class BoolPreference extends ValueNotifier<bool> {
     if (_prefs.getBool(_key) == enabled) value = enabled;
   }
 
-  Future<void> saveFrom(BuildContext context, bool enabled) async {
-    try {
-      await setEnabled(enabled);
-    } on Exception {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
-      }
+  Future<void> saveFrom(BuildContext context, bool enabled) => saveSetting(context, setEnabled(enabled));
+}
+
+Future<void> saveSetting(BuildContext context, Future<void> change) async {
+  try {
+    await change;
+  } on Exception {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't save this setting.")));
     }
   }
 }
 
 class TrackDetailsPreference {
   final BoolPreference enabled;
+  final BoolPreference _composerFirst;
   final Map<TrackDetailField, BoolPreference> fields;
-  late final changes = Listenable.merge([enabled, ...fields.values]);
+  late final changes = Listenable.merge([enabled, _composerFirst, ...fields.values]);
 
   TrackDetailsPreference(SharedPreferences prefs)
       : enabled = BoolPreference(prefs, 'showTrackDetails'),
+        _composerFirst = BoolPreference(prefs, 'trackDetail.composerFirst'),
         fields = {
           for (final field in TrackDetailField.values)
             field: BoolPreference(prefs, 'trackDetail.${field.name}',
                 defaultValue: TrackDetailField.defaults.contains(field)),
         };
 
-  Iterable<TrackDetailField> get selected => [
-        for (final entry in fields.entries)
-          if (entry.value.value) entry.key,
-      ];
+  Future<void> setClassicalCredits(bool classical) async {
+    await fields[TrackDetailField.album]!.applyDefault(!classical);
+    await fields[TrackDetailField.composer]!.applyDefault(classical);
+    await _composerFirst.applyDefault(classical);
+  }
+
+  Iterable<TrackDetailField> get selected {
+    // Keep the original display order for existing listeners.
+    final order = _composerFirst.value
+        ? const [TrackDetailField.composer, TrackDetailField.artist, TrackDetailField.album]
+        : TrackDetailField.values;
+    return order.where((field) => fields[field]!.value);
+  }
 
   String? subtitleFor(DidlItem item) {
     if (!enabled.value || !item.isAudio) return null;
@@ -53,6 +72,7 @@ class TrackDetailsPreference {
 
   void dispose() {
     enabled.dispose();
+    _composerFirst.dispose();
     for (final preference in fields.values) {
       preference.dispose();
     }

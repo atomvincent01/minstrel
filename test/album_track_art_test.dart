@@ -623,6 +623,65 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
+  for (final action in ['defaults', 'change', 'dismiss']) {
+    testWidgets('welcome waits for the phone and remembers the choices ($action)', (tester) async {
+      services.registry.servers.add(server);
+      addTearDown(services.registry.servers.clear);
+      await services.prefs.setBool('mobilePlaybackDefaults', true);
+      await services.trackDetails.enabled.setEnabled(true);
+      addTearDown(() async {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await services.trackDetails.setClassicalCredits(false);
+        await services.trackDetails.enabled.setEnabled(false);
+        await services.trackArtwork.setEnabled(false);
+        await services.shuffleAndRepeat.setEnabled(false);
+        await services.preloadCellular.setEnabled(false);
+        await services.prefs.remove('preloadCellular');
+        await services.prefs.remove('mobilePlaybackDefaults');
+      });
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('What do you mostly listen to?'), findsOneWidget);
+      expect(find.text('Which networks should Minstrel use to preload music?'), findsOneWidget);
+      expect(find.textContaining('when you lose signal'), findsOneWidget);
+      for (final label in ['Popular', 'Wi-Fi only']) {
+        expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label)).selected, isTrue);
+      }
+      if (action != 'defaults') {
+        await tap(tester, 'Classical');
+        await tester.ensureVisible(find.text('Wi-Fi and cellular'));
+        await tap(tester, 'Wi-Fi and cellular');
+      }
+      expect(services.preloadCellular.value, isFalse);
+      if (action == 'dismiss') {
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      } else {
+        await tap(tester, 'Continue');
+      }
+      final changed = action == 'change';
+      expect(services.preloadCellular.value, changed);
+      expect(services.preloadTracks, 3);
+      expect(services.trackArtwork.value, !changed);
+      expect(services.shuffleAndRepeat.value, !changed);
+      final song = track('song', 'Song').replaceFirst(
+          '<upnp:album>', '<upnp:artist role="Composer">Berg</upnp:artist><upnp:album>');
+      expect(services.trackDetails.subtitleFor(didl([song]).single as DidlItem),
+          changed ? 'Berg · Walter' : 'Walter · Album');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(const MaterialApp(home: ServersPage()));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   for (final view in ['album', 'search', 'servers', 'on this device']) {
     Future<void> checkReturn(WidgetTester tester, String destination) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));

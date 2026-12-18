@@ -35,7 +35,7 @@ void main() {
     SequenceState(
       sequence: order ?? sources,
       currentIndex: index,
-      shuffleIndices: const [0, 1, 2, 3],
+      shuffleIndices: List.generate((order ?? sources).length, (index) => index),
       shuffleModeEnabled: false,
       loopMode: loop,
     ),
@@ -51,6 +51,8 @@ void main() {
   );
 
   test('follows the actual sequence across skips, shuffle and repeat', () {
+    expect(window(order: [sources.first]), isEmpty);
+    expect(window(order: [sources.first], loop: LoopMode.all), isEmpty);
     expect(window(count: 0), isEmpty);
     expect(window(count: 1), [entries[1]]);
     expect(window(index: 2), [entries[3]]);
