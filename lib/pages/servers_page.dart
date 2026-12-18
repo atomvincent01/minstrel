@@ -8,6 +8,7 @@ import '../boolean_preference.dart';
 import '../demo/demo_music.dart';
 import '../playback/renderer_output.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/rooms_section.dart';
 import '../widgets/mini_player.dart';
 import 'offline_page.dart';
 import 'add_home_page.dart';
@@ -27,6 +28,9 @@ class _ServersPageState extends State<ServersPage> {
   final _app = AppServices.instance;
   late final StreamSubscription<void> _sub;
   AppLifecycleListener? _firstOpen;
+  // Rooms of players behind speaker switches, read when the page opens and
+  // when homes reconnect; the output picker reads them afresh each time.
+  final _rooms = RoomsLoader();
   bool _searching = false;
 
   @override
@@ -34,6 +38,8 @@ class _ServersPageState extends State<ServersPage> {
     super.initState();
     _sub = _app.registry.changes.listen((_) => setState(() {}));
     _app.homes.addListener(_changed);
+    _app.homes.addListener(_loadRooms);
+    _loadRooms();
     if (_app.shouldShowWelcome) {
       _firstOpen = AppLifecycleListener(onResume: _showWelcome);
       unawaited(_showWelcome());
@@ -98,11 +104,15 @@ class _ServersPageState extends State<ServersPage> {
 
   void _changed() => setState(() {});
 
+  void _loadRooms() => unawaited(_rooms.load(ifOlderThan: const Duration(seconds: 30)));
+
   @override
   void dispose() {
     _firstOpen?.dispose();
     _sub.cancel();
     _app.homes.removeListener(_changed);
+    _app.homes.removeListener(_loadRooms);
+    _rooms.dispose();
     super.dispose();
   }
 
@@ -248,7 +258,7 @@ class _ServersPageState extends State<ServersPage> {
               ),
             const _Header('Play on'),
             _OutputTile(id: 'local', name: 'This device', icon: Icons.smartphone),
-            for (final r in _app.registry.renderers)
+            for (final r in _app.registry.renderers) ...[
               _OutputTile(
                 id: r.udn,
                 name: r.name,
@@ -259,6 +269,8 @@ class _ServersPageState extends State<ServersPage> {
                 ].join(' · '),
                 renderer: r,
               ),
+              RoomsSection(loader: _rooms, renderer: r),
+            ],
           ],
         ),
       ),

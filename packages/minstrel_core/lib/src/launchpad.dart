@@ -180,9 +180,13 @@ class LaunchpadInfo {
   /// and, through a satellite, on a relay they pay for.
   final VideoReach video;
 
+  /// Whether this device may choose the rooms of players behind speaker
+  /// switches there (`/api/rooms`); false from launchpads before 0.6.
+  final bool rooms;
+
   const LaunchpadInfo(this.name, this.version, this.servers,
       [this.addresses = const [], this.relays, this.transcode = const [], this.canInvite = false,
-      this.video = VideoReach.home]);
+      this.video = VideoReach.home, this.rooms = false]);
 
   static LaunchpadInfo fromJson(Map<String, dynamic> j) => LaunchpadInfo(
     j['name'] as String? ?? '',
@@ -201,6 +205,7 @@ class LaunchpadInfo {
     [...?(j['transcode'] as List?)?.cast<String>()],
     (j['device'] as Map?)?['share'] == true,
     VideoReach.byName((j['device'] as Map?)?['video'] as String?),
+    j['rooms'] == true,
   );
 }
 

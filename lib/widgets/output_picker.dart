@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../pages/browse_page.dart';
 import 'menu_sheet.dart';
+import 'rooms_section.dart';
 
 /// Bottom sheet for choosing where audio plays. Switching carries the queue
 /// and position over to the new output.
@@ -14,6 +17,9 @@ Future<void> showOutputPicker(BuildContext context) async {
   final outer = context;
   await app.registry.refresh();
   if (!context.mounted) return;
+  // Speaker switches behind players, read fresh each time the list opens.
+  final rooms = RoomsLoader();
+  unawaited(rooms.load());
   await showMenuSheet<void>(
     context,
     builder: (context) => StreamBuilder<void>(
@@ -42,8 +48,8 @@ Future<void> showOutputPicker(BuildContext context) async {
         }
 
         final options = [
-          ('local', 'This device', Icons.smartphone, null),
-          for (final r in app.registry.renderers) (r.udn, r.name, Icons.speaker, noteFor(r)),
+          ('local', 'This device', Icons.smartphone, null, null),
+          for (final r in app.registry.renderers) (r.udn, r.name, Icons.speaker, noteFor(r), r),
         ];
         return Column(
             mainAxisSize: MainAxisSize.min,
@@ -52,7 +58,7 @@ Future<void> showOutputPicker(BuildContext context) async {
                 padding: EdgeInsets.only(bottom: 8),
                 child: Text('Play on'),
               ),
-              for (final (id, name, icon, note) in options)
+              for (final (id, name, icon, note, renderer) in options) ...[
                 ListTile(
                   leading: Icon(icon),
                   title: Text(name),
@@ -64,9 +70,12 @@ Future<void> showOutputPicker(BuildContext context) async {
                     if (out != null && outer.mounted) await switchOutputAsking(outer, out);
                   },
                 ),
+                if (renderer != null) RoomsSection(loader: rooms, renderer: renderer),
+              ],
             ],
           );
       },
     ),
   );
+  rooms.dispose();
 }

@@ -159,6 +159,8 @@ class _Homes extends Fake with ChangeNotifier implements Homes {
   List<Home> get homes => const [];
   @override
   final _Routes proxy = _Routes();
+  @override
+  Future<List<SpeakerRooms>> speakerRooms() async => const [];
 
   void setRoute(String id, HomeStatus status) {
     proxy.routes[id] = status;

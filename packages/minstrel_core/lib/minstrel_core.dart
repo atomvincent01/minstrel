@@ -18,6 +18,7 @@ export 'src/renderer.dart';
 export 'src/renderer_held_queue.dart';
 export 'src/renderer_queue.dart';
 export 'src/resource_selector.dart';
+export 'src/rooms.dart';
 export 'src/services.dart';
 export 'src/sharing.dart';
 export 'src/soap.dart';

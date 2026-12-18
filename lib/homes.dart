@@ -60,6 +60,32 @@ class Homes extends ChangeNotifier {
   /// answer.
   bool canInvite(Home home) => _canInvite.contains(home.id);
 
+  final _rooms = <String>{};
+
+  /// Speaker switches this device may choose rooms on, from every home
+  /// that allows it and is connected now. A home that doesn't answer is
+  /// left out: its players then show without rooms.
+  Future<List<SpeakerRooms>> speakerRooms() async {
+    final lists = await Future.wait([
+      for (final h in _homes)
+        if (_rooms.contains(h.id) && status(h).state == HomeState.connected)
+          proxy
+              .api(h.id, 'GET', '/api/rooms')
+              .timeout(const Duration(seconds: 8))
+              .then((body) => SpeakerRooms.listFromJson(h.id, body), onError: (Object _) => <SpeakerRooms>[]),
+    ]);
+    return [for (final l in lists) ...l];
+  }
+
+  /// Plays [rooms]'s player through exactly the rooms in [on], and returns
+  /// the switch as it is afterwards.
+  Future<SpeakerRooms> chooseRooms(SpeakerRooms rooms, List<int> on) async {
+    final body = await proxy
+        .api(rooms.homeId, 'PUT', '/api/rooms/${Uri.encodeComponent(rooms.serial)}', {'on': on})
+        .timeout(const Duration(seconds: 15));
+    return SpeakerRooms.fromJson(rooms.homeId, body! as Map<String, dynamic>);
+  }
+
   /// Reconnects to every home and reloads its server list.
   Future<void> refreshAll() => Future.wait(_homes.map(refresh));
 
@@ -73,6 +99,11 @@ class Homes extends ChangeNotifier {
         _canInvite.add(home.id);
       } else {
         _canInvite.remove(home.id);
+      }
+      if (info.rooms) {
+        _rooms.add(home.id);
+      } else {
+        _rooms.remove(home.id);
       }
       // Follow changes made on the launchpad's console: its addresses (direct
       // and through a satellite), and
