@@ -12,17 +12,16 @@ xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null
 # The classic status bar: 9:41, full battery and signal.
 xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
-  --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+  --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
 
-flutter test integration_test/screenshots_test.dart -d "$udid" "$@" &
+flutter test "${SHOTS_TEST:-integration_test/screenshots_test.dart}" -d "$udid" "$@" &
 test_pid=$!
 
-docs=""
 while kill -0 $test_pid 2>/dev/null; do
-  if [ -z "$docs" ]; then
-    data=$(xcrun simctl get_app_container "$udid" $app data 2>/dev/null || true)
-    [ -n "$data" ] && docs="$data/Documents"
-  fi
+  # Looked up each time: flutter test reinstalls the app, which may move
+  # its data container after the first lookup.
+  data=$(xcrun simctl get_app_container "$udid" $app data 2>/dev/null || true)
+  docs=${data:+$data/Documents}
   if [ -n "$docs" ] && [ -f "$docs/shot-request" ]; then
     name=$(cat "$docs/shot-request")
     rm -f "$docs/shot-request"
