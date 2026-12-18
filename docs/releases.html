@@ -270,6 +270,21 @@
   </div>
 
   <div class="tab-panel" id="launchpad" role="tabpanel">
+    <h3 id="launchpad-0-6-1">0.6.1 <span class="date">2026-12-18</span></h3>
+    <ul>
+      <li>Speaker switches: rename the switch and its rooms, take a room with nothing wired to it out of use, and restart the switch, all on the console under <em>Names and rooms in use</em>. A room out of use can't be chosen on the console or in the app.</li>
+      <li>The console shows the Wi-Fi network each switch is on.</li>
+      <li>A switch that broadcasts don't reach, such as one on another subnet, can be given by address with <code>-switches</code> (<code>LAUNCHPAD_SWITCHES</code>).</li>
+    </ul>
+    <h3 id="launchpad-0-6-0">0.6.0 <span class="date">2026-12-18</span></h3>
+    <ul>
+      <li>Speaker switches: the launchpad finds <a href="https://flow.audio">Audioflow</a> switches on the home network. On the console's new <em>Devices</em> tab, say which player feeds each switch, and the app offers its rooms under that player in <strong>Play on</strong>. See <a href="launchpad#switches">Speaker switches</a>.</li>
+      <li>One room at a time, or several: choose the switch's mode on the console. The app shows radio buttons or checkboxes to match.</li>
+      <li>Switch rooms on the console too, as with the switch's own buttons.</li>
+      <li>New per-device permission <strong>R</strong>: only devices you tick can choose rooms.</li>
+      <li>The <em>Devices</em> tab also lists the network players at home, with their maker and model.</li>
+    </ul>
+    <p class="req"><strong>Requires:</strong> app 1.2.42 to choose rooms from the app. The console works with any app version.</p>
     <h3 id="launchpad-0-5-0">0.5.0 <span class="date">2026-12-10</span></h3>
     <ul>
       <li>Subsonic servers (Navidrome, Gonic, Airsonic and others): add them under Media servers → Subsonic, and the Minstrel app sees each one as an ordinary media server, at home and away. The password stays on the launchpad.</li>
@@ -343,6 +358,7 @@
     <tr><td>Speakers at home fetch launchpad-only servers directly</td><td>1.2.14</td><td>Any (0.3.0)</td><td>—</td></tr>
     <tr><td>Subsonic servers (Navidrome, Gonic, Airsonic…)</td><td>Any</td><td>0.5.0</td><td>—</td></tr>
     <tr><td>Subsonic playlists and favorites (S permission plus the account's write access)</td><td>1.2.28</td><td>0.5.0</td><td>—</td></tr>
+    <tr><td>Choosing rooms on an Audioflow speaker switch (R permission)</td><td>1.2.42</td><td>0.6.0; naming rooms and rooms in use 0.6.1</td><td>—</td></tr>
     <tr><td>Gerbera playlist editing</td><td>1.2.28</td><td>Not needed at home; with 0.5.0 or later away from home, needs the W permission</td><td>—</td></tr>
   </table>
 

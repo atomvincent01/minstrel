@@ -218,6 +218,20 @@ brew install ffmpeg          # macOS</code></pre>
     </figure>
   </div>
 
+  <h2 id="switches">Speaker switches: one player, several rooms</h2>
+  <p>An <a href="https://flow.audio">Audioflow</a> speaker switch sits between an amplifier or streamer and the speakers in several rooms. The launchpad finds Audioflow switches on your home network by itself (launchpad 0.6 or later), and the Minstrel app (1.2.42 or later) then lets you choose the rooms right where you choose the player.</p>
+  <ol>
+    <li>On the console's <em>Devices</em> tab, the players at home are listed first, then the switches found. Under the switch, set <strong>Fed by</strong> to the player wired to it.</li>
+    <li>On the <em>Paired devices</em> tab, tick <strong>R</strong> for each device that should choose rooms.</li>
+    <li>In the app, open <strong>Play on</strong>: the rooms appear under that player. Tap a room to play there.</li>
+  </ol>
+  <ul>
+    <li><strong>One room or several.</strong> By default the switch plays one room at a time, and tapping a room moves the music there. Tick <em>Several rooms may play at once</em> on the console, and the app shows checkboxes instead: a tap adds or removes a room, and at least one stays on. Check first that your amplifier can drive more than one pair of speakers.</li>
+    <li><strong>Names and rooms in use.</strong> Under <em>Names and rooms in use</em> you can rename the switch and its rooms (up to 15 plain characters each), take a room with nothing wired to it out of use, and restart the switch, which also makes it look for a firmware update. The app follows these changes the next time it opens <strong>Play on</strong>.</li>
+    <li><strong>The console's own controls.</strong> You can switch rooms on the console too, as with the switch's buttons, whether or not it is linked to a player.</li>
+    <li><strong>Finding the switch.</strong> The launchpad looks for switches by broadcast, so in Docker it needs host networking. If the switch is on another subnet, or the launchpad runs without host networking, give its address with <code>-switches</code> (<code>LAUNCHPAD_SWITCHES</code>).</li>
+  </ul>
+
   <h2 id="ports">Ports</h2>
   <p>The launchpad uses three ports. Only the first ever needs a router port forward, and only for direct access from outside. These are the defaults; the TrueNAS SCALE app uses 30670, 30671 and 30672 instead (see <a href="#truenas">TrueNAS SCALE</a>).</p>
   <table class="ports">
@@ -318,6 +332,7 @@ brew install ffmpeg          # macOS</code></pre>
     <li><strong>I</strong>: can invite others from the app.</li>
     <li><strong>W</strong>: can change playlists on media servers that allow it, such as Gerbera. Those servers can't tell one remote device from another, so tick it only for people you trust with them.</li>
     <li><strong>S</strong>: has Subsonic accounts, each optionally allowed to change playlists and favorites.</li>
+    <li><strong>R</strong>: can choose the rooms of a player behind a <a href="#switches">speaker switch</a>. Shown only once the launchpad has found a switch.</li>
   </ul>
   <p>Tap a device for its details (the name it reported, when and by whom it was invited, its last address) and to change it. You can give it a name of your own, choose whether it may fetch video away from home, tick its permissions and Subsonic accounts, and save them together. <strong>Revoke</strong> unpairs it, after a second tap to confirm.</p>
   <div class="shots phones">
