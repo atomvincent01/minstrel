@@ -1,0 +1,1 @@
+Speaker switches: with an Audioflow switch between a network player and the speakers in several rooms, Play on lists the rooms under that player. Tap a room to play there, or add and remove rooms if the switch allows several at once. Set up on the launchpad (0.6 or later).
