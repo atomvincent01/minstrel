@@ -16,12 +16,16 @@ import 'package:minstrel/pages/now_playing_page.dart';
 import 'package:minstrel/pages/offline_page.dart';
 import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/pages/servers_page.dart';
+import 'package:minstrel/pages/settings_page.dart';
+import 'package:minstrel/playback/relay.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/mini_player.dart';
 import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher_platform_interface/method_channel_url_launcher.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import 'library_fixtures.dart';
 
@@ -65,6 +69,9 @@ class _Directory extends Fake implements ContentDirectory {
 }
 
 class _Player extends LibraryTestPlayer {
+  @override
+  QualityPreference get preference => QualityPreference.best;
+
   final requests = <(List<String>, int)>[];
   final transport = <String>[];
   (int, int)? moved;
@@ -173,11 +180,26 @@ class _Cache extends CacheStore {
   final entries = <CacheEntry>[];
 }
 
+class _GuideLauncher extends MethodChannelUrlLauncher {
+  final calls = <(String, PreferredLaunchMode)>[];
+  bool available = true;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    calls.add((url, options.mode));
+    return available;
+  }
+}
+
 class _Services extends Fake with AppPreferences implements AppServices {
   @override
   final registry = _Registry();
   @override
   final _Homes homes = _Homes();
+  @override
+  late final relay = Relay(homes.proxy);
+  @override
+  String? get compression => homes.proxy.compression;
   @override
   bool get offersDemo => false;
   @override
@@ -208,6 +230,7 @@ void main() {
     AppServices.instance = services;
     addTearDown(services.player.dispose);
     addTearDown(services.homes.dispose);
+    addTearDown(services.relay.dispose);
     addTearDown(services.cache.dispose);
     addTearDown(services.cacheFetcher.proxy.close);
     addTearDown(services.cacheFetcher.dispose);
@@ -622,6 +645,28 @@ void main() {
       expect(requests.last.$2, view == 'search' ? 0 : 1);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
+
+  testWidgets('Settings opens the guide at Settings and offers the address if opening fails', (tester) async {
+    const url = 'https://minstrelplayer.org/app#settings';
+    final original = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    final launcher = _GuideLauncher();
+    UrlLauncherPlatform.instance = launcher;
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    final help = find.byTooltip('User guide');
+    expect(launcher.calls, isEmpty);
+    await tester.tap(help);
+    await tester.pumpAndSettle();
+    expect(launcher.calls.single, (url, PreferredLaunchMode.externalApplication));
+    expect(find.byType(AlertDialog), findsNothing);
+
+    launcher.available = false;
+    await tester.tap(help);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, url);
+    await tap(tester, 'Close');
+    expect(help, findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   for (final action in ['defaults', 'change', 'dismiss']) {
     testWidgets('welcome waits for the phone and remembers the choices ($action)', (tester) async {

@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="app-guide">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Using the app — Minstrel Player</title>
 <meta name="description" content="Install Minstrel Player and use it to browse your UPnP/DLNA media server and play on your phone or on network players at home.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -52,6 +53,7 @@
 
   <h2 id="first-start">2. First start</h2>
   <p>Connect the phone to the same Wi-Fi as your media server and open Minstrel.</p>
+  <p>See <a href="#welcome">First-run choices</a> for help with the welcome screen, or jump to <a href="#settings">Settings</a> to adjust individual options.</p>
   <ul>
     <li><strong>iPhone</strong>: allow <em>Local Network</em> access when asked. Without it iOS hides your network from the app. To change it later: Settings → Privacy &amp; Security → Local Network → Minstrel.</li>
     <li><strong>Android</strong>: allow notifications if asked, so playback controls appear on the lock screen.</li>
@@ -103,20 +105,103 @@
     <li>To bring it back, choose <strong>This device</strong>.</li>
   </ol>
   <p>If you open Minstrel later, or on another phone, it picks up what the player is playing.</p>
+  <p>On the server list, open the ⋮ menu beside a network player to change <strong>Volume control</strong> for that player. Leave it off for a fixed output and adjust the volume on your amplifier. Minstrel remembers the choice for each player.</p>
   <p>While a player plays, the lock screen has its controls. Some players only take one track at a time; for those, Minstrel feeds the next track itself, in the background too. On iPhone, Minstrel plays silence while a player plays to do both, so starting a player stops other audio on the phone, as playing music in any app does.</p>
 
   <h2 id="settings">Settings</h2>
-  <p>When you first open Minstrel on iOS or Android, choose how to display your music and which networks to use for preloading. Dismissing the welcome screen keeps <strong>Popular</strong> and <strong>Wi-Fi only</strong>. Updates keep your previous settings. Open <strong>Settings</strong> from the server list to change them.</p>
-  <ul>
-    <li><strong>Popular</strong> shows track artwork, artist and album, and the shuffle and repeat buttons. <strong>Classical</strong> shows composer and artist and hides track artwork and those buttons. Both turn on <strong>Play from here on tap</strong>.</li>
-    <li>Under <strong>Second line in lists</strong>, <strong>Albums</strong> shows the artist and year. Under <strong>Tracks</strong>, choose which fields to show below each title. <strong>Artist</strong> and <strong>Album</strong> are especially useful for compilations. <strong>Show track artwork</strong> adds a thumbnail beside each track.</li>
-    <li><strong>Larger mini player</strong> shows the album and output separately, with extra controls when space allows. <strong>Shuffle and repeat</strong> makes the buttons available without changing the order of your queue.</li>
-    <li><strong>Edit server playlists</strong> lets you create playlists and add tracks on compatible servers. Editing or deleting a playlist requires a local connection.</li>
-    <li><strong>Wi-Fi only</strong> or <strong>Wi-Fi and cellular</strong> determines when Minstrel can save the playing track and up to three upcoming tracks on this device. Preloading can keep music playing through gaps in reception. A one-track queue has no upcoming tracks to preload. You can still stream over cellular with either choice.</li>
-    <li>Replaying a saved copy can avoid another download. Skipping ahead may leave downloaded tracks you never play. Under <strong>Offline</strong>, adjust <strong>Keep music on this device</strong>, <strong>Preload upcoming tracks</strong> and <strong>Also preload on cellular</strong>. Start a new queue after changing the preload count.</li>
-    <li><strong>Quality</strong>: <em>Best available</em> plays the original files, lossless where the player supports it. <em>Data saver</em> picks the smallest version the server already offers.</li>
-    <li><strong>Away from home</strong>: <em>Original quality</em>, or have your launchpad compress lossless files to AAC (320, 256, 192 or 128&nbsp;kbit/s) to save mobile data. The conversion happens on the launchpad at home, which needs ffmpeg installed; players and music at home always get the original.</li>
+  <p>Tap the gear on the server list. The question mark at the top of <strong>Settings</strong> opens this <strong>User guide</strong> in your browser. The app version and build number are at the bottom of Settings.</p>
+  <p>Minstrel works with many UPnP/DLNA servers, including the media server on your NAS. We’ve tested Minstrel extensively with MinimServer, including repeated artwork loading tests on a home network. We also use MinimServer responses to check server discovery, browsing and search.</p>
+  <p>Some features depend on your server’s version and configuration. The Gerbera examples below show how a server can help Minstrel <a href="#resume">resume interrupted downloads safely</a>, <a href="#artwork">avoid downloading the same cover twice</a> and <a href="#playlists">manage playlists in your library</a>.</p>
+  <ul class="settings-links">
+    <li><a href="#welcome">First-run choices</a></li>
+    <li><a href="#quality">Quality</a></li>
+    <li><a href="#away-quality">Away from home</a></li>
+    <li><a href="#offline">Offline and preloading</a></li>
+    <li><a href="#resume">After a connection drops</a></li>
+    <li><a href="#storage">Storage and pinned music</a></li>
+    <li><a href="#second-line">Second line in lists</a></li>
+    <li><a href="#features">Optional features</a></li>
+    <li><a href="#artwork">Artwork and caching</a></li>
+    <li><a href="#playlists">Server playlists</a></li>
+    <li><a href="#diagnostics">Network diagnostics</a></li>
   </ul>
+
+  <h3 id="welcome">First-run choices</h3>
+  <p>On a fresh install of Minstrel 1.2.41 or later, the welcome screen asks two questions. If CarPlay or Android Auto started Minstrel in the background, you’ll see them when you open the app on your phone. Updating the app keeps your existing settings.</p>
+  <ul>
+    <li><strong>What do you mostly listen to?</strong> Choose <strong>Popular</strong> for track artwork, artist and album, and shuffle and repeat buttons. <strong>Classical</strong> puts the composer before the artist and hides the thumbnails and those buttons. Both enable <strong>Play from here on tap</strong>.</li>
+    <li><strong>Which networks should Minstrel use to preload music?</strong> Choose <strong>Wi-Fi only</strong> or <strong>Wi-Fi and cellular</strong>. Both let Minstrel save up to three tracks ahead. You can still stream over cellular with either choice.</li>
+  </ul>
+  <p>Tap <strong>Continue</strong> to save your choices. Dismissing the screen keeps <strong>Popular</strong> and <strong>Wi-Fi only</strong>. You can change each option separately below.</p>
+
+  <h3 id="quality">Quality</h3>
+  <p>Some servers offer several versions of a track. <strong>Best available</strong>, the default, favours lossless audio and higher resolution among the versions your output can play. <strong>Data saver</strong> favours the lowest bitrate, even on Wi-Fi. If there is only one playable version, both choices play it.</p>
+  <p>Minstrel selects a version when you queue tracks or change output. To apply a change to an album already in the queue, start it again from the library.</p>
+
+  <h3 id="away-quality">Away from home</h3>
+  <p>When you listen on <strong>This device</strong> through a <a href="launchpad">launchpad</a> away from home, you can have it compress lossless music before sending it. This includes listening in the car and on someone else’s Wi-Fi.</p>
+  <ul>
+    <li><strong>Original quality</strong> leaves the selected audio unchanged. This is the default.</li>
+    <li><strong>High</strong> (320 kbit/s), <strong>Very good</strong> (256), <strong>Good</strong> (192) and <strong>Data saver</strong> (128) request AAC. A lower bitrate uses less data per minute. For example, 128 kbit/s is about 1 MB per minute of audio.</li>
+  </ul>
+  <p>This can reduce the transfer even if the server offers only FLAC. The launchpad needs <code>ffmpeg</code>. If only some homes can compress, Settings lists them. Homes without compression send the original. This conversion also stays off at home and for network players.</p>
+  <p><strong>Play home music on players here</strong> appears only after you choose <strong>Play through this device</strong> for a nearby player away from home. Keep Minstrel running and the phone connected. Anyone on that network with the links can fetch the queued music and artwork. Turn the switch off to stop sharing immediately. Permission expires when you leave that network.</p>
+
+  <h3 id="offline">Offline</h3>
+  <p><strong>Keep music on this device</strong> is on by default. Minstrel can save tracks as you play them at home and reuse saved copies away from home. Choose <strong>This device</strong> to preload music on your phone. A network player fetching its own queue won’t fill the phone’s cache.</p>
+  <ul>
+    <li><strong>Preload upcoming tracks</strong> appears when music storage is on. Choose <strong>Off</strong> to stop fetching ahead while keeping ordinary caching and manual downloads. Choose <strong>1</strong>, <strong>2</strong> or <strong>3</strong> to save the playing track and up to that many more in playback order. Start a new queue after changing the count.</li>
+    <li><strong>Also preload on cellular</strong> lets Minstrel refill the buffer as you travel. With this off, automatic preloading waits for an unmetered connection. Some Wi-Fi hotspots count as cellular. Reusing saved music can avoid another download, but tracks you skip may already have used data.</li>
+    <li><strong>Parallel downloads</strong> lets the next track start downloading while the current one is still arriving. It’s off by default. Playback takes priority if the connection slows. Both this switch and the cellular switch appear when the preload count is above zero.</li>
+  </ul>
+  <p class="req">For a journey, try <strong>Play all</strong> on an album. With a count of 3, while track 5 plays, Minstrel can prepare tracks 6, 7 and 8. A single-track queue has nothing ahead to preload. For a long stretch without reception, save the whole album before leaving.</p>
+
+  <h3 id="resume">After a connection drops</h3>
+  <p>Minstrel can keep playing as long as it has enough audio saved. When the connection returns, it can request just the missing parts of an original track if the server supports byte ranges and identifies the file with a strong <code>ETag</code> or a checksum.</p>
+  <p>For example, suppose you replace a FLAC file on Gerbera during an interrupted download. With <a href="https://github.com/gerbera/gerbera/pull/4111">checksum support</a>, Minstrel compares the saved SHA-256 fingerprint and any saved ETag with the new response. If either changes or disappears, Minstrel won’t join the two versions. It also checks the completed file against the fingerprint before keeping it.</p>
+  <p class="aside">A launchpad converting audio to AAC produces different bytes, so the original fingerprint cannot verify that stream.</p>
+
+  <h3 id="storage">Storage and pinned music</h3>
+  <p>Open the ⋮ menu on an album or track and choose <strong>Keep on this device</strong> to download it. Choose <strong>Keep and pin</strong> if you want to protect it when space runs low. Before going offline, open <strong>See what is here</strong> and check that the tracks have finished downloading.</p>
+  <ul>
+    <li><strong>Room for music and artwork</strong> shows how much you’re using, your limit and the free space on the device. The initial limit is roughly a tenth of free space. Drag the slider to change it. Lowering it below current usage asks for confirmation before removing cached data. Pinned music must fit.</li>
+    <li><strong>See what is here</strong> opens <strong>On this device</strong>. Use the ⋮ menu to <strong>Pin</strong> saved music, <strong>Unpin</strong> it so it can be removed later, or <strong>Remove from this device</strong> to delete a local copy.</li>
+    <li><strong>Free up space</strong> appears when you have both pinned and unpinned content. It keeps pinned music and its covers. If pinned music fills your limit, unpin some or raise the limit. If the device itself is nearly full, free some space before trying again.</li>
+    <li><strong>Clear it now</strong> empties the cache without changing your settings. With pins, the button reads <strong>Clear everything, pinned included</strong>. Check the confirmation carefully.</li>
+  </ul>
+  <p class="req">Turning off <strong>Keep music on this device</strong> also removes saved music, including pins, and clears cached artwork after confirmation. Your server library stays intact. Minstrel can still keep up to 128 MB of images for browsing under <strong>Room for artwork</strong>.</p>
+
+  <h3 id="second-line">Second line in lists</h3>
+  <p><strong>Albums</strong> shows the artist and year below each album title. <strong>Tracks</strong> reveals three checkboxes. Pick <strong>Artist</strong> and <strong>Album</strong> to tell recordings apart in a playlist or queue. Add <strong>Composer</strong> to see who wrote the work. Minstrel skips fields the server leaves blank. Turning off Tracks hides the line and remembers your field choices.</p>
+
+  <h3 id="features">Optional features</h3>
+  <ul>
+    <li><strong>Play from here on tap</strong> queues the whole list and starts at the track you tap. With it off, a tap on the phone plays just that track. With the switch off in CarPlay and Android Auto, you still get the selected track and those that follow it. Tapping an individual search result always plays it alone.</li>
+    <li><strong>Shuffle and repeat</strong> shows the controls in the player and, where supported, on the lock screen and in the car. Turn on the switch, then use the buttons to shuffle or repeat. Turning it off also cancels both modes.</li>
+    <li><strong>Larger mini player</strong> gives the album and output their own space. Wider layouts can show queue and volume controls, then a seek bar with elapsed and remaining time. Available width and text size determine what fits. Tap the bar to open the full player.</li>
+    <li><strong>Show track artwork</strong> puts thumbnails beside tracks in albums, folders, search results, saved music, the queue and the playlist editor. Turn it off to leave more room for text. Album covers remain visible. See <a href="#artwork">how Minstrel reuses artwork</a>.</li>
+    <li><strong>Edit server playlists</strong> is off by default. Enable it to <a href="#playlists">create and change playlists</a> on compatible servers. Changes affect the server’s copy, which other listeners may use.</li>
+  </ul>
+
+  <h3 id="artwork">Artwork and caching</h3>
+  <p>Minstrel keeps server icons, album covers and track pictures on the device so you can see them again after restarting the app. A server can help Minstrel check whether a picture at a familiar address has changed.</p>
+  <p>Imagine an album with the same JPEG embedded in every FLAC file. A server such as Gerbera can provide a small fingerprint for each picture, even when every track has a different artwork address. If the fingerprint matches a saved copy, Minstrel displays that copy without downloading the image again. This can save time and mobile data over a satellite connection.</p>
+  <p class="aside">This works with <a href="https://github.com/gerbera/gerbera/pull/4111">Gerbera builds with artwork fingerprints</a> and other servers that provide a SHA-256 <code>Repr-Digest</code> on request. Without it, Minstrel may need to fetch each new image address once.</p>
+
+  <h3 id="playlists">Server playlists</h3>
+  <p>Use a server playlist to keep a selection for another day or another device. The playback queue works without enabling playlist editing. The actions you see depend on the server and your write permissions.</p>
+  <ol>
+    <li>Turn on <strong>Edit server playlists</strong>. Open a track’s ⋮ menu and choose <strong>Add to server playlist</strong>, or use <strong>Select tracks</strong> for several tracks from the same server.</li>
+    <li>Pick an existing playlist and tap <strong>Add</strong>. To create one, choose a writable folder, tap <strong>New</strong>, enter a <strong>Playlist name</strong> and tap <strong>Create and add</strong>.</li>
+    <li>To revise a playlist, open its ⋮ menu and choose <strong>Edit playlist</strong>. Reorder tracks or remove entries, then tap <strong>Save</strong>. Removing a track from a playlist leaves the music file in your library.</li>
+  </ol>
+  <p>On a local Gerbera server, for example, use <strong>New folder</strong> to organise playlists in subfolders. The playlist menu also lets you rename, move or delete a playlist. To move it, choose <strong>Move playlist…</strong>, select a writable destination and tap <strong>Move here</strong>. Gerbera stores new playlists as M3U8 files.</p>
+  <p class="aside">If a folder is missing, check that your <a href="https://github.com/gerbera/gerbera/pull/4090">Gerbera build supports playlist writes</a>, that the folder is listed under <code>writable-playlist-directories</code> and that Gerbera can write there. Enable recursive access for that folder if you want to create subfolders.</p>
+  <p>When connecting through a launchpad, creating or adding to playlists requires version 0.5.0 or later and write permission for your device. Return to the local network to manage existing Gerbera playlists. A paired <a href="navidrome">Subsonic account</a> with write access can also manage its own playlists remotely.</p>
+
+  <h3 id="diagnostics">Network diagnostics</h3>
+  <p>If a server, player or paired home is missing, open <strong>Network diagnostics</strong>. Minstrel checks the phone’s network connections, tests the local connection to the home proxy and searches for servers and players again. Tap <strong>Run again</strong> after switching networks or changing permissions.</p>
+  <p>Use <strong>Copy</strong> or <strong>Share</strong> to send the report to support. Review it first, as it includes network addresses and device names. For a public question, copy only the relevant lines and remove private details. See <a href="#trouble">If something isn’t found</a> for further steps.</p>
 
   <h2 id="car">In the car</h2>
   <p>With Android Auto or CarPlay, Minstrel is among the car's audio apps: <strong>Recent</strong> (folders you played from) and <strong>Library</strong> (your servers), with search and voice (“play <em>album</em> on Minstrel”). Audio only, played from the phone. Away from your Wi-Fi the car reaches your music through <a href="launchpad">the launchpad</a>; choose a compressed quality under Settings → <em>Away from home</em> to go easy on mobile data. More in <a href="car">Your music library in the car</a>.</p>

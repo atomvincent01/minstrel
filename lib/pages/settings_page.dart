@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_services.dart';
 import '../boolean_preference.dart';
@@ -22,6 +23,27 @@ class _SettingsPageState extends State<SettingsPage> {
   static const _original = 'original';
   final _app = AppServices.instance;
 
+  Future<void> _openGuide() async {
+    final guide = Uri.parse('https://minstrelplayer.org/app#settings');
+    try {
+      if (await launchUrl(guide, mode: LaunchMode.externalApplication)) return;
+    } on Exception catch (error) {
+      debugPrint('Could not open the user guide: $error');
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text("Couldn't open the user guide"),
+        content: SelectableText(guide.toString()),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   /// Which homes can compress: it needs ffmpeg on their launchpad.
   String _compressionNote() {
     const what = 'Music from home played on this device over mobile data or elsewhere. '
@@ -39,7 +61,12 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     final player = _app.player;
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        actions: [
+          IconButton(tooltip: 'User guide', icon: const Icon(Icons.help_outline), onPressed: _openGuide),
+        ],
+      ),
       body: ListView(
         children: [
           const ListTile(title: Text('Quality'), dense: true),
