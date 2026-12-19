@@ -7,6 +7,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import '../app_services.dart';
 import '../pages/playlist_editor.dart';
 import 'playing_track.dart';
+import 'playlist_dialog.dart';
 import 'track_drag.dart';
 
 bool _canReference(DidlItem track, MediaServer server) =>
@@ -249,6 +250,8 @@ class _PlaylistPicker extends StatefulWidget {
 }
 
 typedef _FolderContents = ({List<DidlContainer> entries, int? nextStart});
+typedef _PlaylistOrder = List<(String, String?)>;
+typedef _PlaylistCheck = ({Set<DidlItem> repeats, _PlaylistOrder order, bool lastMatches});
 
 class _PlaylistPickerState extends State<_PlaylistPicker> {
   ContentDirectory get _directory => widget.server.contentDirectory;
@@ -338,7 +341,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           _discover(choice);
         }
       });
-    }, onError: (Object error) {
+    }, onError: (Object error) async {
       debugPrint('Could not find playlist destinations: $error');
       if (mounted) {
         setState(() {
@@ -346,6 +349,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           _searches.remove(id);
           _failed.add(id);
         });
+        if (playlistInterrupted(error) && _destination?.folder.id == id && !_writing &&
+            ModalRoute.isCurrentOf(context) == true &&
+            await retryPlaylistAction(context, 'Could not load all playlist folders. Try again?') &&
+            mounted && _destination?.folder.id == id) {
+          setState(() => _discover(parent));
+        }
       }
     }, onDone: () {
       if (mounted) {
@@ -371,7 +380,9 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     final entries = [...?previous?.entries];
     var start = previous?.nextStart ?? 0;
     while (true) {
-      final page = await _directory.browse(folderId, start: start);
+      final page = await readPlaylistWithRetry(context, 'Could not load the playlists in “${destination.folder.title}”. Try again?',
+          () => _directory.browse(folderId, start: start),
+          active: () => _destination == destination && ModalRoute.of(context)?.isCurrent == true);
       if (!mounted || _destination != destination) return (entries: entries, nextStart: null);
       if (start == 0 && !widget.server.device.isSubsonicBridge) _discover(destination, firstPage: page);
       final wanted = _remembered;
@@ -463,10 +474,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     final directory = server.contentDirectory;
     String? id;
     try {
-      id = await directory.createFolder(parentId, name);
-      server.playlistChanged(parentId, id);
+      final folderId = await directory.createFolder(parentId, name);
+      id = folderId;
+      server.playlistChanged(parentId, folderId);
       if (!mounted) return;
-      final folder = await directory.metadata(id);
+      final folder = await readPlaylistWithRetry(context, '“$name” was created. Try opening the folder again?',
+          () => directory.metadata(folderId));
       if (folder is! DidlContainer || folder.id != id || id == parentId || folder.parentId != parentId ||
           folder.isPlaylist || !folder.canCreatePlaylist) {
         throw const FormatException('The new folder is not a writable playlist destination');
@@ -474,6 +487,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       if (mounted) _open(_recordFolder(parent, (folder: folder, ancestors: const [], canCreate: true)));
     } on Object catch (error) {
       debugPrint('Could not open new playlist folder: $error');
+      if (id == null && mounted && playlistInterrupted(error)) {
+        server.playlistChanged(parentId, parentId);
+        final retry = await retryPlaylistAction(context,
+            '“$name” may already exist. Retry to refresh the folder list before creating it again.');
+        if (!retry) return;
+      }
       if (mounted) {
         setState(() {
           _error = id == null ? 'Could not confirm folder creation. Check the folder before retrying.'
@@ -502,21 +521,15 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     var moved = false;
     late String message;
     try {
-      conflict = await _directory.playlistMoveConflict(source, folder);
+      conflict = await readPlaylistWithRetry(context, 'Could not check the destination folder. Try again?',
+          () => _directory.playlistMoveConflict(source, folder));
       if (!mounted) return;
       if (conflict != null) {
         final path = [...destination.ancestors, folder].map((part) => part.title).join(' / ');
-        final overwrite = await showDialog<bool>(
-          context: context,
-          builder: (dialog) => AlertDialog(
-            scrollable: true,
-            title: const Text('Overwrite playlist?'),
-            content: Text('“${source.title}” already exists in “$path”. Moving it here will replace the existing playlist.'),
-            actions: [
-              TextButton(autofocus: true, onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Overwrite')),
-            ],
-          ),
+        final overwrite = await confirmPlaylistAction(context,
+          'Overwrite playlist?',
+          '“${source.title}” already exists in “$path”. Moving it here will replace the existing playlist.',
+          'Overwrite',
         );
         if (overwrite != true) return;
       }
@@ -532,6 +545,22 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         _error = 'Could not verify a safe destination. Check the folder or choose another one.';
         return;
       }
+      final retry = mounted && playlistInterrupted(error) && await retryPlaylistAction(context,
+          '“${source.title}” may have moved. Retry to check its original location before moving it again.');
+      if (retry && mounted) {
+        try {
+          final current = await readPlaylistWithRetry(context, 'Could not check the original playlist. Try again?',
+              () => _directory.metadata(source.id));
+          if (current is DidlContainer && current.isWritablePlaylist && current.id == source.id &&
+              current.parentId == source.parentId && current.title == source.title) {
+            sent = false;
+            _error = 'The playlist is still in its original folder. Choose Move here to try again.';
+            return;
+          }
+        } on Object catch (error) {
+          debugPrint('Could not verify the playlist location: $error');
+        }
+      }
       message = switch (error) {
         UpnpActionException(code: 800) => 'The playlist or destination changed on the server. Check both folders.',
         UpnpActionException(code: 402) => 'Choose a different writable folder for this playlist.',
@@ -545,6 +574,104 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     if (mounted) Navigator.pop(context, (message: message, handled: moved ? 1 : 0));
   }
 
+  Future<_PlaylistCheck> _inspectPlaylist(String? id, List<DidlItem> tracks) async {
+    // Both sides belong to the same server. An occurrence may have its own
+    // ID, a reference to the original, or just the same audio resource.
+    Iterable<String> keys(DidlItem item) sync* {
+      yield 'id:${item.id}';
+      final ref = item.refId;
+      if (ref != null && ref.isNotEmpty) yield 'id:$ref';
+      for (final key in audioResourceKeys(item)) {
+        yield 'audio:$key';
+      }
+    }
+
+    // Index only the selection. Keep the first occurrence of a new recording.
+    final selected = <String, DidlItem>{};
+    final repeats = <DidlItem>{};
+    for (final track in tracks) {
+      final aliases = keys(track).toList();
+      final first = aliases.map((key) => selected[key]).nonNulls.firstOrNull;
+      if (first != null) repeats.add(track);
+      for (final key in aliases) {
+        selected[key] = first ?? track;
+      }
+    }
+    final order = <(String, String?)>[];
+    var lastMatches = false;
+    if (id != null) {
+      await for (final entry in _directory.playlistEntries(id)) {
+        if (!mounted) break;
+        order.add((entry.id, entry.refId));
+        lastMatches = false;
+        for (final key in keys(entry)) {
+          if (selected[key] case final match?) {
+            repeats.add(match);
+            lastMatches = true;
+          }
+        }
+      }
+    }
+    return (repeats: repeats, order: order, lastMatches: lastMatches);
+  }
+
+  Future<({List<DidlItem> tracks, _PlaylistOrder order})?> _tracksToAdd(DidlContainer? playlist, String name) async {
+    final tracks = widget.tracks;
+    late final _PlaylistCheck check;
+    try {
+      check = await readPlaylistWithRetry(context,
+          'Could not check “$name” for duplicates. Nothing was added. Try again?',
+          () => _inspectPlaylist(playlist?.id, tracks));
+    } on Object catch (error) {
+      debugPrint('Could not check the playlist for duplicates: $error');
+      _error = 'Could not check “$name” for duplicates. Nothing was added.';
+      return null;
+    }
+    if (!mounted || !AppServices.instance.serverPlaylists.value) return null;
+    final (:repeats, :order, lastMatches: _) = check;
+    if (repeats.isEmpty) return (tracks: tracks, order: order);
+
+    final single = tracks.length == 1;
+    final titles = tracks.where(repeats.contains).map((track) => track.title).join('\n');
+    final addAll = await confirmPlaylistAction(context,
+      single ? 'Add this track again?' : 'Add duplicate tracks?',
+      single ? '“$titles” is already in “$name”.'
+          : 'Adding all ${tracks.length} tracks to “$name” would repeat '
+            '${repeats.length == 1 ? 'this track' : 'these ${repeats.length} tracks'}:\n\n$titles',
+      single ? 'Add again' : 'Add all',
+      alternative: repeats.length < tracks.length ? 'Add only new' : null,
+    );
+    if (addAll == null) return null;
+    return (tracks: addAll ? tracks : tracks.where((track) => !repeats.contains(track)).toList(), order: order);
+  }
+
+  Future<void> _append(String id, DidlItem track, _PlaylistOrder order) async {
+    while (true) {
+      if (!mounted || !AppServices.instance.serverPlaylists.value) throw StateError('Editing stopped');
+      try {
+        final entry = await _directory.addToPlaylist(id, track.id);
+        order.add((entry, track.id));
+        return;
+      } on Object catch (error) {
+        if (!mounted || !playlistInterrupted(error)) rethrow;
+        final retry = await retryPlaylistAction(context,
+            '“${track.title}” may have been added. Retry to check the playlist and continue from this track.');
+        if (!retry || !mounted || !AppServices.instance.serverPlaylists.value) rethrow;
+        final current = await readPlaylistWithRetry(context, 'Could not verify the last track. Try again?',
+            () => _inspectPlaylist(id, [track]));
+        // Retry only an unchanged playlist. An exact extension by this track
+        // confirms a lost reply. Anything else needs a fresh user decision.
+        if (listEquals(order, current.order)) continue;
+        if (!current.lastMatches || current.order.length != order.length + 1 ||
+            !listEquals(order, current.order.sublist(0, order.length))) {
+          rethrow;
+        }
+        order.add(current.order.last);
+        return;
+      }
+    }
+  }
+
   Future<void> _save() async {
     final playlist = _playlist;
     final name = playlist?.title ?? _name.text.trim();
@@ -552,26 +679,43 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         (playlist == null && (!_creating || name.isEmpty || _destination?.canCreate != true))) {
       return;
     }
-    setState(() => _writing = true);
+    setState(() {
+      _writing = true;
+      _error = null;
+    });
     final server = widget.server;
-    final tracks = widget.tracks;
+    final selection = await _tracksToAdd(playlist, name);
+    if (!mounted) return;
+    if (selection == null || !AppServices.instance.serverPlaylists.value) {
+      setState(() => _writing = false);
+      return;
+    }
+    final tracks = selection.tracks;
     final destination = _destination!;
     final folderId = destination.folder.id;
     String? id = playlist?.id;
     var added = 0;
     late _SaveResult result;
     try {
-      id ??= await server.contentDirectory.createPlaylist(folderId, name);
+      id ??= await _directory.createPlaylist(folderId, name);
       for (final track in tracks) {
-        await server.contentDirectory.addToPlaylist(id, track.id);
+        await _append(id, track, selection.order);
         added++;
       }
       final what = tracks.length == 1 ? '“${tracks.single.title}”' : '${tracks.length} tracks';
-      result = (message: 'Added $what to “$name”', handled: added);
+      result = (message: 'Added $what to “$name”', handled: widget.tracks.length);
     } on Object catch (e) {
       debugPrint('Server playlist write failed: $e');
       final detail = playlist == null && id != null ? 'Created “$name”. ' : '';
-      if (tracks.length == 1 || id == null) {
+      if (id == null && mounted && playlistInterrupted(e)) {
+        server.playlistChanged(folderId, folderId);
+        if (!await retryPlaylistAction(context,
+            '“$name” may have been created. Retry to reload the folder and choose the playlist before adding tracks.')) {
+          if (mounted) setState(() => _writing = false);
+          return;
+        }
+      }
+      if (widget.tracks.length == 1 || id == null) {
         if (id != null) server.playlistChanged(folderId, id);
         // A lost response can follow a successful write. Require a fresh choice.
         if (!mounted) return;
@@ -582,8 +726,10 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         });
         return;
       }
-      result = (message: '${detail}Confirmed $added of ${tracks.length} tracks in “$name”. '
-          'Check whether “${tracks[added].title}” was added before selecting it again.', handled: added + 1);
+      final unconfirmed = tracks[added];
+      result = (message: '${detail}Confirmed $added of ${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'} in “$name”. '
+          'Check whether “${unconfirmed.title}” was added before selecting it again.',
+          handled: widget.tracks.indexOf(unconfirmed) + 1);
     }
     server.playlistChanged(folderId, id);
     await AppServices.instance.rememberPlaylistDestination(server, destination, id, name);

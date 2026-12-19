@@ -107,7 +107,7 @@ class _Directory extends ContentDirectory {
   @override
   Future<BrowseResult> browse(String id, {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
     browseRequests.add((id, start));
-    if (id == browseFailure) throw StateError('Folder temporarily unavailable');
+    if (id == browseFailure) throw TimeoutException('Folder temporarily unavailable');
     if (reading != null && (readingFolder == null || readingFolder == id)) await reading!.future;
     final children = fixtures.didl([_contents(id)], serverUdn: 'uuid:test');
     return fixtures.browsePage(children, start, shortPages ? 1 : count);
@@ -137,6 +137,7 @@ class _Directory extends ContentDirectory {
     writes.add(('create', folderId, title));
     final id = '$folderId/new';
     folderContents[folderId] = _contents(folderId) + _playlistXml(id, title: title);
+    if (writeError case final error?) throw error;
     return id;
   }
 
@@ -144,6 +145,7 @@ class _Directory extends ContentDirectory {
   Future<String> addToPlaylist(String playlistId, String trackId) async {
     writes.add(('append', playlistId, trackId));
     if (appending != null) await appending!.future;
+    if (writeError case final error?) throw error;
     if (refuseAppend) throw UpnpActionException('CreateReference', code: 713);
     final id = 'reference-${writes.length}';
     entries.insert(prependReferences ? 0 : entries.length, id);
@@ -281,7 +283,8 @@ void main() {
   });
 
   Future<void> tap(WidgetTester tester, String label, {bool tooltip = false}) async {
-    await tester.tap(tooltip ? find.byTooltip(label) : find.text(label));
+    final target = tooltip ? find.byTooltip(label) : find.text(label);
+    await tester.tap(label == 'Cancel' ? target.hitTestable() : target);
     await tester.pumpAndSettle();
   }
 
@@ -379,6 +382,7 @@ void main() {
     await open(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
   }
 
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
@@ -864,10 +868,11 @@ void main() {
 
   testWidgets('a lost removal reply stops standard writes and reloads the actual occurrences', (tester) async {
     directory.actions.add(ContentDirectory.deletePlaylistAction);
-    directory.afterRemoval = () => throw StateError('Lost reply after removal');
+    directory.afterRemoval = () => throw TimeoutException('Lost reply after removal');
     await edit(tester);
     await moveToIndex(tester, 3, 0);
     await tap(tester, 'Save');
+    await tap(tester, 'Cancel');
     expect(find.text('Reload'), findsOneWidget);
     final saveButtons = tester.widgetList<TextButton>(find.widgetWithText(TextButton, 'Save'));
     expect(saveButtons.map((button) => button.onPressed), everyElement(isNull));
@@ -971,6 +976,70 @@ void main() {
     });
   }
 
+  testWidgets('retrying a playlist load starts a fresh read and a save retry restores the unsaved draft', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    directory.browseFailure = 'Private/mix';
+    await edit(tester);
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    await removeTracks(tester, ['103']);
+    directory.writeError = TimeoutException('Save interrupted');
+    await tap(tester, 'Save');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.byKey(const ValueKey('103')), findsNothing);
+    await tap(tester, 'Save');
+    expect(directory.writes.last, ('Private/mix', '101,102,103,104', '101,102,104'));
+    expect(directory.writes, hasLength(2));
+  });
+
+  for (final rename in [false, true]) {
+    testWidgets('an interrupted ${rename ? "rename" : "delete"} requires a fresh confirmation', (tester) async {
+      final action = rename ? 'Rename' : 'Delete';
+      directory.actions.add(rename ? ContentDirectory.renamePlaylistAction : ContentDirectory.deletePlaylistAction);
+      directory.writeError = const SocketException('Disconnected');
+      await editMenu(tester);
+      await tap(tester, rename ? 'Rename playlist…' : 'Delete playlist');
+      if (rename) {
+        await tester.enterText(find.byType(TextFormField), 'Next');
+        await tester.pump();
+      }
+      await tap(tester, action);
+      directory.writeError = null;
+      await tap(tester, 'Retry');
+      expect(directory.writes, hasLength(1));
+      await tap(tester, action);
+      expect(directory.writes, hasLength(2));
+    });
+  }
+
+  testWidgets('a saved draft is recognised on retry without sending a second update', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    await removeTracks(tester, ['103']);
+    directory.writeError = TimeoutException('Save reply lost');
+    await tap(tester, 'Save');
+    directory.entries.remove('103');
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.text('Save'), findsNothing);
+  });
+
+  testWidgets('retry confirms an applied rename without sending it twice', (tester) async {
+    directory.actions.add(ContentDirectory.renamePlaylistAction);
+    await editMenu(tester);
+    await tap(tester, 'Rename playlist…');
+    await tester.enterText(find.byType(TextFormField), 'Next');
+    await tester.pump();
+    directory.writeError = TimeoutException('Rename reply lost');
+    await tap(tester, 'Rename');
+    directory.renamed['Private/mix'] = 'Next';
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   testWidgets('a slow read can be cancelled without starting the next page', (tester) async {
     directory.actions.add(ContentDirectory.reorderPlaylistAction);
     directory.shortPages = true;
@@ -1071,6 +1140,19 @@ void main() {
     expect(changed, unorderedEquals(['Private', 'Party']));
     expect(app.lastPlaylistDestination(server)?.playlist, 'Party/moved');
     expect(find.text('Moved “Mix” to “Party”'), findsOneWidget);
+  });
+
+  testWidgets('retry after a move timeout checks the original location and asks before another move', (tester) async {
+    directory.emptyFolder = 'Party';
+    directory.writeError = UpnpActionException(ContentDirectory.movePlaylistAction, httpStatus: 502);
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    await tap(tester, 'Move here');
+    expect(directory.writes, hasLength(2));
   });
 
   testWidgets('only an explicit overwrite replaces the exact namesake on a later page', (tester) async {
@@ -1228,6 +1310,71 @@ void main() {
     });
   }
 
+  testWidgets('the track menu groups enqueue actions and asks once for a repeated recording', (tester) async {
+    await trackList(tester);
+    await tester.longPress(find.text('Song A'));
+    await tester.pumpAndSettle();
+    final rows = find.descendant(of: find.byType(BottomSheet), matching: find.byType(ListTile));
+    expect(tester.widgetList<ListTile>(rows).map((tile) => (tile.title as Text).data),
+        containsAllInOrder(['Enqueue', 'Enqueue from here', 'Add to server playlist']));
+    await tap(tester, 'Add to server playlist');
+    await tap(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    directory.shortPages = true;
+    await tap(tester, 'Add');
+    expect(directory.browseRequests.where((r) => r.$1 == 'Private/mix'),
+        [('Private/mix', 0), ('Private/mix', 1), ('Private/mix', 2), ('Private/mix', 3)]);
+    expect(find.text('“Song A” is already in “Mix”.'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+    expectSelection(tester, 'Private/mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
+    await tap(tester, 'Add again');
+    expect(directory.writes, [('append', 'Private/mix', '17')]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('a failed duplicate check can be retried without guessing from the title', (tester) async {
+    directory.browseFailure = 'Private/mix';
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    expect(find.textContaining('Nothing was added'), findsOneWidget);
+    await tap(tester, 'Retry');
+    expect(find.text('Retry'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    directory.browseFailure = null;
+    directory.folderContents['Private/mix'] = fixtures.track('other', track.title)
+        .replaceFirst('parentID="p"', 'parentID="Private/mix"');
+    await tap(tester, 'Retry');
+    expect(directory.writes, [('append', 'Private/mix', '42')]);
+  });
+
+  testWidgets('cancelling an interrupted check keeps the destination and a retry finds a duplicate', (tester) async {
+    directory.browseFailure = 'Private/mix';
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    await tap(tester, 'Cancel');
+    expectSelection(tester, 'Private/mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    expect(find.text('Add again'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('disabling playlist editing while confirming prevents an append', (tester) async {
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    await app.serverPlaylists.setEnabled(false);
+    await tap(tester, 'Add again');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+  });
+
   testWidgets('track info offers server playlists only after opt-in and advertised support', (tester) async {
     await app.serverPlaylists.setEnabled(false);
     await launch(tester, (context) => showTrackInfo(context, track));
@@ -1251,6 +1398,7 @@ void main() {
     await choosePlaylist(tester, 'Mix');
     expect(directory.writes, isEmpty);
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
     expect(directory.writes, [('append', 'Party/mix', '42')]);
   });
 
@@ -1352,6 +1500,9 @@ void main() {
         await tap(tester, 'Private');
         await choosePlaylist(tester, 'Mix');
         await tap(tester, 'Add');
+        expect(find.text('Add only new'), findsNothing);
+        expect(directory.writes, isEmpty);
+        await tap(tester, 'Add all');
         expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '29')]);
       }
       expect(find.text('Select tracks'), findsOneWidget);
@@ -1359,8 +1510,7 @@ void main() {
     });
   }
 
-  testWidgets('batch append preserves only unsent tracks after a lost reply', (tester) async {
-    directory.lostAppendReply = '17';
+  Future<void> addSelectionToMix(WidgetTester tester) async {
     await trackList(tester);
     await tap(tester, 'Select tracks');
     for (final title in ['Song M', 'Song A', 'Song Z']) {
@@ -1370,6 +1520,71 @@ void main() {
     await tap(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
+  }
+
+  for (final onlyNew in [true, false]) {
+    testWidgets('one decision for a mixed selection preserves order (only new: $onlyNew)', (tester) async {
+      setScreenSize(tester, const Size(375, 667));
+      directory.folderContents['Private/mix'] = fixtures.track('alias', 'Another title')
+          .replaceFirst('parentID="p"', 'parentID="Private/mix"').replaceFirst('alias.flac', '17.flac');
+      await addSelectionToMix(tester);
+      expect(find.textContaining('would repeat this track:\n\nSong A'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Cancel');
+      await tap(tester, 'Cancel');
+      expect(find.text('3 selected'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Add to playlist');
+      await tap(tester, 'Private');
+      await choosePlaylist(tester, 'Mix');
+      await tap(tester, 'Add');
+      await tap(tester, onlyNew ? 'Add only new' : 'Add all');
+      expect(directory.writes, [
+        ('append', 'Private/mix', '42'),
+        if (!onlyNew) ('append', 'Private/mix', '17'),
+        ('append', 'Private/mix', '29'),
+      ]);
+      expect(find.text('Select tracks'), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
+  testWidgets('a new playlist also checks repeated references within the selection before creating it', (tester) async {
+    await openPlaylistMenu(tester);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Select tracks');
+    for (final target in [find.text('Same recording').first, find.text('Same recording').last]) {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tap(tester, 'Add to playlist');
+    await tap(tester, 'Party');
+    await tap(tester, 'New');
+    await tester.enterText(playlistName(), 'Once');
+    await tester.pump();
+    await tap(tester, 'Create and add');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add only new');
+    expect(directory.writes, [('create', 'Party', 'Once'), ('append', 'Party/new', '101')]);
+  });
+
+  testWidgets('a lost reply after skipping a duplicate keeps the unsent selection', (tester) async {
+    directory.entries.removeWhere((id) => directory.sources[id] != '42');
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    await tap(tester, 'Add only new');
+    await tap(tester, 'Cancel');
+    expect(find.textContaining('Confirmed 0 of 2 tracks'), findsOneWidget);
+    expect(directory.writes, [('append', 'Private/mix', '17')]);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(tester.widget<ListTile>(rowWithTitle('Song M')).tileColor, isNotNull);
+  });
+
+  testWidgets('batch append preserves only unsent tracks after a lost reply', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    await tap(tester, 'Cancel');
     expect(find.textContaining('Confirmed 1 of 3 tracks in “Mix”. Check whether “Song A”'), findsOneWidget);
     expect(find.text('1 selected'), findsOneWidget);
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17')]);
@@ -1379,6 +1594,41 @@ void main() {
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17'),
       ('append', 'Private/mix', '29')]);
     expect(find.text('Select tracks'), findsOneWidget);
+  });
+
+  testWidgets('retry resumes after a lost reply without appending either confirmed track twice', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    expect(directory.writes, hasLength(2));
+    directory.browseFailure = 'Private/mix';
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(2));
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '17', '29']);
+    expect(find.text('Added 3 tracks to “Mix”'), findsOneWidget);
+  });
+
+  testWidgets('a failed append retries only when the server order is unchanged', (tester) async {
+    directory.entries.clear();
+    directory.writeError = TimeoutException('Not delivered');
+    await addSelectionToMix(tester);
+    expect(directory.writes, hasLength(1));
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '42', '17', '29']);
+    expect(directory.entries, hasLength(3));
+  });
+
+  testWidgets('a different server edit during a lost reply stops the batch', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    directory.entries.insert(0, '101');
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '17']);
+    expect(find.text('1 selected'), findsOneWidget);
   });
 
   testWidgets('batch selection requires opt-in and CreateReference on the displayed server', (tester) async {
@@ -1395,6 +1645,7 @@ void main() {
   });
 
   testWidgets('changing folders clears the selection and adds only to the confirmed Mix', (tester) async {
+    directory.entries.clear();
     await open(tester, 'Party');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Up one level', tooltip: true);
@@ -1500,6 +1751,7 @@ void main() {
   }
 
   testWidgets('an older preference without ancestor titles leaves both fields empty', (tester) async {
+    directory.entries.clear();
     await app.prefs.setStringList('playlistDestination./uuid%3Atest', ['Private', 'Mix', 'Private/mix', 'pc', 'Private']);
     await open(tester, 'Private');
     expectSelection(tester, null);
@@ -1513,6 +1765,7 @@ void main() {
 
   testWidgets('leaving a remembered folder while it loads keeps the newly opened folder', (tester) async {
     await rememberMix(tester);
+    directory.folderContents['Party/mix'] = '';
     directory.readingFolder = 'Private';
     directory.reading = Completer<void>();
     await tester.tap(find.text('Open'));
@@ -1534,6 +1787,7 @@ void main() {
   });
 
   testWidgets('a pending append keeps its dialog open until the server replies', (tester) async {
+    directory.entries.clear();
     directory.appending = Completer<void>();
     await open(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
@@ -1699,6 +1953,7 @@ void main() {
         directory._folderXml('Music', 'pc', 'Music');
     directory.browseFailure = 'Music';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    await tap(tester, 'Cancel');
     expect(find.text('Could not load all destination folders.'), findsOneWidget);
     expect(find.text('Select a folder'), findsOneWidget);
     expect(rowWithTitle('Private'), findsOneWidget);
@@ -1727,9 +1982,12 @@ void main() {
     expect(directory.writes, [('create', 'playlists', 'Car'), ('append', 'playlists/new', '42')]);
     await tap(tester, 'Open');
     expectSelection(tester, 'playlists/new');
+    directory.folderContents['playlists/new'] = directory._entryXml('playlists/new', 'reference-2');
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
+    expect(directory.writes, hasLength(3));
     expect(directory.writes.last, ('append', 'playlists/new', '42'));
-    expect(directory.browseRequests.map((r) => r.$1).toSet(), {'playlists'});
+    expect(directory.browseRequests.map((r) => r.$1).toSet(), {'playlists', 'playlists/new'});
   });
 
   testWidgets('creates a folder on the server and saves a playlist in that folder', (tester) async {
@@ -1773,6 +2031,7 @@ void main() {
   }
 
   testWidgets('a refused folder creation keeps the parent and its playlists', (tester) async {
+    directory.entries.clear();
     directory.folderCreation.add('Private');
     directory.writeError = UpnpActionException('CreateObject', code: 713);
     await open(tester, 'Private');
@@ -1787,8 +2046,10 @@ void main() {
   });
 
   testWidgets('going up after a folder fails leaves its error behind', (tester) async {
+    directory.entries.clear();
     directory.browseFailure = 'Party';
     await open(tester, 'Party');
+    await tap(tester, 'Cancel');
     expect(find.text('Could not load this folder.'), findsOneWidget);
     await tap(tester, 'Up one level', tooltip: true);
     expect(find.text('Could not load this folder.'), findsNothing);
@@ -1799,6 +2060,7 @@ void main() {
   });
 
   testWidgets('equally named writable destinations show their parents and keep separate playlists', (tester) async {
+    directory.entries.clear();
     directory.folderContents.addAll({
       'pc': directory._folderXml('a', 'pc', 'Studio') + directory._folderXml('b', 'pc', 'Home'),
       'a': directory._folderXml('studioMixes', 'a', 'Mixes', writable: true),
@@ -1821,6 +2083,7 @@ void main() {
   });
 
   testWidgets('append-only targets require an unrestricted folder and a directly writable playlist', (tester) async {
+    directory.entries.clear();
     directory.actions.remove('CreateObject');
     directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
@@ -1847,6 +2110,21 @@ void main() {
     await choosePlaylist(tester, 'Replacement');
     await tap(tester, 'Add');
     expect(directory.writes.last, ('append', 'Private/new', '42'));
+  });
+
+  testWidgets('retry after a lost create reply reloads the folder without creating a second playlist', (tester) async {
+    await open(tester, 'Party');
+    await tap(tester, 'New');
+    await tester.enterText(playlistName(), 'Night');
+    await tester.pump();
+    directory.writeError = TimeoutException('Lost reply');
+    await tap(tester, 'Create and add');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, [('create', 'Party', 'Night')]);
+    await choosePlaylist(tester, 'Night');
+    await tap(tester, 'Add');
+    expect(directory.writes, [('create', 'Party', 'Night'), ('append', 'Party/new', '42')]);
   });
 
   testWidgets('editing a selected name creates a new playlist without changing the existing one', (tester) async {
