@@ -49,11 +49,19 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
   }
 
   Future<void> save(List<FolderShortcut> next) async {
-    final saved = await _prefs.setStringList(_key, [
-      for (final s in next) ...[s.id, s.parent, s.title],
-    ]);
-    if (!saved) throw StateError('Could not save folder shortcuts');
-    value = List.unmodifiable(next);
+    // Keep the drop position visible while the platform saves the order.
+    final before = value;
+    final pending = List<FolderShortcut>.unmodifiable(next);
+    value = pending;
+    try {
+      final saved = await _prefs.setStringList(_key, [
+        for (final s in pending) ...[s.id, s.parent, s.title],
+      ]);
+      if (!saved) throw StateError('Could not save folder shortcuts');
+    } catch (_) {
+      if (identical(value, pending)) value = before;
+      rethrow;
+    }
     onCarChange?.call('0');
   }
 

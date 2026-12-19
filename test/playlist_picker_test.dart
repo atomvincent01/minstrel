@@ -523,6 +523,7 @@ void main() {
     await tester.pumpAndSettle();
     final cover = find.descendant(of: rowWithTitle('Albums'), matching: find.byType(CoverArt));
     expect(tester.widget<CoverArt>(cover).uri, Uri.parse(art));
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
     await shortcutAction(tester, 'Playlists', 'Add shortcut');
     expect(rowWithTitle('Playlists'), findsOneWidget);
     double top(String title) => tester.getTopLeft(rowWithTitle(title)).dy;
@@ -548,6 +549,37 @@ void main() {
     expect(rowWithTitle('Albums'), findsNothing);
     await shortcutAction(tester, 'Playlists', 'Remove shortcut');
     expect(top('Audio'), lessThan(top('Playlists')));
+    expect(directory.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('dragging a shortcut only changes the pinned rows and respects cancellation', (tester) async {
+    setScreenSize(tester, const Size(320, 640));
+    final shortcuts = app.folderShortcuts(server);
+    addTearDown(() => shortcuts.save([]));
+    directory.folderContents['0'] =
+        [for (var i = 1; i <= 16; i++) directory._folderXml('f$i', '0', 'Folder $i')].join();
+    await shortcuts.save([for (var i = 1; i <= 3; i++) (id: 'f$i', parent: '0', title: 'Folder $i')]);
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.drag_handle), findsNWidgets(3));
+    expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 48));
+    final cancelled = await dragTo(tester, 'f1', handle(tester, 'f3'));
+    await cancelled.cancel();
+    await tester.pumpAndSettle();
+    expect(shortcuts.value.map((s) => s.id), ['f1', 'f2', 'f3']);
+
+    final drag = await dragTo(tester, 'f1', tester.getCenter(rowWithTitle('Folder 5')));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(shortcuts.value.map((s) => s.id), ['f2', 'f3', 'f1']);
+    expect(handle(tester, 'f1').dy, lessThan(tester.getTopLeft(rowWithTitle('Folder 4')).dy));
+    await move(tester, 'f1', 'f2');
+    expect(handle(tester, 'f1').dy, lessThan(handle(tester, 'f2').dy));
+    expect(directory.browseRequests, [('0', 0)]);
+    await tap(tester, 'Filter', tooltip: true);
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    await tap(tester, 'Close filter', tooltip: true);
+    expect(shortcuts.value.map((s) => s.id), ['f1', 'f2', 'f3']);
     expect(directory.writes, isEmpty);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
@@ -595,9 +627,12 @@ void main() {
     expect(refreshed, [endsWith('|video'), root]);
     expect(rowWithTitle('All Video'), findsOneWidget);
     expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Albums', 'Audio', 'First', 'Second']);
-    await shortcutAction(tester, 'Albums', 'Move shortcut up');
+    refreshed.clear();
+    await move(tester, 'albums', 'all');
+    expect(refreshed, [root]);
     final restarted = _Services(app.prefs, registry);
     addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(server).value.map((s) => s.id), ['p', 'albums', 'all', 'missing']);
     expect(restarted.folderShortcuts(server).inCar.map((s) => s.id), ['p', 'albums', 'missing']);
     expect(restarted.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).showInCar('all'), isTrue);
     await tapFolderButton(tester, 'All Video', 'Show in car');
@@ -628,6 +663,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
     await tester.pumpAndSettle();
     expect(find.text('Folder unavailable. Tap to retry.'), findsNWidgets(2));
+    await move(tester, 'all', 'gone');
+    expect(shortcuts.value.first.id, 'gone');
     await shortcutAction(tester, 'Old', 'Remove shortcut');
     expect(rowWithTitle('Old'), findsNothing);
     expect(shortcuts.value.single.id, 'all');

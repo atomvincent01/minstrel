@@ -17,6 +17,7 @@ import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/relay_prompt.dart';
 import '../widgets/shortcut_actions.dart';
+import '../widgets/track_drag.dart';
 import '../widgets/track_info.dart';
 import 'search_page.dart';
 
@@ -300,10 +301,10 @@ class _BrowsePageState extends State<BrowsePage> {
     final listId = _listId;
     void open(Widget page) => pushKeepingScrollPosition(context, page, sameList: () => _listId == listId);
 
-    Widget folder(DidlContainer c, {bool pinned = false}) => ContainerTile(
+    Widget folder(DidlContainer c, {Widget? shortcut}) => ContainerTile(
       container: c,
       folders: _shortcuts,
-      pinned: pinned,
+      shortcut: shortcut,
       placeholder: FolderShortcuts.placeholder(c),
       onMore: () => showQueueActions(context,
           title: c.title,
@@ -320,18 +321,20 @@ class _BrowsePageState extends State<BrowsePage> {
       )),
     );
 
-    Widget shortcut(FolderShortcut link) {
+    Widget shortcut(FolderShortcut link, int index) {
+      final marker = links.length > 1
+          ? reorderHandle(index, key: ValueKey('drag-${link.id}'), label: 'Move shortcut')
+          : const Icon(Icons.shortcut, size: 16, semanticLabel: 'Shortcut');
       final direct = promoted[link.id];
-      if (direct != null) return folder(direct, pinned: true);
+      if (direct != null) return folder(direct, shortcut: marker);
       return FutureBuilder<DidlContainer?>(
-        key: ValueKey((widget.server, link.id)),
         future: link.parent == '0' && _objects.isEmpty && _loading != null
             ? null
             : _shortcutMetadata.putIfAbsent(link.id, () => FolderShortcuts.resolve(link, widget.server.contentDirectory)),
         builder: (context, snapshot) {
           final waiting = snapshot.connectionState != ConnectionState.done;
           final target = waiting ? null : snapshot.data;
-          if (target != null) return folder(target, pinned: true);
+          if (target != null) return folder(target, shortcut: marker);
           void manage() => showMenuSheet<void>(context,
               builder: (_) => ShortcutActions(shortcuts: _shortcuts, folder: link, atRoot: true));
           return ListTile(
@@ -341,6 +344,7 @@ class _BrowsePageState extends State<BrowsePage> {
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               CarFolderButton.shortcut(_shortcuts, link),
               IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: manage),
+              marker,
             ]),
             onLongPress: manage,
             onTap: waiting ? null : () => setState(() {
@@ -349,6 +353,25 @@ class _BrowsePageState extends State<BrowsePage> {
           );
         },
       );
+    }
+
+    Widget listing(IndexedWidgetBuilder buildRow) {
+      final contents = SliverChildBuilderDelegate(buildRow,
+          childCount: (showHeader ? 1 : 0) + rows.length + (_done ? 0 : 1), semanticIndexOffset: links.length);
+      if (!_atRoot) return ListView.custom(primary: true, childrenDelegate: contents);
+      // One scroll position, but only the shortcut prefix accepts drops.
+      return CustomScrollView(primary: true, slivers: [
+        if (links.isNotEmpty) SliverReorderableList(
+          itemCount: links.length,
+          itemBuilder: (_, index) => KeyedSubtree(
+            key: ValueKey((widget.server, links[index].id)),
+            child: shortcut(links[index], index),
+          ),
+          proxyDecorator: (child, _, _) => Material(elevation: 6, child: child),
+          onReorderItem: (from, to) => updateShortcut(ScaffoldMessenger.of(context), _shortcuts, links[from], to),
+        ),
+        SliverSafeArea(top: false, left: false, right: false, sliver: SliverList(delegate: contents)),
+      ]);
     }
 
     return Scaffold(
@@ -395,16 +418,11 @@ class _BrowsePageState extends State<BrowsePage> {
               server: widget.server,
               tracks: rows,
               builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
-              onNotification: (n) {
-                if (n.metrics.extentAfter < 800) _loadMore();
-                return false;
-              },
-              child: ListView.builder(
-                primary: true,
-                itemCount: links.length + (showHeader ? 1 : 0) + rows.length + (_done ? 0 : 1),
-                itemBuilder: (context, index) {
-                  if (index < links.length) return shortcut(links[index]);
-                  final rawIndex = index - links.length;
+                onNotification: (n) {
+                  if (n.metrics.extentAfter < 800) _loadMore();
+                  return false;
+                },
+                child: listing((context, rawIndex) {
                   if (showHeader && rawIndex == 0) {
                     // The name lives here rather than only in the app bar: with
                     // five actions and a back button there is almost nothing
@@ -491,9 +509,9 @@ class _BrowsePageState extends State<BrowsePage> {
                             audio: item.isAudio),
                       ),
                   };
-                },
+                }),
               ),
-            )),
+            ),
       bottomNavigationBar: MiniPlayer(onOpen: open),
     );
   }
@@ -673,7 +691,7 @@ class _SearchButtonState extends State<_SearchButton> {
 class ContainerTile extends StatelessWidget {
   final DidlContainer container;
   final FolderShortcuts? folders;
-  final bool pinned;
+  final Widget? shortcut;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
@@ -682,7 +700,7 @@ class ContainerTile extends StatelessWidget {
 
   const ContainerTile(
       {super.key, required this.container, required this.onTap, required this.onMore,
-      this.placeholder = Icons.folder, this.pinned = false, this.folders});
+      this.placeholder = Icons.folder, this.shortcut, this.folders});
 
   @override
   Widget build(BuildContext context) {
@@ -709,13 +727,10 @@ class ContainerTile extends StatelessWidget {
       title: Text(container.title),
       subtitle: hasDetails ? Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        if (pinned) const Padding(
-          padding: EdgeInsetsDirectional.only(end: 8),
-          child: Icon(Icons.shortcut, size: 16, semanticLabel: 'Shortcut'),
-        ),
         if (container.childCount != null) Text('${container.childCount}'),
         if (folders != null && container.id.isNotEmpty && container.id != '0') CarFolderButton(folders!, container),
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: onMore),
+        ?shortcut,
       ]),
       onTap: onTap,
       onLongPress: onMore,

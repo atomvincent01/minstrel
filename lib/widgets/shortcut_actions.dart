@@ -46,6 +46,27 @@ class CarFolderButton extends StatelessWidget {
   );
 }
 
+/// The menu and the drag handle both use the final position after removal.
+Future<void> updateShortcut(ScaffoldMessengerState messenger, FolderShortcuts shortcuts,
+    FolderShortcut folder, int? destination, {bool announce = false}) async {
+  final index = shortcuts.indexOf(folder.id);
+  if (index == destination || (index < 0 && destination == null)) return;
+  final next = [...shortcuts.value];
+  if (index >= 0) next.removeAt(index);
+  if (destination != null) next.insert(destination, folder);
+  try {
+    await shortcuts.save(next);
+    if (messenger.mounted && announce) {
+      messenger.showSnackBar(SnackBar(content: Text(index >= 0 ? 'Shortcut removed' : 'Shortcut added')));
+    }
+  } on Object catch (error) {
+    debugPrint('Could not update shortcuts: $error');
+    if (messenger.mounted) {
+      messenger.showSnackBar(const SnackBar(content: Text('Could not save shortcuts. Please try again.')));
+    }
+  }
+}
+
 /// Folder actions on the device, independent of server playlist permissions.
 class ShortcutActions extends StatelessWidget {
   final FolderShortcuts shortcuts;
@@ -65,20 +86,7 @@ class ShortcutActions extends StatelessWidget {
       onTap: () async {
         final messenger = ScaffoldMessenger.of(context);
         Navigator.pop(context);
-        final next = [...list];
-        if (pinned) next.removeAt(index);
-        if (destination != null) next.insert(destination, folder);
-        try {
-          await shortcuts.save(next);
-          if (messenger.mounted && !atRoot) {
-            messenger.showSnackBar(SnackBar(content: Text(pinned ? 'Shortcut removed' : 'Shortcut added')));
-          }
-        } on Object catch (error) {
-          debugPrint('Could not update shortcuts: $error');
-          if (messenger.mounted) {
-            messenger.showSnackBar(const SnackBar(content: Text('Could not save shortcuts. Please try again.')));
-          }
-        }
+        await updateShortcut(messenger, shortcuts, folder, destination, announce: !atRoot);
       },
     );
     if (!pinned) return action(Icons.shortcut, 'Add shortcut', list.length);
