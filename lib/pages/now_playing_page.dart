@@ -185,49 +185,97 @@ class PlaybackProgress extends StatefulWidget {
 }
 
 class _PlaybackProgressState extends State<PlaybackProgress> {
-  double? _dragging;
+  final _player = AppServices.instance.player;
+  late final StreamSubscription<Duration> _positions;
+  late Duration _position;
+  bool _dragging = false;
+  Timer? _pending;
+
+  @override
+  void initState() {
+    super.initState();
+    _position = _player.positions.value;
+    _positions = _player.positions.listen((position) {
+      if (_dragging) return;
+      if (_pending != null) {
+        // A renderer can acknowledge the command before its next poll
+        // catches up. It reports whole seconds and may already be playing.
+        final delta = position.inSeconds - _position.inSeconds;
+        if (delta < 0 || delta > 2) return;
+        _clearPending();
+      }
+      if (_position != position) setState(() => _position = position);
+    });
+  }
+
+  @override
+  void dispose() {
+    _positions.cancel();
+    _pending?.cancel();
+    super.dispose();
+  }
+
+  void _clearPending() {
+    _pending?.cancel();
+    _pending = null;
+  }
+
+  void _resumeUpdates() {
+    _clearPending();
+    setState(() => _position = _player.positions.value);
+  }
+
+  Future<void> _seek(double value) async {
+    _dragging = false;
+    final target = Duration(milliseconds: value.round());
+    setState(() => _position = target);
+    // A renderer that ignores Seek must not freeze the display indefinitely.
+    final pending = _pending = Timer(const Duration(seconds: 5), _resumeUpdates);
+    try {
+      await _player.seek(target);
+    } catch (error) {
+      if (!mounted || _pending != pending) return;
+      _resumeUpdates();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not seek: ${describeFailure(error)}')));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final player = AppServices.instance.player;
-    return StreamBuilder<Duration>(
-      stream: player.positions,
-      builder: (context, snap) {
-        final max = math.max(0.0, widget.duration?.inMilliseconds.toDouble() ?? 0.0);
-        final value = (_dragging ?? snap.data?.inMilliseconds.toDouble() ?? 0.0).clamp(0.0, max);
-        final elapsed = Duration(milliseconds: value.round());
-        final slider = Slider(
-          value: value,
-          max: max == 0 ? 1 : max,
-          onChanged: max == 0 ? null : (v) => setState(() => _dragging = v),
-          onChangeEnd: (v) {
-            player.seek(Duration(milliseconds: v.round()));
-            setState(() => _dragging = null);
-          },
-        );
-        // Tabular digits stop 1 and 8 from moving the colons or the slider.
-        const clock = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
-        final duration = widget.duration;
-        final time = Text(formatDuration(elapsed, padTo: duration), style: clock, textDirection: TextDirection.ltr);
-        final remaining = duration != null && duration > Duration.zero
-            ? Text('-${formatDuration(duration - elapsed, padTo: duration)}', style: clock, textDirection: TextDirection.ltr)
-            : const SizedBox.shrink();
-        if (widget.compact && max > 0) {
-          return Row(children: [time, Expanded(child: slider), remaining]);
-        }
-        return Column(
-          children: [
-            slider,
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [time, remaining],
-              ),
-            ),
-          ],
-        );
+    final max = math.max(0.0, widget.duration?.inMilliseconds.toDouble() ?? 0.0);
+    final value = _position.inMilliseconds.toDouble().clamp(0.0, max);
+    final elapsed = Duration(milliseconds: value.round());
+    final slider = Slider(
+      value: value,
+      max: max == 0 ? 1 : max,
+      onChangeStart: (_) {
+        _clearPending();
+        _dragging = true;
       },
+      onChanged: max == 0 ? null : (v) => setState(() => _position = Duration(milliseconds: v.round())),
+      onChangeEnd: _seek,
+    );
+    // Tabular digits stop 1 and 8 from moving the colons or the slider.
+    const clock = TextStyle(fontFeatures: [FontFeature.tabularFigures()]);
+    final duration = widget.duration;
+    final time = Text(formatDuration(elapsed, padTo: duration), style: clock, textDirection: TextDirection.ltr);
+    final remaining = duration != null && duration > Duration.zero
+        ? Text('-${formatDuration(duration - elapsed, padTo: duration)}', style: clock, textDirection: TextDirection.ltr)
+        : const SizedBox.shrink();
+    if (widget.compact && max > 0) {
+      return Row(children: [time, Expanded(child: slider), remaining]);
+    }
+    return Column(
+      children: [
+        slider,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [time, remaining],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -77,9 +77,13 @@ class _Player extends LibraryTestPlayer {
   (int, int)? moved;
   int? removed;
   Duration? sought;
+  bool failSeek = false;
 
   @override
-  Future<void> seek(Duration position) async => sought = position;
+  Future<void> seek(Duration position) async {
+    sought = position;
+    if (failSeek) throw StateError('Seek unavailable');
+  }
 
   @override
   Future<void> skipToPrevious() async => transport.add('previous');
@@ -577,6 +581,7 @@ void main() {
       player.playbackState.add(PlaybackState());
       player.positions.add(Duration.zero);
       player.sought = null;
+      player.failSeek = false;
       player.transport.clear();
     });
   }
@@ -921,6 +926,12 @@ void main() {
     expect(output, findsOneWidget);
   });
 
+  Future<void> reportPosition(WidgetTester tester, Duration position, {String? elapsed}) async {
+    services.player.positions.add(position);
+    await tester.pumpAndSettle();
+    if (elapsed != null) expect(find.text(elapsed), findsOneWidget);
+  }
+
   for (final compact in [true, false]) {
     testWidgets('the ${compact ? 'mini' : 'full'} player keeps both clocks and the slider still', (tester) async {
       final player = services.player;
@@ -945,8 +956,7 @@ void main() {
       }
 
       Future<(Rect, List<double>)> sample(int seconds, String elapsed, String left) async {
-        player.positions.add(Duration(seconds: seconds));
-        await tester.pumpAndSettle();
+        await reportPosition(tester, Duration(seconds: seconds));
         return (tester.getRect(find.byType(Slider)), [...colons(elapsed), ...colons(left)]);
       }
 
@@ -979,12 +989,36 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.byTooltip('Play on: This device'), findsOneWidget);
     expect(find.byIcon(Icons.volume_up), findsNothing);
-    await tester.tap(find.byType(Slider));
+    final slider = find.byType(Slider);
+    final touch = await tester.startGesture(tester.getCenter(slider));
+    await tester.pump(const Duration(milliseconds: 300));
+    final bar = tester.widget<InkWell>(find.byKey(const ValueKey('mini-player')));
+    expect(bar.splashFactory, NoSplash.splashFactory);
+    expect(bar.highlightColor, Colors.transparent);
+    await touch.moveBy(const Offset(24, 0));
+    await tester.pump();
+    await touch.moveBy(const Offset(24, 0));
+    await tester.pump();
+    final preview = tester.widget<Slider>(slider).value;
+    expect(preview, greaterThan(tester.widget<Slider>(slider).max / 2));
+    expect(player.sought, isNull);
+    await touch.up();
+    await tester.pump();
+    final forward = player.sought!;
+    expect(forward.inMilliseconds, preview.round());
+    expect(tester.widget<Slider>(slider).value, closeTo(preview, 1));
+    await reportPosition(tester, const Duration(minutes: 2, seconds: 57));
+    expect(tester.widget<Slider>(slider).value, closeTo(preview, 1));
+
+    // Reverse direction before the renderer confirms the first seek.
+    await tester.tap(slider);
     await tester.pumpAndSettle();
     expect(player.sought!.inSeconds, closeTo(210, 1));
     expect(find.byType(NowPlayingPage), findsNothing);
-    player.positions.add(const Duration(minutes: 8));
-    await tester.pumpAndSettle();
+    await reportPosition(tester, forward, elapsed: '3:30');
+    await reportPosition(tester, const Duration(minutes: 3, seconds: 29), elapsed: '3:30');
+    await reportPosition(tester, const Duration(minutes: 3, seconds: 31), elapsed: '3:31');
+    await reportPosition(tester, const Duration(minutes: 8));
     expect(find.text('-0:00'), findsOneWidget);
     await tester.tap(find.text('Queue'));
     await tester.pumpAndSettle();
@@ -1000,7 +1034,40 @@ void main() {
     expect(find.text('Queue'), findsNothing);
     expect(find.byType(Slider), findsNothing);
     expect(find.byTooltip('Next track'), findsOneWidget);
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('Now Playing releases pending seeks on confirmation, timeout, track change or failure', (tester) async {
+    final player = services.player;
+    const item = MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7));
+    queueItem(item);
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await reportPosition(tester, const Duration(seconds: 30), elapsed: '0:30');
+    final slider = find.descendant(of: find.byType(PlaybackProgress), matching: find.byType(Slider));
+
+    await tester.tap(slider);
+    await tester.pump();
+    await reportPosition(tester, player.sought! + const Duration(seconds: 2), elapsed: '3:32');
+    await reportPosition(tester, const Duration(seconds: 45), elapsed: '0:45');
+
+    await tester.tap(slider);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('3:30'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('0:45'), findsOneWidget);
+
+    await tester.tap(slider);
+    await tester.pump();
+    player.mediaItem.add(item.copyWith(id: '2', title: 'Second'));
+    await reportPosition(tester, Duration.zero, elapsed: '0:00');
+    expect(find.text('Second'), findsOneWidget);
+
+    player.failSeek = true;
+    await tester.tap(slider);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.textContaining('Could not seek')), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   void reduceMotion(WidgetTester tester) {
     final platform = tester.binding.platformDispatcher;
