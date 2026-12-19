@@ -1,6 +1,50 @@
-import 'package:flutter/material.dart';
+import 'dart:math' show pi;
 
+import 'package:flutter/material.dart';
+import 'package:minstrel_core/minstrel_core.dart';
+
+import '../boolean_preference.dart';
 import '../folder_shortcuts.dart';
+
+/// Tap the car without opening the folder or its action sheet.
+class CarFolderButton extends StatelessWidget {
+  final FolderShortcuts folders;
+  final String id;
+  final String parent;
+  final DidlContainer? folder;
+
+  CarFolderButton(this.folders, DidlContainer target, {super.key})
+      : id = target.id, parent = target.parentId, folder = target;
+
+  CarFolderButton.shortcut(this.folders, FolderShortcut link, {super.key})
+      : id = link.id, parent = link.parent, folder = null;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: folders,
+    builder: (context, _) {
+      final shown = folder == null ? folders.showInCar(id) : folders.visible(folder!);
+      final colors = Theme.of(context).colorScheme;
+      final color = shown ? colors.primary : colors.onSurfaceVariant;
+      return Semantics(
+        toggled: shown,
+        child: IconButton(
+          tooltip: shown ? 'Hide in car' : 'Show in car',
+          onPressed: () => saveSetting(context, folders.setVisible(id, parent, !shown)),
+          icon: Stack(alignment: Alignment.center, children: [
+            Icon(Icons.directions_car_outlined, size: 20, color: color),
+            if (!shown) Transform.rotate(
+              angle: -pi / 4,
+              child: Container(width: 23, height: 4, decoration: BoxDecoration(
+                color: color, border: Border.all(color: colors.surface),
+              )),
+            ),
+          ]),
+        ),
+      );
+    },
+  );
+}
 
 /// Folder actions on the device, independent of server playlist permissions.
 class ShortcutActions extends StatelessWidget {

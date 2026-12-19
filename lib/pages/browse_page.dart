@@ -64,7 +64,7 @@ class _BrowsePageState extends State<BrowsePage> {
 
   final _objects = <DidlObject>[];
   final _playlistSiblings = <(String, Uri), List<DidlObject>>{};
-  final _shortcutMetadata = <String, Future<DidlObject?>>{};
+  final _shortcutMetadata = <String, Future<DidlContainer?>>{};
   bool get _atRoot => widget.containerId == '0';
   FolderShortcuts get _shortcuts => AppServices.instance.folderShortcuts(widget.server);
 
@@ -286,17 +286,10 @@ class _BrowsePageState extends State<BrowsePage> {
     final shown = _shown;
     final filtering = _filter != null;
     final links = _atRoot && !filtering ? _shortcuts.value : const <FolderShortcut>[];
-    final byId = {for (final link in links) link.id: link};
-    if (!filtering) _shortcutMetadata.removeWhere((id, _) => !byId.containsKey(id));
+    if (!filtering) _shortcutMetadata.removeWhere((id, _) => _shortcuts.indexOf(id) < 0);
     // Keep the original result intact for paging, filtering and playing.
-    final promoted = <String, DidlContainer>{};
-    final rows = links.isEmpty ? shown : shown.where((row) {
-      if (row is! DidlContainer) return true;
-      final link = byId[row.id];
-      if (link == null || !FolderShortcuts.matches(link, row)) return true;
-      promoted[row.id] = row;
-      return false;
-    }).toList();
+    final promoted = FolderShortcuts.promoted(links, shown);
+    final rows = promoted.isEmpty ? shown : shown.where((o) => o is! DidlContainer || !promoted.containsKey(o.id)).toList();
     // A page of tracks with no folders shows the album art once at the top.
     // Check the contents because some servers report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
@@ -309,8 +302,9 @@ class _BrowsePageState extends State<BrowsePage> {
 
     Widget folder(DidlContainer c, {bool pinned = false}) => ContainerTile(
       container: c,
+      folders: _shortcuts,
       pinned: pinned,
-      placeholder: c.isPlaylist ? Icons.queue_music : Icons.folder,
+      placeholder: FolderShortcuts.placeholder(c),
       onMore: () => showQueueActions(context,
           title: c.title,
           playlist: c,
@@ -329,22 +323,25 @@ class _BrowsePageState extends State<BrowsePage> {
     Widget shortcut(FolderShortcut link) {
       final direct = promoted[link.id];
       if (direct != null) return folder(direct, pinned: true);
-      return FutureBuilder<DidlObject?>(
+      return FutureBuilder<DidlContainer?>(
         key: ValueKey((widget.server, link.id)),
         future: link.parent == '0' && _objects.isEmpty && _loading != null
             ? null
-            : _shortcutMetadata.putIfAbsent(link.id, () => widget.server.contentDirectory.metadata(link.id)),
+            : _shortcutMetadata.putIfAbsent(link.id, () => FolderShortcuts.resolve(link, widget.server.contentDirectory)),
         builder: (context, snapshot) {
           final waiting = snapshot.connectionState != ConnectionState.done;
           final target = waiting ? null : snapshot.data;
-          if (target is DidlContainer && FolderShortcuts.matches(link, target)) return folder(target, pinned: true);
+          if (target != null) return folder(target, pinned: true);
           void manage() => showMenuSheet<void>(context,
               builder: (_) => ShortcutActions(shortcuts: _shortcuts, folder: link, atRoot: true));
           return ListTile(
             leading: const CoverArt(null, placeholder: Icons.folder),
             title: Text(link.title),
             subtitle: waiting ? null : const Text('Folder unavailable. Tap to retry.'),
-            trailing: IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: manage),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              CarFolderButton.shortcut(_shortcuts, link),
+              IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: manage),
+            ]),
             onLongPress: manage,
             onTap: waiting ? null : () => setState(() {
               _shortcutMetadata.remove(link.id);
@@ -675,6 +672,7 @@ class _SearchButtonState extends State<_SearchButton> {
 
 class ContainerTile extends StatelessWidget {
   final DidlContainer container;
+  final FolderShortcuts? folders;
   final bool pinned;
   final VoidCallback onTap;
   final VoidCallback onMore;
@@ -684,7 +682,7 @@ class ContainerTile extends StatelessWidget {
 
   const ContainerTile(
       {super.key, required this.container, required this.onTap, required this.onMore,
-      this.placeholder = Icons.folder, this.pinned = false});
+      this.placeholder = Icons.folder, this.pinned = false, this.folders});
 
   @override
   Widget build(BuildContext context) {
@@ -716,6 +714,7 @@ class ContainerTile extends StatelessWidget {
           child: Icon(Icons.shortcut, size: 16, semanticLabel: 'Shortcut'),
         ),
         if (container.childCount != null) Text('${container.childCount}'),
+        if (folders != null && container.id.isNotEmpty && container.id != '0') CarFolderButton(folders!, container),
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: onMore),
       ]),
       onTap: onTap,
