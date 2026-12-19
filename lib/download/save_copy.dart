@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../app_services.dart';
 import '../cache/device_storage.dart';
 
-/// Fetches [item] and puts it where the device keeps what people download:
+/// Opens a video externally on a tap, or puts a requested download where the device keeps it:
 /// the shared Downloads collection on Android, and whatever the document
 /// picker is pointed at on iOS, which has no Downloads folder of its own.
 ///
@@ -18,28 +19,43 @@ import '../cache/device_storage.dart';
 /// Not the share sheet either, which was tried first and cannot do this:
 /// it copies the whole file on the main thread before offering anywhere to
 /// put it, so a film froze the app and never reached a sheet at all.
-Future<void> saveACopy(BuildContext context, DidlObject item) async {
+Future<void> saveACopy(BuildContext context, DidlObject item, {bool openVideo = false}) async {
   final messenger = ScaffoldMessenger.of(context);
   final res = item.playlistResource ?? biggestResource(item);
   if (res == null) {
     messenger.showSnackBar(const SnackBar(content: Text('Nothing here to save')));
     return;
   }
-  final refusal = _refusedBy(res.uri);
+  final proxy = AppServices.instance.homes.proxy;
+  final source = HomeProxy.isRelayUrl(res.uri) ? proxy.rehome(res.uri) : res.uri;
+  final refusal = _refusedBy(source);
   if (refusal != null) {
     messenger.showSnackBar(SnackBar(content: Text(refusal)));
     return;
   }
 
-  final dir = Directory('${(await getTemporaryDirectory()).path}/saving');
+  var opening = openVideo && item is DidlItem && item.isVideo;
+  final mime = res.mimeType;
+  final videoType = mime != null && mime.startsWith('video/') ? mime : 'video/*';
   final progress = ValueNotifier<double?>(null);
   final cancelled = _Flag();
-  File? file;
+  Directory? scratch;
   try {
-    await cleanSaveScratch();
-    await dir.create(recursive: true);
-    file = File('${dir.path}/${saveFileName(item, res)}');
+    if (opening && defaultTargetPlatform == TargetPlatform.android && await canStreamExternally(res.uri)) {
+      if (!context.mounted || await DeviceStorage.openVideo(videoType, stream: res.uri)) return;
+      if (!context.mounted || !await _offerDownload(context, fetched: false)) return;
+      opening = false;
+    }
 
+    final tmp = await getTemporaryDirectory();
+    await cleanSaveScratch();
+    final dir = Directory('${tmp.path}/${opening ? 'opening' : 'saving'}');
+    await dir.create(recursive: true);
+    final name = saveFileName(item, res);
+    if (opening) scratch = await dir.createTemp();
+    final file = File('${(scratch ?? dir).path}/$name');
+
+    final uri = proxy.rehome(source);
     if (!context.mounted) return;
     // Closed from two places — cancelling, and finishing — so closing is
     // done once and only once. Popping twice would take the page with it.
@@ -54,8 +70,7 @@ Future<void> saveACopy(BuildContext context, DidlObject item) async {
       cancelled.set = true;
       close();
     }));
-    final ok = await _fetch(AppServices.instance.homes.proxy.rehome(res.uri), file,
-        progress, cancelled);
+    final ok = await _fetch(uri, file, progress, cancelled);
     close();
     if (cancelled.set) return;
     if (ok != null) {
@@ -63,12 +78,20 @@ Future<void> saveACopy(BuildContext context, DidlObject item) async {
       return;
     }
 
-    final saved = await DeviceStorage.saveCopy(file,
-        name: saveFileName(item, res), mimeType: res.mimeType);
+    if (!context.mounted) return;
+    if (opening) {
+      if (await DeviceStorage.openVideo(videoType, file: file)) {
+        scratch = null; // The player can still be reading it.
+        return;
+      }
+      if (!context.mounted || !await _offerDownload(context, fetched: true)) return;
+    }
+    scratch = null; // The Files picker can finish copying after it closes.
+    final saved = await DeviceStorage.saveCopy(file, name: name, mimeType: mime);
     switch (saved.status) {
       case 'saved':
         messenger.showSnackBar(SnackBar(
-          content: Text('Saved ${saved.where ?? saveFileName(item, res)}'
+          content: Text('Saved ${saved.where ?? name}'
               '${Platform.isAndroid ? ' to Downloads' : ''}'),
         ));
       case 'cancelled':
@@ -87,14 +110,42 @@ Future<void> saveACopy(BuildContext context, DidlObject item) async {
     if (context.mounted) await _explain(context, item.title, '$e');
   } finally {
     progress.dispose();
+    if (scratch != null) {
+      try {
+        await scratch.delete(recursive: true);
+      } on FileSystemException {
+        // The next cleanup can retry.
+      }
+    }
   }
 }
+
+/// Keep tokens, query parameters, loopback and remote homes inside Minstrel.
+@visibleForTesting
+Future<bool> canStreamExternally(Uri uri) async =>
+    (uri.isScheme('http') || uri.isScheme('https')) &&
+    uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment &&
+    !HomeProxy.isHomeUrl(uri) && !HomeProxy.isRelayUrl(uri) &&
+    await isLocalAddress(uri.authority);
+
+Future<bool> _offerDownload(BuildContext context, {required bool fetched}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('No video player opened'),
+        content: Text(fetched ? 'Save the downloaded video instead?' : 'Download a copy instead?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(fetched ? 'Save' : 'Download')),
+        ],
+      ),
+    ) ?? false;
 
 /// Throws away what saving a copy leaves behind: a film can sit in this
 /// app's cache taking gigabytes, which on a music player is the last thing
 /// anybody expects to be holding.
 ///
-/// Two directories. `saving` is where the fetch lands before it is handed
+/// `saving` is where a download lands before it is handed
 /// over. `share_plus` is from the version that tried the share sheet,
 /// which copied the file into a folder of its own and cleaned it up only on
 /// the next share — testers who ran that build have one stranded there.
@@ -110,6 +161,21 @@ Future<void> cleanSaveScratch() async {
     } on FileSystemException {
       // In use, or already gone; the next start tries again.
     }
+  }
+  // An external player may still be reading the last file when another
+  // video is opened. Give each handoff its own directory and a day to run.
+  try {
+    final opening = Directory('$tmp/opening');
+    if (await opening.exists()) {
+      final cutoff = DateTime.now().subtract(const Duration(days: 1));
+      await for (final entry in opening.list(followLinks: false)) {
+        if (entry is Directory && (await entry.stat()).modified.isBefore(cutoff)) {
+          await entry.delete(recursive: true);
+        }
+      }
+    }
+  } on FileSystemException {
+    // The system can purge temporary files too.
   }
 }
 

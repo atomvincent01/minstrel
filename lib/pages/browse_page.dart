@@ -5,6 +5,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../boolean_preference.dart';
+import '../download/save_copy.dart';
 import '../playback/audio_handler.dart';
 import '../playback/output.dart';
 import '../widgets/cover_art.dart';
@@ -702,6 +703,14 @@ class ItemTile extends StatelessWidget {
     final preview = artwork && video && item.albumArt == null
         ? item.resources.where((r) => r.isHttp && r.mimeType?.startsWith('image/') == true).firstOrNull
         : null;
+    void openVideo() {
+      if (biggestResource(item) == null) {
+        onMore();
+      } else {
+        unawaited(saveACopy(context, item, openVideo: true));
+      }
+    }
+
     final tile = TrackTile(
       dense: true,
       title: item.title,
@@ -722,7 +731,7 @@ class ItemTile extends StatelessWidget {
               onPressed: onMore,
             ),
       enabled: choice == null ? enabled : choice.toggle != null,
-      onTap: choice != null ? choice.toggle : video ? onMore : onTap,
+      onTap: choice != null ? choice.toggle : video ? openVideo : onTap,
       onLongPress: choice == null ? onMore : null,
     );
     return choice == null ? tile : choice.wrap(context, tile);

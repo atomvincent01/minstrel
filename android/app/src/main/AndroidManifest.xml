@@ -49,6 +49,15 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <provider
+            android:name=".VideoFileProvider"
+            android:authorities="${applicationId}.video"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/video_paths" />
+        </provider>
         <!-- Album art for Android Auto, which needs content:// URIs. -->
         <provider
             android:name=".AlbumArtProvider"

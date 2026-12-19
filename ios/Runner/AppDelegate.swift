@@ -106,6 +106,14 @@ final class DeviceStorage {
         switch call.method {
         case "space":
           result(Self.space())
+        case "openVideo":
+          guard let args = call.arguments as? [String: Any],
+            let path = args["path"] as? String, path.hasPrefix("/"),
+            let phone = UIApplication.shared.connectedScenes.first(where: {
+              $0.session.role == .windowApplication && $0.activationState == .foregroundActive
+            })?.delegate as? SceneDelegate
+          else { result(false); return }
+          result(phone.openVideo(URL(fileURLWithPath: path), mimeType: args["mimeType"] as? String))
         case "saveCopy":
           guard let args = call.arguments as? [String: Any],
             let path = args["path"] as? String

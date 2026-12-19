@@ -1481,6 +1481,12 @@ void main() {
     expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://server/A.jpg'));
     await tester.tap(row);
     await tester.pumpAndSettle();
+    expect(find.textContaining("doesn't allow video"), findsOneWidget);
+    expect(find.text('Video info'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
     expect(find.text('Video info'), findsOneWidget);
     expect(find.text('Play'), findsNothing);
     expect(find.text('Add to queue'), findsNothing);

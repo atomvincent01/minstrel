@@ -60,6 +60,20 @@ class DeviceStorage {
     );
   }
 
+  /// Asks the system for a player. Only the phone sees the file or LAN URL.
+  static Future<bool> openVideo(String mimeType, {Uri? stream, File? file}) async {
+    assert((stream == null) != (file == null));
+    try {
+      return await _channel.invokeMethod<bool>('openVideo', {
+        if (stream != null) 'url': stream.toString(),
+        if (file != null) 'path': file.path,
+        'mimeType': mimeType,
+      }) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Keeps [path] out of the owner's backups. Cached music is a copy of a
   /// library that lives at home, so backing it up would spend somebody's
   /// iCloud quota on something re-fetchable.

@@ -43,14 +43,66 @@ DidlResource res(String uri, {String mime = 'video/mp4', int? size}) => DidlReso
 void main() {
   HttpBinding();
 
-  testWidgets('a video download hands the film bytes and title to device storage', (tester) async {
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  const storage = MethodChannel('org.minstrelplayer/storage');
+
+  test('only direct LAN addresses without private parameters may leave the app', () async {
+    expect(await canStreamExternally(Uri.parse('http://192.168.1.3:49152/movie.mp4')), isTrue);
+    for (final url in [
+      'http://127.0.0.1:8080/h/id/u/server:80/movie.mp4',
+      'http://192.168.1.3:8080/r/secret/h/id/movie.mp4',
+      'https://user:password@192.168.1.3/video',
+      'https://10.1.1.1/video?token=secret',
+      'https://10.1.1.1/video#secret',
+      'https://example.org/video.mp4',
+      'file:///video.mp4',
+    ]) {
+      expect(await canStreamExternally(Uri.parse(url)), isFalse, reason: url);
+    }
+  });
+
+  setUpAll(() {
     final services = _Services();
     AppServices.instance = services;
     addTearDown(services.homes.proxy.close);
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    const storage = MethodChannel('org.minstrelplayer/storage');
+  });
+
+  Future<void> prepare(WidgetTester tester) =>
+      tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Video'))));
+
+  testWidgets('Android hands a LAN stream straight to an external player', (tester) async {
+    await prepare(tester);
+    const url = 'http://192.168.1.3:49152/movie.mp4';
     final messenger = tester.binding.defaultBinaryMessenger;
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('Video'))));
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    await saveACopy(tester.element(find.text('Video')), video('Movie', [res(url)]), openVideo: true);
+    expect(calls.single.method, 'openVideo');
+    expect(calls.single.arguments, {'url': url, 'mimeType': 'video/mp4'});
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets('an unavailable player offers a download before fetching', (tester) async {
+    await prepare(tester);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(storage, (call) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    final done = saveACopy(tester.element(find.text('Video')),
+        video('Movie', [res('http://10.0.0.1/movie.mp4')]), openVideo: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Download a copy instead?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await done;
+    expect(find.text('Fetching'), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets('video downloads and file handoffs use the film bytes and title', (tester) async {
+    await prepare(tester);
+    final messenger = tester.binding.defaultBinaryMessenger;
     await tester.runAsync(() async {
       final dir = await Directory.systemTemp.createTemp('minstrel-video-');
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -70,6 +122,7 @@ void main() {
       MethodCall? saved;
       messenger.setMockMethodCallHandler(storage, (call) async {
         saved = call;
+        if (call.method == 'openVideo') return true;
         return {'status': 'saved'};
       });
       try {
@@ -80,6 +133,20 @@ void main() {
         expect(args['name'], 'Interview.mp4');
         expect(args['mimeType'], 'video/mp4');
         expect(await File(args['path'] as String).readAsBytes(), bytes);
+        final handed = <String>{};
+        for (var i = 0; i < 2; i++) {
+          await saveACopy(tester.element(find.text('Video')), item, openVideo: true);
+          expect(saved?.method, 'openVideo');
+          final args = saved!.arguments as Map;
+          expect(args.keys, unorderedEquals(['path', 'mimeType']));
+          expect(args['mimeType'], 'video/mp4');
+          handed.add(args['path'] as String);
+        }
+        expect(handed, hasLength(2));
+        for (final path in handed) {
+          expect(await File(path).readAsBytes(), bytes);
+        }
+        expect(requests, List.filled(3, '/file.mp4'));
       } finally {
         messenger.setMockMethodCallHandler(paths, null);
         messenger.setMockMethodCallHandler(storage, null);
@@ -89,7 +156,7 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(find.textContaining('Saved Interview.mp4'), findsOneWidget);
-  });
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   group('what to fetch', () {
     test('the largest copy: a thumbnail is not what "save" means', () {

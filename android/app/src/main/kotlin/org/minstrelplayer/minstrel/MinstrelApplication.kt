@@ -136,6 +136,13 @@ class MinstrelApplication : Application() {
                 // Backup is excluded by res/xml/backup_rules.xml here, with
                 // nothing to do at runtime; iOS has to mark the directory.
                 "excludeFromBackup" -> result.success(null)
+                "openVideo" -> result.success(
+                    MainActivity.openVideo(
+                        call.argument<String>("url"),
+                        call.argument<String>("path"),
+                        call.argument<String>("mimeType"),
+                    )
+                )
                 "saveCopy" -> saveToDownloads(
                     call.argument<String>("path"),
                     call.argument<String>("name"),
