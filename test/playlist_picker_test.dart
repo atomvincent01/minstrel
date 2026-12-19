@@ -62,10 +62,11 @@ class _Directory extends ContentDirectory {
     return actions;
   }
 
-  String _folderXml(String id, String parent, String title, {bool? writable}) {
+  String _folderXml(String id, String parent, String title, {bool? writable, String? art}) {
     writable ??= wholeTreeWritable || ['Party', 'Private', 'Empty'].contains(id);
     return '<container id="$id" parentID="$parent" restricted="${writable ? 0 : 1}"><dc:title>$title</dc:title>'
         '<upnp:class>object.container.storageFolder</upnp:class>'
+        '${art == null ? "" : "<upnp:albumArtURI>$art</upnp:albumArtURI>"}'
         '${writable ? "<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass>" : ""}'
         '${folderCreation.contains(id) ? "<upnp:createClass>object.container.storageFolder</upnp:createClass>" : ""}</container>';
   }
@@ -481,6 +482,80 @@ void main() {
       await tester.pumpAndSettle();
     }
   }
+
+  Future<void> shortcutAction(WidgetTester tester, String title, String action) async {
+    await tester.tap(find.descendant(of: rowWithTitle(title), matching: find.byTooltip('More')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(action));
+    await tap(tester, action);
+  }
+
+  testWidgets('folder shortcuts use the original art, jump directly and promote a root folder only once', (tester) async {
+    await app.serverPlaylists.setEnabled(false);
+    final shortcuts = app.folderShortcuts(server);
+    addTearDown(() => shortcuts.save([]));
+    const art = 'http://192.168.1.9:9790/art/albums.png';
+    directory.shortPages = true;
+    directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio') +
+        directory._folderXml('p', '0', 'Playlists');
+    directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums', art: art);
+    directory.folderContents['albums'] = directory._folderXml('live', 'albums', 'Live');
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Audio');
+    await shortcutAction(tester, 'Albums', 'Add shortcut');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final cover = find.descendant(of: rowWithTitle('Albums'), matching: find.byType(CoverArt));
+    expect(tester.widget<CoverArt>(cover).uri, Uri.parse(art));
+    await shortcutAction(tester, 'Playlists', 'Add shortcut');
+    expect(rowWithTitle('Playlists'), findsOneWidget);
+    double top(String title) => tester.getTopLeft(rowWithTitle(title)).dy;
+    expect(top('Albums'), lessThan(top('Playlists')));
+    expect(top('Playlists'), lessThan(top('Audio')));
+    await shortcutAction(tester, 'Playlists', 'Move shortcut up');
+    expect(top('Playlists'), lessThan(top('Albums')));
+    await shortcutAction(tester, 'Playlists', 'Move shortcut down');
+    expect(top('Albums'), lessThan(top('Playlists')));
+    final restarted = _Services(app.prefs, registry);
+    addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(makeServer(gerbera: true)).value.map((s) => s.id), ['albums', 'p']);
+    expect(app.folderShortcuts(makeServer(gerbera: true, udn: 'uuid:other')).value, isEmpty);
+    expect(app.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).value, isEmpty);
+
+    directory.browseRequests.clear();
+    await tap(tester, 'Albums');
+    expect(rowWithTitle('Live'), findsOneWidget);
+    expect(directory.browseRequests, [('albums', 0)]);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'Albums', 'Remove shortcut');
+    expect(rowWithTitle('Albums'), findsNothing);
+    await shortcutAction(tester, 'Playlists', 'Remove shortcut');
+    expect(top('Audio'), lessThan(top('Playlists')));
+    expect(directory.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('an unavailable shortcut can be retried without opening an unrelated folder or losing the link', (tester) async {
+    final shortcuts = app.folderShortcuts(server);
+    addTearDown(() => shortcuts.save([]));
+    await shortcuts.save([(id: 'all', parent: 'video', title: 'All Video'), (id: 'gone', parent: 'a', title: 'Old')]);
+    directory.folderContents['other'] = directory._folderXml('all', 'other', 'Photos');
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
+    await tester.pumpAndSettle();
+    expect(find.text('Folder unavailable. Tap to retry.'), findsNWidgets(2));
+    await shortcutAction(tester, 'Old', 'Remove shortcut');
+    expect(rowWithTitle('Old'), findsNothing);
+    expect(shortcuts.value.single.id, 'all');
+    expect(find.text('Photos'), findsNothing);
+    directory.folderContents.clear();
+    await tap(tester, 'All Video');
+    expect(find.text('Folder unavailable. Tap to retry.'), findsOneWidget);
+    directory.folderContents['video'] = directory._folderXml('all', 'video', 'All videos');
+    await tap(tester, 'All Video');
+    expect(rowWithTitle('All videos'), findsOneWidget);
+    expect(find.text('Folder unavailable. Tap to retry.'), findsNothing);
+  });
 
   testWidgets('the open playlist menu edits the current list and refreshes its tracks and name', (tester) async {
     await openPlaylistMenu(tester, allActions: true);

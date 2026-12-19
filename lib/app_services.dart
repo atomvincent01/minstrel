@@ -17,11 +17,12 @@ import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
 import 'car/car_library.dart';
-import 'download/save_copy.dart';
 import 'car/cache_source.dart';
 import 'car/car_services.dart';
 import 'car/carplay.dart';
 import 'demo/demo_music.dart';
+import 'download/save_copy.dart';
+import 'folder_shortcuts.dart';
 import 'homes.dart';
 import 'playback/audio_handler.dart';
 import 'playback/local_output.dart';
@@ -116,8 +117,17 @@ mixin AppPreferences {
         prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
       );
 
-  String _playlistDestinationKey(MediaServer server) =>
-      'playlistDestinationPath.${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+  String _serverKey(MediaServer server) =>
+      '${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+
+  final _shortcuts = <String, FolderShortcuts>{};
+
+  FolderShortcuts folderShortcuts(MediaServer server) {
+    final key = 'folderShortcuts.${_serverKey(server)}';
+    return _shortcuts.putIfAbsent(key, () => FolderShortcuts(prefs, key));
+  }
+
+  String _playlistDestinationKey(MediaServer server) => 'playlistDestinationPath.${_serverKey(server)}';
 
   LastPlaylistDestination? lastPlaylistDestination(MediaServer server) {
     final value = prefs.get(_playlistDestinationKey(server));
