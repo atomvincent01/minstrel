@@ -667,6 +667,10 @@ class _QueuePage extends StatelessWidget {
                 final items = player.queue.value;
                 final entries = player.entries;
                 return ReorderableListView.builder(
+                  // Unlike ListView, this doesn't add the system bars' inset
+                  // itself; without it the last row ends up behind Android's
+                  // navigation bar.
+                  padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
                   buildDefaultDragHandles: false,
                   itemCount: items.length,
                   onReorderItem: player.moveQueueItem,

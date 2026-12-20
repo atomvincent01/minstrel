@@ -1590,6 +1590,28 @@ void main() {
     }
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  testWidgets('the last queue row scrolls clear of the navigation bar', (tester) async {
+    final view = tester.view;
+    addTearDown(view.reset);
+    view.padding = view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+    final player = services.player;
+    player.loadTracks([
+      for (var i = 1; i <= 30; i++) didl([track('t$i', 'Track $i')]).single as DidlItem,
+    ]);
+    player.report(0, playing: false);
+    addTearDown(() => player.loadTracks(const []));
+    await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
+    await tester.tap(find.byTooltip('Queue'));
+    await tester.pumpAndSettle();
+
+    final last = find.widgetWithText(ListTile, 'Track 30');
+    await tester.scrollUntilVisible(last, 400, scrollable: find.byType(Scrollable).last);
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -2000));
+    await tester.pumpAndSettle();
+    final screen = view.physicalSize / view.devicePixelRatio;
+    expect(tester.getRect(last).bottom, lessThanOrEqualTo(screen.height - 48 / view.devicePixelRatio));
+  });
+
   testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
     final player = services.player;
     final first = directory.tracks.first as DidlItem;
