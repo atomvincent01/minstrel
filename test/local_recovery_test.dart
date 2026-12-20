@@ -294,6 +294,26 @@ void main() {
     await tester.runAsync(output.dispose);
   });
 
+  testWidgets('losing an iOS speaker pauses the cached track without restarting it on the phone', (tester) async {
+    final session = _Session();
+    final (player, output) = await start(tester, session: session, preload: false, cached: await cachedTrack(tester));
+    final queue = player.audioSources;
+    session.becomingNoisyEventStream.add(null);
+    await tester.pump(grace);
+    expect(player.playing, isFalse);
+    expect(output.state.position, resume);
+    expect(output.playingFromCache.value, isTrue);
+    expect(player.plays, 1);
+    await output.play();
+    await tester.pump();
+    expect(player.audioSources, same(queue));
+    expect(player.currentIndex, 1);
+    expect(player.position, resume);
+    expect(player.loads, isEmpty);
+    expect(player.plays, 2);
+    await tester.runAsync(output.dispose);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
   testWidgets('iOS without shouldResume waits for Play and keeps the offset through a decoder reset', (tester) async {
     final session = _Session();
     final (player, output) = await start(tester, session: session, preload: false);

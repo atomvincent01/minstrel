@@ -236,6 +236,17 @@ class AppServices with AppPreferences {
   static const _preloadNetwork = EventChannel('org.minstrelplayer/preloadNetwork');
   static const _multicast = MethodChannel('org.minstrelplayer/multicast');
 
+  /// Follow the current iOS route while the output sheet is open. Changing
+  /// speakers in Control Center can leave the set of available devices intact.
+  Stream<String> get airPlayRoute {
+    final session = AVAudioSession();
+    final Stream<void> changes = session.routeChangeStream;
+    return changes.startWith(null).asyncMap((_) async {
+      final route = await session.currentRoute;
+      return route.outputs.where((p) => p.portType == AVAudioSessionPort.airPlay).map((p) => p.portName).join(', ');
+    });
+  }
+
   /// Now Playing reads the same file as browsing and offline playback.
   static Future<String?> artworkFile(Uri uri) async {
     final cache = artworkCache;

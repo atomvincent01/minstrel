@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
@@ -20,12 +21,13 @@ Future<void> showOutputPicker(BuildContext context) async {
   // Speaker switches behind players, read fresh each time the list opens.
   final rooms = RoomsLoader();
   unawaited(rooms.load());
+  final ios = defaultTargetPlatform == TargetPlatform.iOS;
+  late final airPlayRoute = app.airPlayRoute;
   await showMenuSheet<void>(
     context,
     builder: (context) => StreamBuilder<void>(
       stream: app.registry.changes,
       builder: (context, _) {
-        final current = app.player.output.id;
         // Away from home, a player here can't fetch the home library by
         // itself. Said plainly on the row rather than asked about up front:
         // choosing a player is not yet a reason to want this.
@@ -51,7 +53,9 @@ Future<void> showOutputPicker(BuildContext context) async {
           ('local', 'This device', Icons.smartphone, null, null),
           for (final r in app.registry.renderers) (r.udn, r.name, Icons.speaker, noteFor(r), r),
         ];
-        return Column(
+        Widget menu() {
+          final current = app.player.output;
+          return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               const Padding(
@@ -63,17 +67,39 @@ Future<void> showOutputPicker(BuildContext context) async {
                   leading: Icon(icon),
                   title: Text(name),
                   subtitle: note == null ? null : Text(note),
-                  trailing: id == current ? const Icon(Icons.check) : null,
+                  trailing: id == current.id ? const Icon(Icons.check) : null,
                   onTap: () async {
                     Navigator.pop(context);
                     final out = app.outputFor(id);
                     if (out != null && outer.mounted) await switchOutputAsking(outer, out);
                   },
                 ),
+                if (ios && renderer == null && current.isLocal) ...[
+                  StreamBuilder<String>(
+                    stream: airPlayRoute,
+                    builder: (context, snapshot) {
+                      final route = snapshot.data ?? '';
+                      return ListTile(
+                        contentPadding: const EdgeInsetsDirectional.only(start: 56, end: 12),
+                        title: const Text('AirPlay'),
+                        subtitle: Text(route.isEmpty ? 'Audio from this device' : route),
+                        trailing: const SizedBox.square(
+                          dimension: 48,
+                          child: UiKitView(viewType: 'org.minstrelplayer/airPlay'),
+                        ),
+                      );
+                    },
+                  ),
+                  if (options.length > 1) const Divider(),
+                ],
                 if (renderer != null) RoomsSection(loader: rooms, renderer: renderer),
               ],
             ],
           );
+        }
+
+        if (!ios) return menu();
+        return ListenableBuilder(listenable: app.player.outputListenable, builder: (context, _) => menu());
       },
     ),
   );

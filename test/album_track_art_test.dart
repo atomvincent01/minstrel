@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
@@ -21,6 +22,7 @@ import 'package:minstrel/playback/relay.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel/widgets/mini_player.dart';
+import 'package:minstrel/widgets/output_button.dart';
 import 'package:minstrel/widgets/playing_track.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -125,6 +127,10 @@ class _Player extends LibraryTestPlayer {
 
 class _Speaker extends Fake implements MediaRenderer {
   @override
+  bool get holdsQueue => false;
+  @override
+  List<UpnpDevice> get parts => const [];
+  @override
   final name = 'WiiM Ultra for Stereo in the living room';
   int? level = 15;
   final writes = <int>[];
@@ -153,7 +159,9 @@ class _Registry extends Fake implements DeviceRegistry {
   @override
   final servers = <MediaServer>[];
   @override
-  List<MediaRenderer> get renderers => const [];
+  final renderers = <MediaRenderer>[];
+  @override
+  Future<void> refresh() async {}
   @override
   Stream<void> get changes => const Stream.empty();
 }
@@ -198,6 +206,9 @@ class _GuideLauncher extends MethodChannelUrlLauncher {
 }
 
 class _Services extends Fake with AppPreferences implements AppServices {
+  final routes = StreamController<String>.broadcast();
+  @override
+  Stream<String> get airPlayRoute => routes.stream;
   @override
   final registry = _Registry();
   @override
@@ -234,6 +245,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     services = _Services(await SharedPreferences.getInstance());
     AppServices.instance = services;
+    addTearDown(services.routes.close);
     addTearDown(services.player.dispose);
     addTearDown(services.homes.dispose);
     addTearDown(services.relay.dispose);
@@ -1348,6 +1360,59 @@ void main() {
     await tester.pumpAndSettle();
     await dragVolume(tester, writes);
     await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('AirPlay follows the iOS device route separately from UPnP players', (tester) async {
+    final player = services.player;
+    final phone = player.localOutput;
+    final speaker = RendererOutput(_Speaker());
+    services.registry.renderers.add(speaker.renderer);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (_) async => null);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      services.registry.renderers.clear();
+      player.outputListenable.value = phone;
+      phone.playingFromCache.value = null;
+      await speaker.dispose();
+    });
+    queueTracks(directory.tracks.whereType<DidlItem>().take(2));
+    final queue = player.queue.value;
+    player.report(0);
+    player.positions.add(const Duration(seconds: 42));
+    phone.playingFromCache.value = true;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: OutputButton())));
+    await tester.tap(find.byType(OutputButton));
+    await tester.pumpAndSettle();
+    expect(find.text(speaker.name), findsOneWidget);
+    final picker = find.byType(UiKitView);
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      expect(tester.widget<UiKitView>(picker).viewType, 'org.minstrelplayer/airPlay');
+      expect(find.widgetWithText(ListTile, 'AirPlay'), findsOneWidget);
+      for (final route in ['Kitchen', 'Bedroom', '']) {
+        services.routes.add(route);
+        await tester.pumpAndSettle();
+        expect(find.text(route.isEmpty ? 'Audio from this device' : route), findsOneWidget);
+        expect(player.output, same(phone));
+        expect(player.queue.value, same(queue));
+        expect(player.positions.value, const Duration(seconds: 42));
+        expect(phone.playingFromCache.value, isTrue);
+        expect(player.transport, isEmpty);
+      }
+      expect(find.text('Bedroom'), findsNothing);
+    } else {
+      expect(find.text('AirPlay'), findsNothing);
+      expect(picker, findsNothing);
+      expect(services.routes.hasListener, isFalse);
+    }
+
+    player.outputListenable.value = speaker;
+    await tester.pumpAndSettle();
+    expect(find.text('AirPlay'), findsNothing);
+    expect(picker, findsNothing);
+    expect(services.routes.hasListener, isFalse);
+    await tester.tapAt(const Offset(1, 1));
     await tester.pumpAndSettle();
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
