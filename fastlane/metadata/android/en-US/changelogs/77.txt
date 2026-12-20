@@ -1,0 +1,4 @@
+Swiping Minstrel away from recent apps now quits it, unless music is playing on the phone. A network player keeps playing.
+The last track in the queue no longer hides behind the navigation bar.
+Folders no longer show the year their files were copied. Albums keep their release year.
+Choosing an output no longer scrolls the album list behind the menu.
