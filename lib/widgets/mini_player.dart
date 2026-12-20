@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 
@@ -26,17 +28,44 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
     final target = beforeLayout && position.viewportDimension == viewport
         ? offset
         : offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
-    if (position.pixels == target) return false;
-    position.jumpTo(target);
-    return true;
+    final moved = position.pixels != target;
+    // A scroll can be muted under an opaque route and resume on its first
+    // visible tick. Jumping even at the same offset cancels that activity.
+    if (moved || (position.isScrollingNotifier.value && !position.outOfRange)) {
+      position.jumpTo(target);
+    }
+    return moved;
   }
 
   final route = LibraryPageRoute<void>(builder: (_) => page, restoreScroll: restore);
-  await Navigator.of(context).push(route);
-  if (controller == null || offset == null) return;
-  await route.completed;
-  // A resize or a change to the mini player can alter the available range.
-  if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(beforeLayout: false);
+  final scrolling = original?.isScrollingNotifier;
+  void stopIncomingScroll() {
+    // A scroll-to-top can start after the first layout. Let beginActivity
+    // finish before cancelling it, but don't wait for the next paint.
+    if (scrolling?.value != true || route.animation?.status != AnimationStatus.reverse) return;
+    // A lazy list can briefly overshoot its estimated end during layout.
+    // Let the route settle that range under cover before clamping it.
+    if (original!.outOfRange) return;
+    scheduleMicrotask(() {
+      if (route.navigator != null && route.animation?.status == AnimationStatus.reverse &&
+          scrolling!.value && controller!.positions.contains(original)) {
+        restore(beforeLayout: false);
+      }
+    });
+  }
+
+  final popped = Navigator.of(context).push(route);
+  scrolling?.addListener(stopIncomingScroll);
+  try {
+    await popped;
+    if (scrolling == null) return;
+    await route.completed;
+    // A resize or mini-player change during the slide can still change
+    // the valid range after the covered layout.
+    if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(beforeLayout: false);
+  } finally {
+    scrolling?.removeListener(stopIncomingScroll);
+  }
 }
 
 /// Compact player shown under every page while something is queued.

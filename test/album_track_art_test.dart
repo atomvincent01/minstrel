@@ -493,7 +493,7 @@ void main() {
     return tester.getRect(child);
   }
 
-  for (final back in ['button', 'breadcrumb', 'swipe']) {
+  for (final back in ['button', 'breadcrumb', 'swipe', 'pending scroll', 'late scroll']) {
     testWidgets('the first frame back already shows the same album beyond page one ($back)', (tester) async {
       directory.root
         ..clear()
@@ -510,9 +510,15 @@ void main() {
       await tap(tester, 'Album 123');
       expect(find.text('First'), findsOneWidget);
       expect(Scrollable.of(tester.element(find.text('First'))).position.pixels, 0);
-      // Simulate the covered list losing its position while the album is open.
-      list.position.jumpTo(0);
-      await tester.pump();
+      // A pending animation can still be at the correct offset when Back starts.
+      void scrollToTop() => unawaited(list.position.animateTo(0,
+          duration: const Duration(seconds: 1), curve: Curves.easeOutCirc));
+      if (back == 'pending scroll') {
+        scrollToTop();
+      } else if (back != 'late scroll') {
+        list.position.jumpTo(0);
+        await tester.pump();
+      }
       void checkFrame() {
         expect(list.position.pixels, closeTo(offset, 0.1));
         expect(list.mounted, isTrue);
@@ -544,11 +550,20 @@ void main() {
       }
       await tester.pump();
       checkFrame();
-      await tester.pump(const Duration(milliseconds: 32));
-      checkFrame();
+      // A final jump back to the saved offset must not mask movement mid-pop.
+      for (var frame = 0; frame < 36; frame++) {
+        if (back == 'late scroll' && frame == 10) scrollToTop();
+        await tester.pump(const Duration(milliseconds: 16));
+        checkFrame();
+      }
       directory.secondPage?.complete();
       await tester.pumpAndSettle();
       checkFrame();
+      if (back == 'late scroll') {
+        scrollToTop();
+        await tester.pumpAndSettle();
+        expect(list.position.pixels, 0);
+      }
       expect(directory.starts, back == 'breadcrumb' ? [0, 100, 0, 0, 100] : [0, 100, 0]);
     }, variant: back == 'swipe' ? const TargetPlatformVariant({TargetPlatform.iOS})
         : const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
