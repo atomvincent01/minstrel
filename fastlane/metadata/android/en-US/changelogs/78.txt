@@ -1,0 +1,4 @@
+To quit Minstrel, pause or stop the music, then swipe it away from recent apps.
+The last track in the queue no longer hides behind the navigation bar.
+Folders no longer show the year their files were copied. Albums keep their release year.
+Choosing an output no longer scrolls the album list behind the menu.
