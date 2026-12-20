@@ -323,15 +323,18 @@ class AppServices with AppPreferences {
     // The queue first: a car may be asking for it while discovery waits
     // on servers that are out of reach.
     final snapshot = await instance._restoreQueue();
+    // One listener on the platform side: a second would replace the first.
+    final carConnection = mobile
+        ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>().asBroadcastStream()
+        : null;
     instance.registry.changes.listen((_) => unawaited(instance.relay.recheck()));
     instance.rendererRecovery.start(
       prefs,
       snapshot: snapshot,
       useProfiles: mobile,
-      carConnection: mobile
-          ? const EventChannel('org.minstrelplayer/carConnection').receiveBroadcastStream().cast<bool>()
-          : null,
+      carConnection: carConnection,
     );
+    carConnection?.listen((connected) => player.carConnected = connected, onError: (Object _) {});
     // Both car menus need the artwork proxy and the restored queue on their first request.
     player.attachCar(car);
     if (Platform.isIOS) unawaited(CarPlayBridge(car, player, instance.shuffleAndRepeat).start());

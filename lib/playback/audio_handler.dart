@@ -204,12 +204,35 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         await cycleRepeat();
       case _shuffleAction:
         await toggleShuffle();
+      case _closeAction:
+        await stopAndExit();
     }
     return null;
   }
 
   static const _repeatAction = 'repeat';
   static const _shuffleAction = 'shuffle';
+  static const _closeAction = 'close';
+
+  bool _carConnected = false;
+
+  /// Android Auto is connected. The car gets the same buttons as the lock
+  /// screen, and quitting from there while driving would be a hazard, so
+  /// the close button goes while it is.
+  set carConnected(bool connected) {
+    if (connected == _carConnected) return;
+    _carConnected = connected;
+    _publish(_output.state);
+  }
+
+  /// The lock screen's close button: stops the music, on the phone or a
+  /// network player, and exits.
+  Future<void> stopAndExit() async {
+    final exit = onExit;
+    if (exit == null) return;
+    await _output.stop().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((Object _) {});
+    await exit();
+  }
 
   QueueEntry? get _currentEntry {
     final i = _currentIndex;
@@ -1175,10 +1198,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         MediaControl.skipToNext,
         // Android Auto and Android's media controls show these; iOS and
         // CarPlay use the system actions below instead.
-        if (_modesOffered && Platform.isAndroid) ...[
-          _shuffled ? _shuffleOn : _shuffleOff,
+        // Android has room for two of these. Off the car, close takes
+        // repeat's place; repeat is still in the app's player.
+        if (_modesOffered && Platform.isAndroid) _shuffled ? _shuffleOn : _shuffleOff,
+        if (_modesOffered && Platform.isAndroid && (_carConnected || onExit == null))
           switch (_repeat) { QueueRepeat.off => _repeatOff, QueueRepeat.all => _repeatAll, QueueRepeat.one => _repeatOne },
-        ],
+        if (!_carConnected && onExit != null) _close,
       ],
       systemActions: {
         MediaAction.seek,
@@ -1229,6 +1254,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       MediaControl.custom(androidIcon: 'drawable/minstrel_repeat_off', label: 'Repeat', name: _repeatAction);
   static final _repeatAll =
       MediaControl.custom(androidIcon: 'drawable/minstrel_repeat', label: 'Repeat one', name: _repeatAction);
+  static final _close = MediaControl.custom(androidIcon: 'drawable/minstrel_close', label: 'Stop and close', name: _closeAction);
   static final _repeatOne =
       MediaControl.custom(androidIcon: 'drawable/minstrel_repeat_one', label: 'Repeat off', name: _repeatAction);
 

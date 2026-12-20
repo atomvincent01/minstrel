@@ -311,6 +311,26 @@ void main() {
     expect(player.playbackState.value.processingState, AudioProcessingState.idle);
   });
 
+  test('the lock screen close button stops any player and exits, and stays out of the car', () async {
+    Iterable<String> custom() => player.playbackState.value.controls
+        .where((c) => c.customAction != null)
+        .map((c) => c.customAction!.name);
+    var exits = 0;
+    player.onExit = () async => exits++;
+    final wiim = _Renderer()
+      ..state = const OutputState(index: 0, playing: true)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    expect(custom(), ['close']);
+    player.carConnected = true;
+    expect(custom(), isEmpty);
+    player.carConnected = false;
+    expect(custom(), ['close']);
+    await player.customAction('close');
+    expect(wiim.stops, 1);
+    expect(exits, 1);
+  });
+
   test('selecting a queue row in the car brings a paused renderer queue to the phone', () async {
     final wiim = _Renderer()
       ..state = const OutputState(index: 0)
