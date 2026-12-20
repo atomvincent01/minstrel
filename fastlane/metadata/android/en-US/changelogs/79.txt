@@ -1,0 +1,4 @@
+A ✕ button on the lock screen stops the music and quits Minstrel. Pausing and then swiping Minstrel away from recent apps also quits it.
+The last track in the queue no longer hides behind the navigation bar.
+Folders no longer show the year their files were copied. Albums keep their release year.
+Choosing an output no longer scrolls the album list behind the menu.
