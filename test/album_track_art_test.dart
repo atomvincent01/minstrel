@@ -500,6 +500,22 @@ void main() {
     expect(details, findsNWidgets(3));
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  testWidgets("a folder's modification time isn't shown as a year", (tester) async {
+    // What Gerbera sends: a tagged year for albums, timestamps for folders.
+    directory.root
+      ..clear()
+      ..addAll(didl([
+        container('album', 'Victor Recordings', tags: '<dc:date>1923</dc:date>'),
+        container('folder', '1985 - The Wishing Chair',
+            cls: DidlContainer.folderClass, tags: '<dc:date>2026-12-20T19:14:52+0000</dc:date>'),
+        container('audio', 'Audio', cls: DidlContainer.folderClass, tags: '<dc:date>1970-01-01T00:00:00+0000</dc:date>'),
+      ]));
+    await browse(tester);
+    expect(find.text('1923'), findsOneWidget);
+    expect(find.textContaining('2026'), findsNothing);
+    expect(find.textContaining('1970'), findsNothing);
+  });
+
   // A page transition can move the entire list without changing its offset.
   Rect rowBounds(WidgetTester tester, ScrollableState list, Finder row) {
     final child = find.descendant(of: find.byWidget(list.widget), matching: row);

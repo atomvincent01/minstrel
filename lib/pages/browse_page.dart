@@ -728,11 +728,17 @@ class ContainerTile extends StatelessWidget {
     );
   }
 
+  /// The year of a release date. A date with a time of day is when the
+  /// folder last changed on disk (Gerbera sends that, or the 1970 epoch, for
+  /// plain folders), not when the music was released.
+  static String? _releaseYear(String? date) =>
+      date == null || date.contains('T') ? null : date.split('-').first;
+
   Widget _tile({required bool album, required bool showDetails}) {
     final subtitle = [
       if (container.composer != null && container.composer != container.title) container.composer!,
       if (container.performer != null && container.performer != container.title) container.performer!,
-      if (container.date != null) container.date!.split('-').first,
+      ?_releaseYear(container.date),
     ].join(' · ');
     final hasDetails = showDetails && subtitle.isNotEmpty;
     return ListTile(
