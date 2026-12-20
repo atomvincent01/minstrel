@@ -282,7 +282,7 @@ void main() {
     expect(phone.state.index, 0, reason: 'the old occurrence has gone');
   });
 
-  test('swiping the app away exits unless music plays on the phone', () async {
+  test('swiping the app away exits once the phone is paused', () async {
     var exits = 0;
     player.onExit = () async => exits++;
     await player.playItems(items, 0);
@@ -294,13 +294,16 @@ void main() {
     expect(exits, 1, reason: 'paused');
   });
 
-  test('swiping the app away leaves a playing network player alone', () async {
+  test('swiping the app away keeps it while a network player plays, and exits once paused', () async {
     var exits = 0;
     player.onExit = () async => exits++;
     final wiim = _Renderer()
       ..state = const OutputState(index: 0, playing: true)
       ..answer.complete(nativeQueue);
     await player.switchOutput(wiim);
+    await player.onTaskRemoved();
+    expect(exits, 0, reason: 'the lock screen keeps its controls');
+    wiim.state = const OutputState(index: 0);
     await player.onTaskRemoved();
     expect(exits, 1);
     await player.closeSession();
