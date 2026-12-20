@@ -11,6 +11,8 @@ import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
+import 'package:minstrel/folder_shortcuts.dart';
+import 'package:minstrel/homes.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
@@ -51,10 +53,10 @@ class _Directory extends ContentDirectory {
   String? readingFolder;
   Completer<void>? appending;
 
-  _Directory({String host = '192.168.1.42'})
+  _Directory({String host = '192.168.1.42', UpnpService? service})
       : super(
           SoapClient(MockClient((req) async => throw StateError('Unexpected HTTP request: ${req.url}'))),
-          UpnpService(serviceType: 'ContentDirectory', serviceId: 'cd',
+          service ?? UpnpService(serviceType: 'ContentDirectory', serviceId: 'cd',
               controlUrl: Uri.http(host, '/control'), eventSubUrl: Uri.http(host, '/events'),
               scpdUrl: Uri.http(host, '/scpd')),
         );
@@ -111,7 +113,7 @@ class _Directory extends ContentDirectory {
   @override
   Future<BrowseResult> browse(String id, {int start = 0, int count = 200, String filter = '*', String sort = ''}) async {
     browseRequests.add((id, start));
-    if (id == browseFailure) throw StateError('Folder temporarily unavailable');
+    if (id == browseFailure) throw TimeoutException('Folder temporarily unavailable');
     if (reading != null && (readingFolder == null || readingFolder == id)) await reading!.future;
     final children = fixtures.didl([_contents(id)], serverUdn: 'uuid:test');
     return fixtures.browsePage(children, start, shortPages ? 1 : count);
@@ -141,6 +143,7 @@ class _Directory extends ContentDirectory {
     writes.add(('create', folderId, title));
     final id = '$folderId/new';
     folderContents[folderId] = _contents(folderId) + _playlistXml(id, title: title);
+    if (writeError case final error?) throw error;
     return id;
   }
 
@@ -148,6 +151,7 @@ class _Directory extends ContentDirectory {
   Future<String> addToPlaylist(String playlistId, String trackId) async {
     writes.add(('append', playlistId, trackId));
     if (appending != null) await appending!.future;
+    if (writeError case final error?) throw error;
     if (refuseAppend) throw UpnpActionException('CreateReference', code: 713);
     final id = 'reference-${writes.length}';
     entries.insert(prependReferences ? 0 : entries.length, id);
@@ -206,7 +210,22 @@ class _Registry extends Fake implements DeviceRegistry {
   MediaServer? server(String udn) => udn == source.udn ? source : null;
 }
 
+class _Proxy extends HomeProxy {
+  bool write = false;
+  @override
+  int get port => HomeProxy.preferredPort;
+  @override
+  bool canWrite(String id) => id == 'home' && write;
+}
+
+class _Homes extends Fake with ChangeNotifier implements Homes {
+  @override
+  final _Proxy proxy = _Proxy();
+}
+
 class _Services extends Fake with AppPreferences implements AppServices {
+  @override
+  final _Homes homes = _Homes();
   @override
   final cache = CacheStore(Directory.systemTemp)..enabled = false;
   @override
@@ -246,7 +265,9 @@ void main() {
 
   Future<MediaServer> discoverHomeServer({required bool subsonic, required List<String> calls,
       String control = 'ctl/cds', String scpd = 'cds.xml'}) async {
-    final location = Uri.parse('http://127.0.0.1:47380/h/home/u/127.0.0.1:7445/d/music/description.xml');
+    final path = subsonic ? '127.0.0.1:7445/d/music' : '192.168.1.42:49152';
+    final location = Uri.parse('${app.homes.proxy.base('home')}/u/$path/description.xml');
+    final playlistId = subsonic ? 'playlist/mix' : 'Private/mix';
     final discovery = DeviceRegistry(MockClient((request) async {
       if (request.method == 'GET' && request.url == location) {
         final services = '<serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>'
@@ -261,18 +282,27 @@ void main() {
       final action = request.headers['soapaction']?.split('#').last.replaceAll('"', '') ?? request.method;
       calls.add(action);
       expect(request.url, location.resolve('ctl/cds'));
-      expect(request.body, contains('<ObjectID>playlist/mix</ObjectID>'));
+      expect(request.body, contains('<ObjectID>$playlistId</ObjectID>'));
       if (action == ContentDirectory.renamePlaylistAction || action == ContentDirectory.deletePlaylistAction) {
         return http.Response('<Envelope><${action}Response/></Envelope>', 200);
       }
       if (action != 'Browse') throw StateError('Unexpected $action');
-      final children = wrapDidlLite(directory._contents('playlist/mix'));
+      final children = wrapDidlLite(directory._contents(playlistId));
       return http.Response('<Envelope><BrowseResponse><Result><![CDATA[$children]]></Result>'
           '<TotalMatches>${directory.entries.length}</TotalMatches></BrowseResponse></Envelope>', 200);
     }));
     addTearDown(discovery.dispose);
     expect(await discovery.setHomeServers('home', 'Music room', [location]), isEmpty);
     return discovery.homeServers('home').single;
+  }
+
+  Future<void> usePairedGerbera() async {
+    final target = await discoverHomeServer(subsonic: false, calls: []);
+    app.homes.proxy.write = true;
+    directory = _Directory(service: target.contentDirectory.service);
+    server = MediaServer(target.device, directory, homeId: target.homeId, via: target.via);
+    registry.source = server;
+    track = sourceTrack(server);
   }
 
   setUpAll(() async {
@@ -283,6 +313,7 @@ void main() {
   });
   setUp(() async {
     await app.prefs.clear();
+    app.homes.proxy.write = false;
     await app.serverPlaylists.setEnabled(true);
     directory = _Directory();
     server = makeServer(gerbera: true);
@@ -291,7 +322,14 @@ void main() {
   });
 
   Future<void> tap(WidgetTester tester, String label, {bool tooltip = false}) async {
-    await tester.tap(tooltip ? find.byTooltip(label) : find.text(label));
+    final target = tooltip ? find.byTooltip(label) : find.text(label);
+    await tester.tap(label == 'Cancel' ? target.hitTestable() : target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> searchFor(WidgetTester tester, String query) async {
+    await tester.enterText(find.byType(TextField), query);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
   }
 
@@ -307,11 +345,7 @@ void main() {
       home: search ? SearchPage(server: server) : BrowsePage(server: server, containerId: 'album', title: 'Album'),
     ));
     await tester.pumpAndSettle();
-    if (search) {
-      await tester.enterText(find.byType(TextField), 'Song');
-      await tester.testTextInput.receiveAction(TextInputAction.search);
-      await tester.pumpAndSettle();
-    }
+    if (search) await searchFor(tester, 'Song');
   }
 
   Finder rowWithTitle(String title) => find.widgetWithText(ListTile, title);
@@ -335,7 +369,7 @@ void main() {
   }
 
   Future<void> nameNewFolder(WidgetTester tester, String title) async {
-    await tap(tester, 'New folder');
+    await tap(tester, 'New folder', tooltip: find.byTooltip('New folder').evaluate().isNotEmpty);
     expect(find.text('Folder name'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Folder name'), title);
     await tester.pump();
@@ -389,6 +423,7 @@ void main() {
     await open(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
   }
 
   Future<void> editMenu(WidgetTester tester, {bool optIn = true, MediaServer? target,
@@ -492,31 +527,65 @@ void main() {
     }
   }
 
-  Future<void> tapFolderButton(WidgetTester tester, String title, String tooltip) async {
-    final button = find.descendant(of: rowWithTitle(title), matching: find.byTooltip(tooltip));
+  Future<FolderShortcuts> enableShortcuts() async {
+    await app.serverShortcuts.setEnabled(true);
+    final shortcuts = app.folderShortcuts(server);
+    addTearDown(() async {
+      await shortcuts.save([]);
+      await app.serverShortcuts.setEnabled(false);
+    });
+    return shortcuts;
+  }
+
+  Future<(CarLibrary, String, fixtures.CarTestPlayer)> openCar() async {
+    final player = fixtures.CarTestPlayer();
+    addTearDown(player.dispose);
+    final car = CarLibrary(RegistrySource(registry), PhonePlayer(player), fixtures.MemoryHistory());
+    app.connectCarShortcuts(car, registry);
+    final root = (await car.children(CarLibrary.library)).single.id;
+    return (car, root, player);
+  }
+
+  Future<void> openRoot(WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> folderMenu(WidgetTester tester, String title) async {
+    final button = find.descendant(of: rowWithTitle(title), matching: find.byTooltip('More'));
     await tester.ensureVisible(button);
     await tester.tap(button);
     await tester.pumpAndSettle();
   }
 
+  Future<void> dismissMenu(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> checkDefaultMenu(WidgetTester tester) async {
+    expect(find.text('Play now'), findsOneWidget);
+    expect(find.text('Add shortcut'), findsNothing);
+    expect(find.text('Hide in car'), findsNothing);
+    await dismissMenu(tester);
+  }
+
   Future<void> shortcutAction(WidgetTester tester, String title, String action) async {
-    await tapFolderButton(tester, title, 'More');
+    await folderMenu(tester, title);
     await tester.ensureVisible(find.text(action));
     await tap(tester, action);
   }
 
   testWidgets('folder shortcuts use the original art, jump directly and promote a root folder only once', (tester) async {
     await app.serverPlaylists.setEnabled(false);
-    final shortcuts = app.folderShortcuts(server);
-    addTearDown(() => shortcuts.save([]));
+    await enableShortcuts();
     const art = 'http://192.168.1.9:9790/art/albums.png';
     directory.shortPages = true;
     directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio') +
         directory._folderXml('p', '0', 'Playlists');
     directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums', art: art);
     directory.folderContents['albums'] = directory._folderXml('live', 'albums', 'Live');
-    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
-    await tester.pumpAndSettle();
+    await openRoot(tester);
     await tap(tester, 'Audio');
     await shortcutAction(tester, 'Albums', 'Add shortcut');
     await tester.pageBack();
@@ -554,13 +623,11 @@ void main() {
 
   testWidgets('dragging a shortcut only changes the pinned rows and respects cancellation', (tester) async {
     setScreenSize(tester, const Size(320, 640));
-    final shortcuts = app.folderShortcuts(server);
-    addTearDown(() => shortcuts.save([]));
+    final shortcuts = await enableShortcuts();
     directory.folderContents['0'] =
         [for (var i = 1; i <= 16; i++) directory._folderXml('f$i', '0', 'Folder $i')].join();
-    await shortcuts.save([for (var i = 1; i <= 3; i++) (id: 'f$i', parent: '0', title: 'Folder $i')]);
-    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
-    await tester.pumpAndSettle();
+    await shortcuts.save([for (var i = 1; i <= 3; i++) (id: 'f$i', parent: '0', title: 'Folder $i', phoneOnly: false)]);
+    await openRoot(tester);
     expect(find.byIcon(Icons.drag_handle), findsNWidgets(3));
     expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 48));
     final cancelled = await dragTo(tester, 'f1', handle(tester, 'f3'));
@@ -583,85 +650,170 @@ void main() {
     expect(directory.writes, isEmpty);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
-  testWidgets('car icons hide shortcuts and folders on this server without navigating', (tester) async {
+  testWidgets('the switch hides folder actions and restores saved choices when enabled again', (tester) async {
+    expect(app.serverShortcuts.value, isFalse);
+    await openRoot(tester);
+    await folderMenu(tester, 'PC Directory');
+    await checkDefaultMenu(tester);
+    await enableShortcuts();
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'PC Directory', 'Add shortcut');
+    expect(find.byIcon(Icons.shortcut), findsOneWidget);
+    await app.serverShortcuts.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.shortcut), findsNothing);
+    expect(rowWithTitle('PC Directory'), findsOneWidget);
+    await app.serverShortcuts.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.shortcut), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('Search puts car visibility in the folder menu only when enabled', (tester) async {
+    registry.source = server = makeServer(gerbera: false, udn: 'uuid:search-$defaultTargetPlatform');
+    directory.folderContents['album'] = fixtures.container('recital', 'Recital');
+    await tester.pumpWidget(MaterialApp(home: SearchPage(server: server)));
+    await searchFor(tester, 'Recital');
+    await folderMenu(tester, 'Recital');
+    await checkDefaultMenu(tester);
+    final shortcuts = await enableShortcuts();
+    await shortcutAction(tester, 'Recital', 'Hide in car');
+    expect(shortcuts.showInCar('recital'), isFalse);
+    expect(find.byIcon(Icons.directions_car_outlined), findsNothing);
+    await shortcutAction(tester, 'Recital', 'Show in car');
+    expect(shortcuts.showInCar('recital'), isTrue);
+    await shortcutAction(tester, 'Recital', 'Add shortcut');
+    expect(shortcuts.value.single.id, 'recital');
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('folder menus hide audio folders independently and pinned video stays on the phone', (tester) async {
     registry.source = server = makeServer(gerbera: true, udn: 'uuid:car-$defaultTargetPlatform');
-    final shortcuts = app.folderShortcuts(server);
-    addTearDown(() => shortcuts.save([]));
+    final shortcuts = await enableShortcuts();
     const art = 'http://192.168.1.9:9790/art/all.png';
     directory.shortPages = true;
     directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio') +
         directory._folderXml('p', '0', 'Playlists') +
         fixtures.track('same', 'First') + fixtures.track('same', 'Second');
-    directory.folderContents['video'] = directory._folderXml('all', 'video', 'All Video', art: art);
+    directory.folderContents['video'] = directory._folderXml('all', 'video', 'All Video');
     directory.folderContents['all'] = fixtures.track('v', 'Film', cls: 'object.item.videoItem');
-    directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums');
+    directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums', art: art);
     directory.folderContents['albums'] = directory._folderXml('live', 'albums', 'Live');
     await shortcuts.save([
-      (id: 'p', parent: '0', title: 'Playlists'),
-      (id: 'all', parent: 'video', title: 'All Video'),
-      (id: 'albums', parent: 'a', title: 'Albums'),
-      (id: 'missing', parent: 'a', title: 'Unavailable'),
+      (id: 'p', parent: '0', title: 'Playlists', phoneOnly: false),
+      (id: 'all', parent: 'video', title: 'All Video', phoneOnly: false),
+      (id: 'albums', parent: 'a', title: 'Albums', phoneOnly: false),
+      (id: 'missing', parent: 'a', title: 'Unavailable', phoneOnly: false),
     ]);
-    final player = fixtures.CarTestPlayer();
-    addTearDown(player.dispose);
-    final car = CarLibrary(RegistrySource(registry), PhonePlayer(player), fixtures.MemoryHistory());
-    app.connectCarShortcuts(car, registry);
-    final root = (await car.children(CarLibrary.library)).single.id;
+    final (car, root, player) = await openCar();
     final rows = await car.children(root);
-    expect(rows.map((n) => n.title), ['Playlists', 'All Video', 'Albums', 'Audio', 'First', 'Second']);
+    expect(rows.map((n) => n.title), ['Playlists', 'Albums', 'Audio', 'First', 'Second']);
     expect(rows[1].art, Uri.parse(art));
     expect(rows[1].browsable, isTrue);
     expect(rows[1].playable, isFalse);
-    expect(await car.children(rows[1].id), isEmpty, reason: 'A folder shortcut does not enable video playback');
-    expect((await car.children(rows[2].id)).single.title, 'Live');
+    expect((await car.children(rows[1].id)).single.title, 'Live');
+    directory.browseRequests.clear();
+    directory.folderContents['albums'] =
+        [for (var i = 0; i < 10; i++) directory._folderXml('a$i', 'albums', 'Album $i')].join();
+    expect((await car.children(rows[1].id, pageSize: 2)).map((n) => n.title), ['Album 0', 'Album 1']);
+    expect((await car.children(rows[1].id, page: 2, pageSize: 2)).map((n) => n.title), ['Album 4', 'Album 5']);
+    expect(directory.browseRequests, [('albums', 0), ('albums', 1), ('albums', 4), ('albums', 5)]);
     final page = await car.children(root, page: 1, pageSize: 3);
     expect(page.map((n) => n.id), rows.skip(3).map((n) => n.id));
     await car.play(page.last.id);
     expect(player.played, ['Second'], reason: 'The track ID still points to its original server row');
-    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
-    await tester.pumpAndSettle();
+    await openRoot(tester);
     final refreshed = <String>[];
     final changes = car.changed.listen(refreshed.add);
     addTearDown(changes.cancel);
-    await tapFolderButton(tester, 'All Video', 'Hide in car');
-    expect(refreshed, [endsWith('|video'), root]);
-    expect(rowWithTitle('All Video'), findsOneWidget);
-    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Albums', 'Audio', 'First', 'Second']);
+    expect(find.byIcon(Icons.directions_car_outlined), findsNothing);
+    await folderMenu(tester, 'All Video');
+    expect(find.text('Remove shortcut'), findsOneWidget);
+    expect(find.text('Show in car'), findsNothing);
+    expect(find.text('Hide in car'), findsNothing);
+    await dismissMenu(tester);
+    await shortcutAction(tester, 'Albums', 'Hide in car');
+    expect(refreshed, [endsWith('|a'), root]);
+    expect(rowWithTitle('Albums'), findsOneWidget);
+    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Audio', 'First', 'Second']);
     refreshed.clear();
     await move(tester, 'albums', 'all');
     expect(refreshed, [root]);
     final restarted = _Services(app.prefs, registry);
     addTearDown(restarted.player.dispose);
     expect(restarted.folderShortcuts(server).value.map((s) => s.id), ['p', 'albums', 'all', 'missing']);
-    expect(restarted.folderShortcuts(server).inCar.map((s) => s.id), ['p', 'albums', 'missing']);
-    expect(restarted.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).showInCar('all'), isTrue);
-    await tapFolderButton(tester, 'All Video', 'Show in car');
-    expect((await car.children(root)).take(3).map((n) => n.title), ['Playlists', 'Albums', 'All Video']);
-    await tapFolderButton(tester, 'Audio', 'Hide in car');
-    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Albums', 'All Video', 'First', 'Second']);
+    expect(restarted.folderShortcuts(server).showInCar('albums'), isFalse);
+    expect(restarted.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).showInCar('albums'), isTrue);
+    await shortcutAction(tester, 'Albums', 'Show in car');
+    await shortcutAction(tester, 'Audio', 'Hide in car');
+    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Albums', 'First', 'Second']);
     expect(rowWithTitle('Audio'), findsOneWidget);
-    await tapFolderButton(tester, 'Audio', 'Show in car');
+    await app.serverShortcuts.setEnabled(false);
+    await tester.pumpAndSettle();
+    directory.browseRequests.clear();
+    expect((await car.children(root, pageSize: 1)).single.title, 'Audio');
+    expect(directory.browseRequests, [('0', 0)]);
+    expect(rowWithTitle('All Video'), findsNothing);
+    await app.serverShortcuts.setEnabled(true);
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'Audio', 'Show in car');
     await tap(tester, 'Audio');
-    await tapFolderButton(tester, 'Albums', 'Hide in car');
-    expect(await car.children(rows[3].id), isEmpty);
+    await shortcutAction(tester, 'Albums', 'Hide in car');
+    expect(await car.children(rows[2].id), isEmpty);
     expect((await car.children(root)).map((n) => n.title), isNot(contains('Albums')));
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tapFolderButton(tester, 'Albums', 'Show in car');
-    expect((await car.children(rows[3].id)).single.title, 'Albums');
-    await tapFolderButton(tester, 'Playlists', 'Hide in car');
+    await shortcutAction(tester, 'Albums', 'Show in car');
+    expect((await car.children(rows[2].id)).single.title, 'Albums');
+    await shortcutAction(tester, 'Playlists', 'Hide in car');
     expect((await car.children(root)).map((n) => n.title), isNot(contains('Playlists')));
-    await tapFolderButton(tester, 'Playlists', 'Show in car');
+    await shortcutAction(tester, 'Playlists', 'Show in car');
     expect(directory.writes, isEmpty);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  testWidgets('a shortcut under Video stays off the car even if its own metadata is generic', (tester) async {
+    await enableShortcuts();
+    directory.folderContents['0'] =
+        directory._folderXml('v', '0', 'Video') + directory._folderXml('a', '0', 'Audio');
+    directory.folderContents['v'] = directory._folderXml('dirs', 'v', 'Directories');
+    directory.folderContents['dirs'] = directory._folderXml('live', 'dirs', 'Concerts');
+    await openRoot(tester);
+    await tap(tester, 'Video');
+    await tap(tester, 'Directories');
+    await shortcutAction(tester, 'Concerts', 'Add shortcut');
+    final restarted = _Services(app.prefs, registry);
+    addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(server).value.single.title, 'Concerts');
+    expect(restarted.folderShortcuts(server).inCar, isEmpty);
+    final (car, root, _) = await openCar();
+    expect((await car.children(root)).map((node) => node.title), ['Audio']);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  test('video metadata takes precedence over saved car visibility and generic folder names', () async {
+    final shortcuts = await enableShortcuts();
+    directory.folderContents['0'] =
+        fixtures.container('clips', 'Clips', cls: 'object.container.album.videoAlbum') +
+        fixtures.container('films', 'Films', cls: 'object.container',
+            tags: '<upnp:contentClass>object.item.videoItem</upnp:contentClass>') +
+        fixtures.container('album', 'Video') + directory._folderXml('v', '0', 'Video');
+    directory.folderContents['v'] = directory._folderXml('dates', 'v', 'Dates');
+    await shortcuts.save([
+      for (final id in ['clips', 'films', 'album', 'dates'])
+        (id: id, parent: id == 'dates' ? 'v' : 'p', title: id, phoneOnly: false),
+    ]);
+    await shortcuts.setVisible('clips', 'p', true);
+    final (car, root, _) = await openCar();
+    final result = await car.children(root);
+    expect(result.map((node) => node.title), ['Video'], reason: 'An audio album named Video stays visible');
+    expect(result.single.id, endsWith('|album'));
+  });
+
   testWidgets('an unavailable shortcut can be retried without opening an unrelated folder or losing the link', (tester) async {
-    final shortcuts = app.folderShortcuts(server);
-    addTearDown(() => shortcuts.save([]));
-    await shortcuts.save([(id: 'all', parent: 'video', title: 'All Video'), (id: 'gone', parent: 'a', title: 'Old')]);
+    final shortcuts = await enableShortcuts();
+    await shortcuts.save([
+      (id: 'all', parent: 'video', title: 'All Video', phoneOnly: false),
+      (id: 'gone', parent: 'a', title: 'Old', phoneOnly: false),
+    ]);
     directory.folderContents['other'] = directory._folderXml('all', 'other', 'Photos');
-    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
-    await tester.pumpAndSettle();
+    await openRoot(tester);
     expect(find.text('Folder unavailable. Tap to retry.'), findsNWidgets(2));
     await move(tester, 'all', 'gone');
     expect(shortcuts.value.first.id, 'gone');
@@ -961,25 +1113,28 @@ void main() {
     expect(directory.entries, ['104']);
   });
 
-  testWidgets('a native save moves and removes occurrences together, including the final entry', (tester) async {
-    directory.actions.add(ContentDirectory.updatePlaylistAction);
-    await edit(tester);
-    await removeTracks(tester, ['103']);
-    expect(find.text('Same recording'), findsOneWidget);
-    await moveToIndex(tester, 2, 0);
-    expect(directory.writes, isEmpty);
-    await tap(tester, 'Save');
-    expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,102')]);
+  for (final paired in [false, true]) {
+    testWidgets('a native save moves and removes occurrences including the last one (paired: $paired)', (tester) async {
+      if (paired) await usePairedGerbera();
+      directory.actions.add(ContentDirectory.updatePlaylistAction);
+      await edit(tester);
+      await removeTracks(tester, ['103']);
+      expect(find.text('Same recording'), findsOneWidget);
+      await moveToIndex(tester, 2, 0);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Save');
+      expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,102')]);
 
-    await tap(tester, 'Open');
-    await tap(tester, 'Edit playlist');
-    await removeTracks(tester, directory.entries);
-    expect(find.text('Empty playlist'), findsOneWidget);
-    expect(directory.writes, hasLength(1));
-    await tap(tester, 'Save');
-    expect(directory.writes.last, ('Private/mix', '104,101,102', ''));
-    expect(directory.entries, isEmpty);
-  });
+      await tap(tester, 'Open');
+      await tap(tester, 'Edit playlist');
+      await removeTracks(tester, directory.entries);
+      expect(find.text('Empty playlist'), findsOneWidget);
+      expect(directory.writes, hasLength(1));
+      await tap(tester, 'Save');
+      expect(directory.writes.last, ('Private/mix', '104,101,102', ''));
+      expect(directory.entries, isEmpty);
+    });
+  }
 
   testWidgets('standard Save retains the correct duplicate and verifies a combined move and removal', (tester) async {
     registry.source = server = makeServer(gerbera: false);
@@ -1060,10 +1215,11 @@ void main() {
 
   testWidgets('a lost removal reply stops standard writes and reloads the actual occurrences', (tester) async {
     directory.actions.add(ContentDirectory.deletePlaylistAction);
-    directory.afterRemoval = () => throw StateError('Lost reply after removal');
+    directory.afterRemoval = () => throw TimeoutException('Lost reply after removal');
     await edit(tester);
     await moveToIndex(tester, 3, 0);
     await tap(tester, 'Save');
+    await tap(tester, 'Cancel');
     expect(find.text('Reload'), findsOneWidget);
     final saveButtons = tester.widgetList<TextButton>(find.widgetWithText(TextButton, 'Save'));
     expect(saveButtons.map((button) => button.onPressed), everyElement(isNull));
@@ -1167,6 +1323,70 @@ void main() {
     });
   }
 
+  testWidgets('retrying a playlist load starts a fresh read and a save retry restores the unsaved draft', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    directory.browseFailure = 'Private/mix';
+    await edit(tester);
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    await removeTracks(tester, ['103']);
+    directory.writeError = TimeoutException('Save interrupted');
+    await tap(tester, 'Save');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.byKey(const ValueKey('103')), findsNothing);
+    await tap(tester, 'Save');
+    expect(directory.writes.last, ('Private/mix', '101,102,103,104', '101,102,104'));
+    expect(directory.writes, hasLength(2));
+  });
+
+  for (final rename in [false, true]) {
+    testWidgets('an interrupted ${rename ? "rename" : "delete"} requires a fresh confirmation', (tester) async {
+      final action = rename ? 'Rename' : 'Delete';
+      directory.actions.add(rename ? ContentDirectory.renamePlaylistAction : ContentDirectory.deletePlaylistAction);
+      directory.writeError = const SocketException('Disconnected');
+      await editMenu(tester);
+      await tap(tester, rename ? 'Rename playlist…' : 'Delete playlist');
+      if (rename) {
+        await tester.enterText(find.byType(TextFormField), 'Next');
+        await tester.pump();
+      }
+      await tap(tester, action);
+      directory.writeError = null;
+      await tap(tester, 'Retry');
+      expect(directory.writes, hasLength(1));
+      await tap(tester, action);
+      expect(directory.writes, hasLength(2));
+    });
+  }
+
+  testWidgets('a saved draft is recognised on retry without sending a second update', (tester) async {
+    directory.actions.add(ContentDirectory.updatePlaylistAction);
+    await edit(tester);
+    await removeTracks(tester, ['103']);
+    directory.writeError = TimeoutException('Save reply lost');
+    await tap(tester, 'Save');
+    directory.entries.remove('103');
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.text('Save'), findsNothing);
+  });
+
+  testWidgets('retry confirms an applied rename without sending it twice', (tester) async {
+    directory.actions.add(ContentDirectory.renamePlaylistAction);
+    await editMenu(tester);
+    await tap(tester, 'Rename playlist…');
+    await tester.enterText(find.byType(TextFormField), 'Next');
+    await tester.pump();
+    directory.writeError = TimeoutException('Rename reply lost');
+    await tap(tester, 'Rename');
+    directory.renamed['Private/mix'] = 'Next';
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   testWidgets('a slow read can be cancelled without starting the next page', (tester) async {
     directory.actions.add(ContentDirectory.reorderPlaylistAction);
     directory.shortPages = true;
@@ -1269,6 +1489,19 @@ void main() {
     expect(find.text('Moved “Mix” to “Party”'), findsOneWidget);
   });
 
+  testWidgets('retry after a move timeout checks the original location and asks before another move', (tester) async {
+    directory.emptyFolder = 'Party';
+    directory.writeError = UpnpActionException(ContentDirectory.movePlaylistAction, httpStatus: 502);
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(1));
+    await tap(tester, 'Move here');
+    expect(directory.writes, hasLength(2));
+  });
+
   testWidgets('only an explicit overwrite replaces the exact namesake on a later page', (tester) async {
     directory.shortPages = true;
     directory.folderContents['Party'] = _playlistXml('Party/first', title: 'Other') + _playlistXml('Party/mix');
@@ -1324,25 +1557,32 @@ void main() {
     expect(find.text('Move playlist…'), findsNothing);
   });
 
-  for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only', 'ordinary proxy',
+  for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only',
+    'Gerbera with W', 'Gerbera without W', 'Gerbera other server', 'Gerbera restricted',
     'favorites', 'other home control', 'other origin SCPD']) {
     testWidgets('playlist actions through a paired home: $access', (tester) async {
+      final gerbera = access.startsWith('Gerbera');
+      app.homes.proxy.write = gerbera && access != 'Gerbera without W';
       directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction,
         ContentDirectory.movePlaylistAction]);
       if (access == 'read-only account') directory.actions.clear();
       if (access == 'rename only') directory.actions.remove(ContentDirectory.deletePlaylistAction);
       final calls = <String>[];
-      final target = await discoverHomeServer(subsonic: access != 'ordinary proxy', calls: calls,
-          control: access == 'other home control' ? '/h/other/u/127.0.0.1:7445/d/music/ctl/cds' : 'ctl/cds',
+      final target = await discoverHomeServer(subsonic: !gerbera, calls: calls,
+          control: switch (access) {
+            'other home control' => '/h/other/u/127.0.0.1:7445/d/music/ctl/cds',
+            'Gerbera other server' => '/h/home/u/192.168.1.43:49152/control',
+            _ => 'ctl/cds',
+          },
           scpd: access == 'other origin SCPD' ? 'http://127.0.0.1:9999/h/home/u/127.0.0.1:7445/d/music/cds.xml' : 'cds.xml');
-      await editMenu(tester, target: target, id: access == 'favorites' ? 'starred' : 'playlist/mix',
-          parent: 'playlists', restricted: access == 'restricted playlist');
-      final writable = access == 'writable';
+      await editMenu(tester, target: target, id: gerbera ? 'Private/mix' : access == 'favorites' ? 'starred' : 'playlist/mix',
+          parent: gerbera ? 'Private' : 'playlists', restricted: access.contains('restricted'));
+      final writable = access == 'writable' || access == 'Gerbera with W';
       expect(find.text('Edit playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Delete playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Rename playlist…'), writable || access == 'rename only' ? findsOneWidget : findsNothing);
-      expect(find.text('Move playlist…'), findsNothing);
-      expect(calls, ['writable', 'read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
+      expect(find.text('Move playlist…'), gerbera && writable ? findsOneWidget : findsNothing);
+      expect(calls, writable || ['read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
       if (writable) {
         await tap(tester, 'Edit playlist');
         await removeTracks(tester, ['103']);
@@ -1363,6 +1603,29 @@ void main() {
       }
     });
   }
+
+  testWidgets('losing W stops a pending append and hides subsequent playlist choices', (tester) async {
+    await usePairedGerbera();
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    app.homes.proxy.write = false;
+    await tap(tester, 'Add');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+    await trackList(tester);
+    expect(find.text('Select tracks'), findsNothing);
+    await launch(tester, (context) => showTrackInfo(context, track));
+    expect(find.text('Add to server playlist'), findsNothing);
+  });
+
+  testWidgets('a paired Gerbera with W can move to another writable folder', (tester) async {
+    await usePairedGerbera();
+    directory.emptyFolder = 'Party';
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(directory.writes, [('Private/mix', 'Party', '')]);
+  });
 
   for (final blocked in ['off', 'restricted', 'home', 'via', 'public', 'unsupported']) {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
@@ -1424,6 +1687,71 @@ void main() {
     });
   }
 
+  testWidgets('the track menu groups enqueue actions and asks once for a repeated recording', (tester) async {
+    await trackList(tester);
+    await tester.longPress(find.text('Song A'));
+    await tester.pumpAndSettle();
+    final rows = find.descendant(of: find.byType(BottomSheet), matching: find.byType(ListTile));
+    expect(tester.widgetList<ListTile>(rows).map((tile) => (tile.title as Text).data),
+        containsAllInOrder(['Enqueue', 'Enqueue from here', 'Add to server playlist']));
+    await tap(tester, 'Add to server playlist');
+    await tap(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    directory.shortPages = true;
+    await tap(tester, 'Add');
+    expect(directory.browseRequests.where((r) => r.$1 == 'Private/mix'),
+        [('Private/mix', 0), ('Private/mix', 1), ('Private/mix', 2), ('Private/mix', 3)]);
+    expect(find.text('“Song A” is already in “Mix”.'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+    expectSelection(tester, 'Private/mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
+    await tap(tester, 'Add again');
+    expect(directory.writes, [('append', 'Private/mix', '17')]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('a failed duplicate check can be retried without guessing from the title', (tester) async {
+    directory.browseFailure = 'Private/mix';
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    expect(find.textContaining('Nothing was added'), findsOneWidget);
+    await tap(tester, 'Retry');
+    expect(find.text('Retry'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+    directory.browseFailure = null;
+    directory.folderContents['Private/mix'] = fixtures.track('other', track.title)
+        .replaceFirst('parentID="p"', 'parentID="Private/mix"');
+    await tap(tester, 'Retry');
+    expect(directory.writes, [('append', 'Private/mix', '42')]);
+  });
+
+  testWidgets('cancelling an interrupted check keeps the destination and a retry finds a duplicate', (tester) async {
+    directory.browseFailure = 'Private/mix';
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    await tap(tester, 'Cancel');
+    expectSelection(tester, 'Private/mix');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add');
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    expect(find.text('Add again'), findsOneWidget);
+    expect(directory.writes, isEmpty);
+  });
+
+  testWidgets('disabling playlist editing while confirming prevents an append', (tester) async {
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    await tap(tester, 'Add');
+    await app.serverPlaylists.setEnabled(false);
+    await tap(tester, 'Add again');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+  });
+
   testWidgets('track info offers server playlists only after opt-in and advertised support', (tester) async {
     await app.serverPlaylists.setEnabled(false);
     await launch(tester, (context) => showTrackInfo(context, track));
@@ -1447,6 +1775,7 @@ void main() {
     await choosePlaylist(tester, 'Mix');
     expect(directory.writes, isEmpty);
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
     expect(directory.writes, [('append', 'Party/mix', '42')]);
   });
 
@@ -1516,6 +1845,7 @@ void main() {
 
   for (final search in [false, true]) {
     testWidgets('batch append from ${search ? "Navidrome search" : "Gerbera browse"} uses displayed order', (tester) async {
+      setScreenSize(tester, const Size(375, 667));
       if (search) {
         server = makeServer(gerbera: false, subsonic: true);
         directory.folderContents['0'] = directory._folderXml('playlists', '0', 'Playlists', writable: true);
@@ -1548,6 +1878,9 @@ void main() {
         await tap(tester, 'Private');
         await choosePlaylist(tester, 'Mix');
         await tap(tester, 'Add');
+        expect(find.text('Add only new'), findsNothing);
+        expect(directory.writes, isEmpty);
+        await tap(tester, 'Add all');
         expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '29')]);
       }
       expect(find.text('Select tracks'), findsOneWidget);
@@ -1555,8 +1888,7 @@ void main() {
     });
   }
 
-  testWidgets('batch append preserves only unsent tracks after a lost reply', (tester) async {
-    directory.lostAppendReply = '17';
+  Future<void> addSelectionToMix(WidgetTester tester) async {
     await trackList(tester);
     await tap(tester, 'Select tracks');
     for (final title in ['Song M', 'Song A', 'Song Z']) {
@@ -1566,6 +1898,71 @@ void main() {
     await tap(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
+  }
+
+  for (final onlyNew in [true, false]) {
+    testWidgets('one decision for a mixed selection preserves order (only new: $onlyNew)', (tester) async {
+      setScreenSize(tester, const Size(375, 667));
+      directory.folderContents['Private/mix'] = fixtures.track('alias', 'Another title')
+          .replaceFirst('parentID="p"', 'parentID="Private/mix"').replaceFirst('alias.flac', '17.flac');
+      await addSelectionToMix(tester);
+      expect(find.textContaining('would repeat this track:\n\nSong A'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Cancel');
+      await tap(tester, 'Cancel');
+      expect(find.text('3 selected'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Add to playlist');
+      await tap(tester, 'Private');
+      await choosePlaylist(tester, 'Mix');
+      await tap(tester, 'Add');
+      await tap(tester, onlyNew ? 'Add only new' : 'Add all');
+      expect(directory.writes, [
+        ('append', 'Private/mix', '42'),
+        if (!onlyNew) ('append', 'Private/mix', '17'),
+        ('append', 'Private/mix', '29'),
+      ]);
+      expect(find.text('Select tracks'), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
+  testWidgets('a new playlist also checks repeated references within the selection before creating it', (tester) async {
+    await openPlaylistMenu(tester);
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Select tracks');
+    for (final target in [find.text('Same recording').first, find.text('Same recording').last]) {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tap(tester, 'Add to playlist');
+    await tap(tester, 'Party');
+    await tap(tester, 'New');
+    await tester.enterText(playlistName(), 'Once');
+    await tester.pump();
+    await tap(tester, 'Create and add');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Add only new');
+    expect(directory.writes, [('create', 'Party', 'Once'), ('append', 'Party/new', '101')]);
+  });
+
+  testWidgets('a lost reply after skipping a duplicate keeps the unsent selection', (tester) async {
+    directory.entries.removeWhere((id) => directory.sources[id] != '42');
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    await tap(tester, 'Add only new');
+    await tap(tester, 'Cancel');
+    expect(find.textContaining('Confirmed 0 of 2 tracks'), findsOneWidget);
+    expect(directory.writes, [('append', 'Private/mix', '17')]);
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(tester.widget<ListTile>(rowWithTitle('Song M')).tileColor, isNotNull);
+  });
+
+  testWidgets('batch append preserves only unsent tracks after a lost reply', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    await tap(tester, 'Cancel');
     expect(find.textContaining('Confirmed 1 of 3 tracks in “Mix”. Check whether “Song A”'), findsOneWidget);
     expect(find.text('1 selected'), findsOneWidget);
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17')]);
@@ -1575,6 +1972,41 @@ void main() {
     expect(directory.writes, [('append', 'Private/mix', '42'), ('append', 'Private/mix', '17'),
       ('append', 'Private/mix', '29')]);
     expect(find.text('Select tracks'), findsOneWidget);
+  });
+
+  testWidgets('retry resumes after a lost reply without appending either confirmed track twice', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    expect(directory.writes, hasLength(2));
+    directory.browseFailure = 'Private/mix';
+    await tap(tester, 'Retry');
+    expect(directory.writes, hasLength(2));
+    directory.browseFailure = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '17', '29']);
+    expect(find.text('Added 3 tracks to “Mix”'), findsOneWidget);
+  });
+
+  testWidgets('a failed append retries only when the server order is unchanged', (tester) async {
+    directory.entries.clear();
+    directory.writeError = TimeoutException('Not delivered');
+    await addSelectionToMix(tester);
+    expect(directory.writes, hasLength(1));
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '42', '17', '29']);
+    expect(directory.entries, hasLength(3));
+  });
+
+  testWidgets('a different server edit during a lost reply stops the batch', (tester) async {
+    directory.entries.clear();
+    directory.lostAppendReply = '17';
+    await addSelectionToMix(tester);
+    directory.entries.insert(0, '101');
+    await tap(tester, 'Retry');
+    expect(directory.writes.map((write) => write.$3), ['42', '17']);
+    expect(find.text('1 selected'), findsOneWidget);
   });
 
   testWidgets('batch selection requires opt-in and CreateReference on the displayed server', (tester) async {
@@ -1591,6 +2023,7 @@ void main() {
   });
 
   testWidgets('changing folders clears the selection and adds only to the confirmed Mix', (tester) async {
+    directory.entries.clear();
     await open(tester, 'Party');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Up one level', tooltip: true);
@@ -1696,6 +2129,7 @@ void main() {
   }
 
   testWidgets('an older preference without ancestor titles leaves both fields empty', (tester) async {
+    directory.entries.clear();
     await app.prefs.setStringList('playlistDestination./uuid%3Atest', ['Private', 'Mix', 'Private/mix', 'pc', 'Private']);
     await open(tester, 'Private');
     expectSelection(tester, null);
@@ -1709,6 +2143,7 @@ void main() {
 
   testWidgets('leaving a remembered folder while it loads keeps the newly opened folder', (tester) async {
     await rememberMix(tester);
+    directory.folderContents['Party/mix'] = '';
     directory.readingFolder = 'Private';
     directory.reading = Completer<void>();
     await tester.tap(find.text('Open'));
@@ -1730,6 +2165,7 @@ void main() {
   });
 
   testWidgets('a pending append keeps its dialog open until the server replies', (tester) async {
+    directory.entries.clear();
     directory.appending = Completer<void>();
     await open(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
@@ -1860,6 +2296,46 @@ void main() {
     expect(directory.writes, isEmpty);
   });
 
+  for (final (size, keyboard, padding) in const [
+    (Size(320, 568), 260.0, FakeViewPadding()),
+    (Size(568, 320), 216.0, FakeViewPadding()),
+    (Size(390, 844), 336.0, FakeViewPadding(top: 47, bottom: 34)),
+    (Size(844, 390), 247.0, FakeViewPadding(left: 47, right: 47, bottom: 21)),
+  ]) {
+    testWidgets('paired playlist and folder names stay editable above the keyboard at $size', (tester) async {
+      await usePairedGerbera();
+      setScreenSize(tester, size);
+      tester.view.padding = tester.view.viewPadding = padding;
+      const name = 'Live performances from the summer concert season in the park';
+      directory.folderCreation.add('Private');
+      directory.folderContents['Private'] = _playlistXml('Private/mix', title: name);
+      await open(tester, 'Private');
+      await choosePlaylist(tester, name);
+      expect(enteredName(tester), name);
+      await nameNewFolder(tester, name);
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Folder name').hitTestable(), findsOneWidget);
+      expect(find.text('Cancel').hitTestable(), findsOneWidget);
+      await tap(tester, 'Create');
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tap(tester, 'New');
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      await tester.enterText(playlistName(), name);
+      await tester.pumpAndSettle();
+      expect(playlistName().hitTestable(), findsOneWidget);
+      expect(find.text('Cancel').hitTestable(), findsOneWidget);
+      expect(find.text('Create and add').hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(playlistName()).dy, lessThanOrEqualTo(size.height - keyboard));
+      await tap(tester, 'Create and add');
+      expect(directory.writes, [
+        ('mkdir', 'Private', name), ('create', 'folder-1', name), ('append', 'folder-1/new', '42'),
+      ]);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   for (final size in const [Size(375, 667), Size(768, 1024)]) {
     testWidgets('folders and playlists scroll together to the last destination at $size', (tester) async {
       setScreenSize(tester, size);
@@ -1895,6 +2371,7 @@ void main() {
         directory._folderXml('Music', 'pc', 'Music');
     directory.browseFailure = 'Music';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
+    await tap(tester, 'Cancel');
     expect(find.text('Could not load all destination folders.'), findsOneWidget);
     expect(find.text('Select a folder'), findsOneWidget);
     expect(rowWithTitle('Private'), findsOneWidget);
@@ -1923,9 +2400,12 @@ void main() {
     expect(directory.writes, [('create', 'playlists', 'Car'), ('append', 'playlists/new', '42')]);
     await tap(tester, 'Open');
     expectSelection(tester, 'playlists/new');
+    directory.folderContents['playlists/new'] = directory._entryXml('playlists/new', 'reference-2');
     await tap(tester, 'Add');
+    await tap(tester, 'Add again');
+    expect(directory.writes, hasLength(3));
     expect(directory.writes.last, ('append', 'playlists/new', '42'));
-    expect(directory.browseRequests.map((r) => r.$1).toSet(), {'playlists'});
+    expect(directory.browseRequests.map((r) => r.$1).toSet(), {'playlists', 'playlists/new'});
   });
 
   testWidgets('creates a folder on the server and saves a playlist in that folder', (tester) async {
@@ -1969,6 +2449,7 @@ void main() {
   }
 
   testWidgets('a refused folder creation keeps the parent and its playlists', (tester) async {
+    directory.entries.clear();
     directory.folderCreation.add('Private');
     directory.writeError = UpnpActionException('CreateObject', code: 713);
     await open(tester, 'Private');
@@ -1983,8 +2464,10 @@ void main() {
   });
 
   testWidgets('going up after a folder fails leaves its error behind', (tester) async {
+    directory.entries.clear();
     directory.browseFailure = 'Party';
     await open(tester, 'Party');
+    await tap(tester, 'Cancel');
     expect(find.text('Could not load this folder.'), findsOneWidget);
     await tap(tester, 'Up one level', tooltip: true);
     expect(find.text('Could not load this folder.'), findsNothing);
@@ -1995,6 +2478,7 @@ void main() {
   });
 
   testWidgets('equally named writable destinations show their parents and keep separate playlists', (tester) async {
+    directory.entries.clear();
     directory.folderContents.addAll({
       'pc': directory._folderXml('a', 'pc', 'Studio') + directory._folderXml('b', 'pc', 'Home'),
       'a': directory._folderXml('studioMixes', 'a', 'Mixes', writable: true),
@@ -2017,6 +2501,7 @@ void main() {
   });
 
   testWidgets('append-only targets require an unrestricted folder and a directly writable playlist', (tester) async {
+    directory.entries.clear();
     directory.actions.remove('CreateObject');
     directory.emptyFolder = 'Party';
     await launch(tester, (context) => showPlaylistPicker(context, server, track));
@@ -2043,6 +2528,21 @@ void main() {
     await choosePlaylist(tester, 'Replacement');
     await tap(tester, 'Add');
     expect(directory.writes.last, ('append', 'Private/new', '42'));
+  });
+
+  testWidgets('retry after a lost create reply reloads the folder without creating a second playlist', (tester) async {
+    await open(tester, 'Party');
+    await tap(tester, 'New');
+    await tester.enterText(playlistName(), 'Night');
+    await tester.pump();
+    directory.writeError = TimeoutException('Lost reply');
+    await tap(tester, 'Create and add');
+    directory.writeError = null;
+    await tap(tester, 'Retry');
+    expect(directory.writes, [('create', 'Party', 'Night')]);
+    await choosePlaylist(tester, 'Night');
+    await tap(tester, 'Add');
+    expect(directory.writes, [('create', 'Party', 'Night'), ('append', 'Party/new', '42')]);
   });
 
   testWidgets('editing a selected name creates a new playlist without changing the existing one', (tester) async {

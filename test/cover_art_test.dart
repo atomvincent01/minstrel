@@ -222,10 +222,10 @@ void main() {
       addTearDown(registry.dispose);
       expect(await registry.setHomeServers('first', 'Home', [uri.resolve('description.xml')]), isEmpty);
       final menus = CarLibrary(RegistrySource(registry), PhonePlayer(player), MemoryHistory());
-      SharedPreferences.setMockInitialValues({});
+      // A shortcut saved by an earlier build still resolves to its current artwork.
+      SharedPreferences.setMockInitialValues({'shortcuts': <String>['albums', 'p', 'Albums']});
       final folders = FolderShortcuts(await SharedPreferences.getInstance(), 'shortcuts');
       addTearDown(folders.dispose);
-      await folders.save([(id: 'albums', parent: 'p', title: 'Albums')]);
       menus.folderShortcuts = (udn) => (folders: folders, directory: registry.server(udn)!.contentDirectory);
       final modes = ValueNotifier(false);
       addTearDown(modes.dispose);

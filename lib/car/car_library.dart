@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart' show IconData;
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../folder_shortcuts.dart';
+import '../playback/tap_queue.dart';
 
 /// One entry in the car's menus: a folder to open, a track to play, or both.
 class CarNode {
@@ -97,6 +98,7 @@ class CarLibrary {
   final CarPlayer player;
   final CarHistoryStore store;
   ValueListenable<bool>? playFromHereOnTap;
+  ValueListenable<bool>? playFromHereWraps;
   ({FolderShortcuts folders, ContentDirectory directory})? Function(String udn)? folderShortcuts;
 
   CarLibrary(this.source, this.player, this.store) {
@@ -193,8 +195,8 @@ class CarLibrary {
     if (start < 0 || count <= 0 || start >= maxItems) return const [];
     try {
       final saved = folderShortcuts?.call(udn);
-      if (saved != null && (containerId == '0' || pageSize != null)) {
-        return await _serverMenu(udn, containerId, saved.folders, saved.directory, start, count);
+      if (containerId == '0' && saved != null) {
+        return await _serverMenu(udn, saved.folders, saved.directory, start, count);
       }
       final objects = await _listing(udn, containerId, start: start, count: count);
       return [for (final (i, o) in objects.indexed) ?_node(udn, containerId, o, start + i, saved?.folders)];
@@ -213,12 +215,18 @@ class CarLibrary {
   /// Both cars open a shortcut as the original folder, so Back returns
   /// straight to the server. Only folders gain shortcuts, never video playback.
   Future<List<CarNode>> _serverMenu(
-    String udn, String parent, FolderShortcuts folders, ContentDirectory directory, int start, int count,
+    String udn, FolderShortcuts folders, ContentDirectory directory, int start, int count,
   ) async {
-    final root = await _listing(udn, parent);
-    final links = parent == '0' ? folders.inCar : const <FolderShortcut>[];
+    final root = await _listing(udn, '0');
+    final links = folders.inCar;
+    final excluded = {
+      if (links.isNotEmpty)
+        for (final c in root.whereType<DidlContainer>())
+          if (!FolderShortcuts.carFolder(c)) c.id,
+    };
     final direct = FolderShortcuts.promoted(links, root);
     Future<DidlContainer?> resolve(FolderShortcut link) async {
+      if (excluded.contains(link.parent)) return null;
       final folder = direct[link.id];
       if (folder != null) return folder;
       try {
@@ -237,7 +245,7 @@ class CarLibrary {
     for (var i = 0; i < links.length && rows.length < end; i += batch) {
       final targets = await Future.wait(links.skip(i).take(batch).map(resolve));
       for (final folder in targets.whereType<DidlContainer>()) {
-        if (folders.showInCar(folder.id)) rows.add(_folder(udn, folder, shortcut: true));
+        if (folders.visible(folder)) rows.add(_folder(udn, folder, shortcut: true));
       }
     }
     // Apply Android's page boundaries after promotion. Keep the original
@@ -245,7 +253,7 @@ class CarLibrary {
     for (final (i, o) in root.indexed) {
       if (rows.length >= end) break;
       if (o is DidlContainer && direct.containsKey(o.id)) continue;
-      if (_node(udn, parent, o, i, folders) case final node?) rows.add(node);
+      if (_node(udn, '0', o, i, folders) case final node?) rows.add(node);
     }
     return rows.skip(start).take(end - start).toList();
   }
@@ -334,10 +342,11 @@ class CarLibrary {
             ? tracks.indexOf(selected)
             : tracks.indexWhere((t) => t.id == item);
         if (at < 0) return;
-        if (playFromHereOnTap?.value == true || at == 0) {
-          await player.playItems(tracks, at);
+        if (playFromHereOnTap?.value == true) {
+          final (queue, start) = tapQueue(tracks, at, wrap: playFromHereWraps?.value == true);
+          await player.playItems(queue, start);
         } else {
-          await player.playItems(tracks.sublist(at), 0);
+          await player.playItems([tracks[at]], 0);
         }
         await _remember(udn, parent, tracks[at]);
       // A found track plays alone: search results are an unrelated mix,
@@ -396,10 +405,9 @@ class CarLibrary {
     try {
       final r = await source.search(udn, spokenQuery(q));
       final folders = folderShortcuts?.call(udn)?.folders;
-      bool visible(DidlContainer c) => folders?.showInCar(c.id) ?? true;
       return LibrarySearchResult(
-          artists: r.artists.where(visible).toList(),
-          albums: r.albums.where(FolderShortcuts.audioFolder).where(visible).toList(),
+          artists: folders == null ? r.artists : r.artists.where(folders.visible).toList(),
+          albums: r.albums.where(folders?.visible ?? FolderShortcuts.audioFolder).toList(),
           tracks: r.tracks);
     } on Object {
       // A server without search, or one that's unreachable.

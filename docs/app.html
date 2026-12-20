@@ -67,14 +67,14 @@
   <p>Pull down to search again. Servers and players appear within a few seconds.</p>
 
   <h2 id="browse">3. Browse and play on the phone</h2>
-  <p>To reach a folder such as Albums, Playlists or All Video in one tap, open its ⋮ menu and choose <strong>Add shortcut</strong>. It appears at the top of that server on this device, with its usual picture. When you have two or more shortcuts, drag the handle on the right, just as in the queue. Minstrel saves the order when you drop the shortcut. You can also use its ⋮ menu to move it up or down or choose <strong>Remove shortcut</strong>. Your server’s folders stay where they are. Shortcuts are separate for each server and paired home.</p>
-  <p>Shortcuts also appear in CarPlay and Android Auto in the same order. Tap the car icon beside any folder or shortcut on the phone to hide it from the car’s folder lists. A crossed-out car means hidden. Tap again to bring it back. A shortcut and its original folder share this setting. The phone still shows both. Only audio tracks can play in the car.</p>
+  <p>Turn on <strong>Folder shortcuts</strong> in <a href="#settings">Settings</a>. To reach a folder such as Albums, Playlists or All Video in one tap, open its ⋮ menu and choose <strong>Add shortcut</strong>. It appears at the top of that server on this device, with its usual picture. When you have two or more shortcuts, drag the handle on the right, just as in the queue. Minstrel saves the order when you drop the shortcut. You can also use its ⋮ menu to move it up or down or choose <strong>Remove shortcut</strong>. Your server’s folders stay where they are. Shortcuts are separate for each server and paired home.</p>
+  <p>CarPlay and Android Auto show audio shortcuts in the same order. Video folders stay on the phone. In Browse or Search, open a folder’s ⋮ menu and choose <strong>Hide in car</strong> or <strong>Show in car</strong>. A shortcut and its original folder share this setting. The phone still shows both. Only audio tracks can play in the car.</p>
   <ol>
     <li>Tap a server. You see its own menu: folders, albums, artists, genres, whatever the server offers.</li>
     <li>Tap a track to play it, or use <strong>Play all</strong> to start at the beginning. The ⋮ menu has <strong>Play next</strong> and <strong>Add to queue</strong>.</li>
     <li>The bar at the bottom shows what's playing; tap it for the full player and the <strong>Queue</strong>.</li>
   </ol>
-  <p>With <strong>Play from here on tap</strong> enabled in <a href="#settings">Settings</a>, tapping track 5 queues the whole album and starts at track 5. You can go back to track 4 or skip ahead to track 6. With this option off, a tap plays just one track. Tapping a track in search results always plays it alone.</p>
+  <p>With <strong>Play from here on tap</strong> enabled in <a href="#settings">Settings</a>, tapping track 5 plays track 5 and the rest of the album. Choose whether this happens <strong>in the car only</strong> or <strong>everywhere</strong>, and whether playback stops <strong>at the end of the list</strong> or plays <strong>the whole list</strong>, continuing from track 1 up to track 4. Wherever the option doesn't apply, a tap plays just one track. Tapping a track in search results always plays it alone.</p>
   <p>Playback continues with the screen off and from the lock screen, headphones and Bluetooth controls. The queue is kept when you close the app. For browsing by composer, work or performer, see <a href="classical">Classical music, your way</a>.</p>
 
   <div class="shots phones">
@@ -131,7 +131,7 @@
   <h3 id="welcome">First-run choices</h3>
   <p>On a fresh install of Minstrel 1.2.41 or later, the welcome screen asks two questions. If CarPlay or Android Auto started Minstrel in the background, you’ll see them when you open the app on your phone. Updating the app keeps your existing settings.</p>
   <ul>
-    <li><strong>What do you mostly listen to?</strong> Choose <strong>Popular</strong> for track artwork, artist and album, and shuffle and repeat buttons. <strong>Classical</strong> puts the composer before the artist and hides the thumbnails and those buttons. Both enable <strong>Play from here on tap</strong>.</li>
+    <li><strong>What do you mostly listen to?</strong> Choose <strong>Popular</strong> for track artwork, artist and album, and shuffle and repeat buttons. <strong>Classical</strong> puts the composer before the artist and hides the thumbnails and those buttons. Both enable <strong>Play from here on tap</strong>: Popular everywhere and through the whole list, Classical in the car only and to the end of the list.</li>
     <li><strong>Which networks should Minstrel use to preload music?</strong> Choose <strong>Wi-Fi only</strong> or <strong>Wi-Fi and cellular</strong>. Both let Minstrel save up to three tracks ahead. You can still stream over cellular with either choice.</li>
   </ul>
   <p>Tap <strong>Continue</strong> to save your choices. Dismissing the screen keeps <strong>Popular</strong> and <strong>Wi-Fi only</strong>. You can change each option separately below.</p>
@@ -178,10 +178,11 @@
 
   <h3 id="features">Optional features</h3>
   <ul>
-    <li><strong>Play from here on tap</strong> queues the whole list and starts at the track you tap. With it off, a tap on the phone plays just that track. With the switch off in CarPlay and Android Auto, you still get the selected track and those that follow it. Tapping an individual search result always plays it alone.</li>
+    <li><strong>Play from here on tap</strong> plays the track you tap and the rest of the list. <strong>Where</strong>: <strong>In the car only</strong> (CarPlay and Android Auto) or <strong>Everywhere</strong>. <strong>How far</strong>: <strong>To the end of the list</strong>, with the earlier tracks still a Previous away, or <strong>The whole list</strong>, continuing from the first track up to the one you tapped. Where it's off, a tap plays just that track, in the car too. Tapping an individual search result always plays it alone.</li>
     <li><strong>Shuffle and repeat</strong> shows the controls in the player and, where supported, on the lock screen and in the car. Turn on the switch, then use the buttons to shuffle or repeat. Turning it off also cancels both modes.</li>
     <li><strong>Larger mini player</strong> gives the album and output their own space. Wider layouts can show queue and volume controls, then a seek bar with elapsed and remaining time. Available width and text size determine what fits. Tap the bar to open the full player.</li>
     <li><strong>Show track artwork</strong> puts thumbnails beside tracks in albums, folders, search results, saved music, the queue and the playlist editor. Turn it off to leave more room for text. Album covers remain visible. See <a href="#artwork">how Minstrel reuses artwork</a>.</li>
+    <li><strong>Folder shortcuts</strong> is off by default. Turn it on to <a href="#browse">pin folders and customize car menus</a>. Turning it off hides your shortcuts and restores the usual menus without deleting your choices.</li>
     <li><strong>Edit server playlists</strong> is off by default. Enable it to <a href="#playlists">create and change playlists</a> on compatible servers. Changes affect the server’s copy, which other listeners may use.</li>
   </ul>
 
@@ -195,11 +196,13 @@
   <ol>
     <li>Turn on <strong>Edit server playlists</strong>. Open a track’s ⋮ menu and choose <strong>Add to server playlist</strong>, or use <strong>Select tracks</strong> for several tracks from the same server.</li>
     <li>Pick an existing playlist and tap <strong>Add</strong>. To create one, choose a writable folder, tap <strong>New</strong>, enter a <strong>Playlist name</strong> and tap <strong>Create and add</strong>.</li>
+    <li>If a track is already in the playlist, choose <strong>Add again</strong> to include it twice or <strong>Cancel</strong> to go back. For a selection with both new and repeated tracks, choose <strong>Add only new</strong> or <strong>Add all</strong>. Minstrel asks once for the whole selection.</li>
+    <li>If the connection drops during a playlist change, choose <strong>Retry</strong> to check what the server saved or <strong>Cancel</strong> to stop. Changes already saved stay in the playlist. If the result is uncertain, check the playlist before continuing.</li>
     <li>To revise a playlist, open its ⋮ menu and choose <strong>Edit playlist</strong>. Reorder tracks or remove entries, then tap <strong>Save</strong>. Removing a track from a playlist leaves the music file in your library.</li>
   </ol>
-  <p>On a local Gerbera server, for example, use <strong>New folder</strong> to organise playlists in subfolders. The playlist menu also lets you rename, move or delete a playlist. To move it, choose <strong>Move playlist…</strong>, select a writable destination and tap <strong>Move here</strong>. Gerbera stores new playlists as M3U8 files.</p>
+  <p>On Gerbera, for example, use <strong>New folder</strong> to organise playlists in subfolders. On small screens, look for the folder icon with a plus sign. The playlist menu also lets you rename, move or delete a playlist. To move it, choose <strong>Move playlist…</strong>, select a writable destination and tap <strong>Move here</strong>. Gerbera stores new playlists as M3U8 files.</p>
   <p class="aside">If a folder is missing, check that your <a href="https://github.com/gerbera/gerbera/pull/4090">Gerbera build supports playlist writes</a>, that the folder is listed under <code>writable-playlist-directories</code> and that Gerbera can write there. Enable recursive access for that folder if you want to create subfolders.</p>
-  <p>When connecting through a launchpad, creating or adding to playlists requires version 0.5.0 or later and write permission for your device. Return to the local network to manage existing Gerbera playlists. A paired <a href="navidrome">Subsonic account</a> with write access can also manage its own playlists remotely.</p>
+  <p>To manage playlists away from home, open <strong>Paired devices</strong> in the launchpad console at home (0.5.0 or later). Grant <a href="launchpad#permissions">W</a> only to trusted devices and refresh the server list in Minstrel. You can then manage writable Gerbera playlists just as at home, including over a satellite. The same folder permissions and confirmation prompts apply. A paired <a href="navidrome">Subsonic account</a> uses its own write permission.</p>
 
   <h3 id="diagnostics">Network diagnostics</h3>
   <p>If a server, player or paired home is missing, open <strong>Network diagnostics</strong>. Minstrel checks the phone’s network connections, tests the local connection to the home proxy and searches for servers and players again. Tap <strong>Run again</strong> after switching networks or changing permissions.</p>

@@ -1,0 +1,3 @@
+Play from here on tap: choose in the car only or everywhere, and to the end of the list or the whole list. With it off, a tap plays one track, in the car too.
+Server playlists: a warning before adding a duplicate, Retry after a dropped connection, and full editing away from home with launchpad write permission.
+Lists stay still when you go back, a steadier seek bar, and more room on Now Playing.

@@ -1,50 +1,9 @@
-import 'dart:math' show pi;
-
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../app_services.dart';
 import '../boolean_preference.dart';
 import '../folder_shortcuts.dart';
-
-/// Tap the car without opening the folder or its action sheet.
-class CarFolderButton extends StatelessWidget {
-  final FolderShortcuts folders;
-  final String id;
-  final String parent;
-  final DidlContainer? folder;
-
-  CarFolderButton(this.folders, DidlContainer target, {super.key})
-      : id = target.id, parent = target.parentId, folder = target;
-
-  CarFolderButton.shortcut(this.folders, FolderShortcut link, {super.key})
-      : id = link.id, parent = link.parent, folder = null;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: folders,
-    builder: (context, _) {
-      final shown = folder == null ? folders.showInCar(id) : folders.visible(folder!);
-      final colors = Theme.of(context).colorScheme;
-      final color = shown ? colors.primary : colors.onSurfaceVariant;
-      return Semantics(
-        toggled: shown,
-        child: IconButton(
-          tooltip: shown ? 'Hide in car' : 'Show in car',
-          onPressed: () => saveSetting(context, folders.setVisible(id, parent, !shown)),
-          icon: Stack(alignment: Alignment.center, children: [
-            Icon(Icons.directions_car_outlined, size: 20, color: color),
-            if (!shown) Transform.rotate(
-              angle: -pi / 4,
-              child: Container(width: 23, height: 4, decoration: BoxDecoration(
-                color: color, border: Border.all(color: colors.surface),
-              )),
-            ),
-          ]),
-        ),
-      );
-    },
-  );
-}
 
 /// The menu and the drag handle both use the final position after removal.
 Future<void> updateShortcut(ScaffoldMessengerState messenger, FolderShortcuts shortcuts,
@@ -72,8 +31,26 @@ class ShortcutActions extends StatelessWidget {
   final FolderShortcuts shortcuts;
   final FolderShortcut folder;
   final bool atRoot;
+  final bool allowCar;
 
-  const ShortcutActions({super.key, required this.shortcuts, required this.folder, required this.atRoot});
+  static Widget? forFolder(MediaServer server, DidlContainer target,
+      {bool atRoot = false, bool phoneOnly = false}) {
+    final app = AppServices.instance;
+    if (!app.serverShortcuts.value || target.id.isEmpty || target.id == '0') return null;
+    final shortcuts = app.folderShortcuts(server);
+    final index = shortcuts.indexOf(target.id);
+    // Keep the original branch when moving a pin or finding it again in search.
+    final restricted = phoneOnly || (index >= 0 && shortcuts.value[index].phoneOnly);
+    return ShortcutActions(
+      shortcuts: shortcuts,
+      folder: (id: target.id, parent: target.parentId, title: target.title, phoneOnly: restricted),
+      atRoot: atRoot,
+      allowCar: !restricted && FolderShortcuts.carFolder(target),
+    );
+  }
+
+  const ShortcutActions({super.key, required this.shortcuts, required this.folder, required this.atRoot,
+      this.allowCar = false});
 
   @override
   Widget build(BuildContext context) {
@@ -89,11 +66,23 @@ class ShortcutActions extends StatelessWidget {
         await updateShortcut(messenger, shortcuts, folder, destination, announce: !atRoot);
       },
     );
-    if (!pinned) return action(Icons.shortcut, 'Add shortcut', list.length);
+    final shown = shortcuts.showInCar(folder.id);
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      if (atRoot && index > 0) action(Icons.arrow_upward, 'Move shortcut up', index - 1),
-      if (atRoot && index < list.length - 1) action(Icons.arrow_downward, 'Move shortcut down', index + 1),
-      action(Icons.link_off, 'Remove shortcut', null),
+      if (pinned) ...[
+        if (atRoot && index > 0) action(Icons.arrow_upward, 'Move shortcut up', index - 1),
+        if (atRoot && index < list.length - 1) action(Icons.arrow_downward, 'Move shortcut down', index + 1),
+        action(Icons.link_off, 'Remove shortcut', null),
+      ] else
+        action(Icons.shortcut, 'Add shortcut', list.length),
+      if (allowCar)
+        ListTile(
+          leading: const Icon(Icons.directions_car_outlined),
+          title: Text(shown ? 'Hide in car' : 'Show in car'),
+          onTap: () async {
+            await saveSetting(context, shortcuts.setVisible(folder.id, folder.parent, !shown));
+            if (context.mounted) Navigator.pop(context);
+          },
+        ),
     ]);
   }
 }

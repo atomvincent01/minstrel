@@ -86,7 +86,6 @@ Future<void> showQueueActions(
             title: Text(fromHere == null ? 'Add to queue' : 'Enqueue'),
             onTap: () => Navigator.pop(context, QueueAction.addToQueue),
           ),
-          ?serverPlaylistAction(pageContext, track),
           if (fromHere != null)
             ListTile(
               leading: const Icon(Icons.playlist_add_check),
@@ -94,6 +93,7 @@ Future<void> showQueueActions(
               subtitle: const Text('Appends this track and the ones after it'),
               onTap: () => Navigator.pop(context, QueueAction.enqueueFromHere),
             ),
+          ?serverPlaylistAction(pageContext, track),
           ],
           // Empty playlists can still be edited even without playable tracks.
           ?playlistActions,

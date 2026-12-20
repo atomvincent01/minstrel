@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Keep navigation targets on this device. Artwork URLs and playlist write
 /// permissions come from the selected server on the current connection.
-typedef FolderShortcut = ({String id, String parent, String title});
+typedef FolderShortcut = ({String id, String parent, String title, bool phoneOnly});
 
 class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
   final SharedPreferences _prefs;
@@ -17,10 +17,15 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
     final stored = prefs.get(key);
     if (stored is! List || stored.any((part) => part is! String)) return const [];
     final parts = stored.cast<String>();
+    // Earlier builds stored triples. An empty ID cannot be a shortcut,
+    // so it can mark the format that also remembers a non-audio ancestor.
+    final extended = parts.firstOrNull == '';
+    final width = extended ? 4 : 3;
     final seen = {'', '0'};
     return List.unmodifiable([
-      for (var i = 0; i + 2 < parts.length; i += 3)
-        if (seen.add(parts[i])) (id: parts[i], parent: parts[i + 1], title: parts[i + 2]),
+      for (var i = extended ? 1 : 0; i + width <= parts.length; i += width)
+        if (seen.add(parts[i]))
+          (id: parts[i], parent: parts[i + 1], title: parts[i + 2], phoneOnly: extended && parts[i + 3] == '1'),
     ]);
   }
 
@@ -30,16 +35,33 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
 
   /// Follow the server object across renames, shortcuts and ordinary rows.
   /// Read from the preferences cache without keeping a notifier per album.
-  bool showInCar(String id, {bool byDefault = true}) => _prefs.getBool(_carKey(id)) ?? byDefault;
+  bool showInCar(String id) => _prefs.getBool(_carKey(id)) ?? true;
 
-  List<FolderShortcut> get inCar => [for (final link in value) if (showInCar(link.id)) link];
+  List<FolderShortcut> get inCar => [
+    for (final link in value)
+      if (!link.phoneOnly && showInCar(link.id)) link,
+  ];
 
-  static bool audioFolder(DidlContainer folder) {
-    final cls = folder.upnpClass.toLowerCase();
-    return !cls.contains('photo') && !cls.contains('video') && !cls.contains('picture') && !cls.contains('image');
+  static bool _visual(String type) {
+    final cls = type.toLowerCase();
+    return cls.contains('photo') || cls.contains('video') || cls.contains('picture') || cls.contains('image');
   }
 
-  bool visible(DidlContainer folder) => showInCar(folder.id, byDefault: audioFolder(folder) || indexOf(folder.id) >= 0);
+  static bool audioFolder(DidlContainer folder) => !_visual(folder.upnpClass);
+
+  /// Some servers, including Gerbera, use a generic container for the video tree.
+  /// Only use names as a last resort, never for a music album, artist or playlist.
+  static bool carFolder(DidlContainer folder) {
+    if (!audioFolder(folder)) return false;
+    if (folder.rawXml.contains('contentClass')) {
+      final classes = folder.otherTags.where((tag) => tag.name == 'contentClass');
+      if (classes.isNotEmpty) return classes.any((tag) => !_visual(tag.value));
+    }
+    if (folder.upnpClass != 'object.container' && folder.upnpClass != DidlContainer.folderClass) return true;
+    return !const {'video', 'videos', 'all video', 'all videos'}.contains(folder.title.trim().toLowerCase());
+  }
+
+  bool visible(DidlContainer folder) => carFolder(folder) && showInCar(folder.id);
 
   Future<void> setVisible(String id, String parent, bool visible) async {
     if (!await _prefs.setBool(_carKey(id), visible)) throw Exception('Could not save folder visibility');
@@ -55,7 +77,8 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
     value = pending;
     try {
       final saved = await _prefs.setStringList(_key, [
-        for (final s in pending) ...[s.id, s.parent, s.title],
+        '',
+        for (final s in pending) ...[s.id, s.parent, s.title, s.phoneOnly ? '1' : '0'],
       ]);
       if (!saved) throw StateError('Could not save folder shortcuts');
     } catch (_) {
