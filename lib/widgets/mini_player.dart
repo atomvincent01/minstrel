@@ -111,6 +111,9 @@ class MiniPlayer extends StatelessWidget {
             top: false,
             child: InkWell(
               key: const ValueKey('mini-player'),
+              // A drag on the seek bar initially looks like a tap here.
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.transparent,
               onTap: () => open(const NowPlayingPage()),
               child: ValueListenableBuilder<bool>(
                 valueListenable: AppServices.instance.largerMiniPlayer(context),
