@@ -499,7 +499,9 @@ class CacheFetcher extends ChangeNotifier {
   /// Attach the native player's range requests to the same writer as the
   /// preload worker. Never create a speculative transfer on a metered path
   /// unless the listener has opted in.
-  Future<ProgressiveDownload?> open(QueueEntry entry) async {
+  Future<ProgressiveDownload?> open(QueueEntry entry) => openAt(entry, Duration.zero);
+
+  Future<ProgressiveDownload?> openAt(QueueEntry entry, Duration position) async {
     final r = entry.resource;
     final key = CacheStore.keyFor(r.uri);
     if (key == null || _closed || !store.enabled || store.budget <= 0) return null;
@@ -514,6 +516,7 @@ class CacheFetcher extends ChangeNotifier {
       if (!_cachePlayback || _closed || !store.wants(key, playbackQuality(r))) return null;
       active = _start(want, true);
     }
+    active.prioritize(position);
     active.promote();
     _releasePreloadWorker();
     if (_parallelDownloads && !_canPreload) _cancelPreload(retry: true);
@@ -589,9 +592,21 @@ class CacheFetcher extends ChangeNotifier {
         if (transfer.cancelled) return false;
       }
     }
+    final resourceForDownload = ahead || want.requested ? playbackQuality(want.resource) : want.resource;
+    final duration = resourceForDownload.duration;
+    if (download == null && resourceForDownload.supportsTimeSeek && (resourceForDownload.size ?? 0) <= 0 &&
+        duration != null && duration > Duration.zero && (transfer.part.bytes == 0 || transfer.part.timeSlices != null)) {
+      transfer.enableTimeSeek(duration);
+    } else if (transfer.part.timeSlices != null) {
+      // A time stream is never an ordinary HTTP byte prefix.
+      transfer.cancel();
+      await store.retirePartial(want.key, transfer.part);
+      return false;
+    }
     final part = transfer.part;
     part.cancelWriter = transfer.cancel;
     final tmp = part.file;
+    File? assembled;
     try {
       await store.dir.create(recursive: true);
       if (transfer.cancelled) return false;
@@ -636,17 +651,24 @@ class CacheFetcher extends ChangeNotifier {
         return false;
       }
       final resource = _converted(want.resource, transfer.profile);
-      final kept = await store.adopt(tmp,
+      if (transfer.timed case final timed?) {
+        assembled = File('${store.dir.path}/fetching-${tmp.uri.pathSegments.last}');
+        await timed.assemble(assembled);
+      }
+      if (transfer.cancelled || _closed) return false;
+      final kept = await store.adopt(assembled ?? tmp, assembledFrom: assembled == null ? null : part,
           key: want.key, resource: resource, didl: want.didl,
           preserve: want.requested || transfer.playing
               ? const {}
               : _window.takeWhile((key) => key != want.key).toSet());
       if (kept != null) {
         part.file = store.fileOf(kept);
+        if (assembled != null) await _discard(tmp);
         _queueCover(want.key);
       }
       return kept != null || (store.entry(want.key)?.resource.atLeast(resource) ?? false);
     } finally {
+      if (assembled != null) await _discard(assembled);
       part.cancelWriter = null;
       if (part.bytes > 0 && store.partial(want.key) == part) {
         await store.trim();

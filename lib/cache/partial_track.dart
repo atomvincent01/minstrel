@@ -9,6 +9,11 @@ class PartialTrack {
   int get extent => _ranges.lastOrNull?.$2 ?? 0;
   int? writingFrom;
   int? length;
+  // Each time response starts a new standalone FLAC stream at a known
+  // frame on the track timeline and a byte offset in the append-only file.
+  List<(int, int)>? timeSlices;
+  int? timeSamples;
+  String? timeVersion;
   String? tag;
   String? digest;
   bool get canResume => profile == null && (tag != null || digest != null);
@@ -56,6 +61,11 @@ class PartialTrack {
       'writingFrom': writingFrom,
       'ranges': [for (final (a, b) in _ranges) [a, b]],
     },
+    if (timeSlices case final slices?) ...{
+      'slices': [for (final (frame, offset) in slices) [frame, offset]],
+      if (timeSamples != null) 'samples': timeSamples,
+      if (timeVersion != null) 'version': timeVersion,
+    },
     if (tag != null) 'tag': tag,
     if (digest != null) 'digest': digest,
     if (owner != null) 'owner': owner,
@@ -80,6 +90,27 @@ class PartialTrack {
       ..owner = row['owner'] as String?
       ..profile = row['profile'] as String?
       ..mimeType = row['mime'] as String?;
+    if (row.containsKey('slices')) {
+      final slices = row['slices'];
+      if (slices is! List || length != null || part.profile != null || row.containsKey('ranges') ||
+          row.containsKey('writingFrom')) {
+        return null;
+      }
+      final starts = <(int, int)>[];
+      for (final pair in slices) {
+        if (pair case [int frame, int offset] when frame >= 0 && offset >= 0 && offset < stat.size &&
+            (starts.isEmpty ? offset == 0 : offset > starts.last.$2)) {
+          starts.add((frame, offset));
+        } else {
+          return null;
+        }
+      }
+      if (starts.isEmpty) return null;
+      part.timeSlices = starts;
+      part.timeSamples = row['samples'] as int?;
+      part.timeVersion = row['version'] as String?;
+      if (part.timeVersion?.isNotEmpty != true || (part.timeSamples ?? 1) <= 0) return null;
+    }
     if (part.profile != null) {
       part.tag = null;
       part.digest = null;

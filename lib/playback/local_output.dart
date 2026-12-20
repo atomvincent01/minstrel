@@ -27,13 +27,15 @@ class LocalOutput implements Output {
       _player.durationStream,
       _player.currentIndexStream,
       (PlayerState ps, Duration pos, Duration? dur, int? idx) {
-        final sameTrack = _track != null && _track == _player.sequenceState.currentSource;
+        final source = _player.sequenceState.currentSource;
+        final sameTrack = _track != null && _track == source;
+        final offset = _offset;
         final completed = _finished || ps.processingState == ProcessingState.completed;
         // A system pause can arrive between ticks. Use its actual offset
         // before the app is suspended, even if the decoder later goes idle.
         if (!ps.playing && ps.processingState == ProcessingState.ready && idx == _player.currentIndex) {
           pos = _resumePosition(_player.position);
-          if (sameTrack && pos > Duration.zero) _position = pos;
+          if (sameTrack && pos > Duration.zero) _position = offset + pos;
         }
         return OutputState(
           playing: ps.playing && !completed,
@@ -45,8 +47,10 @@ class LocalOutput implements Output {
           position: pos == Duration.zero && sameTrack && !completed &&
               (!ps.playing || ps.processingState != ProcessingState.ready)
               ? _position
-              : pos,
-          duration: dur,
+              : offset + pos,
+          duration: source is QueuedAudioSource && source.timeOffset != null
+              ? source.entry.resource.duration ?? (dur == null ? null : offset + dur)
+              : dur,
         );
       },
     ).listen(_publish, onError: _reportError).addTo(_subscriptions);
@@ -101,6 +105,12 @@ class LocalOutput implements Output {
   /// Two consecutive streams can belong to different homes.
   final preloadHome = ValueNotifier<String?>(null);
 
+  QueuedAudioSource? _segment;
+  Duration get _offset {
+    final source = _player.sequenceState.currentSource;
+    return source is QueuedAudioSource ? source.timeOffset ?? Duration.zero : Duration.zero;
+  }
+
   void _updatePreloadHome(IndexedAudioSource? source) {
     final active = _player.playing && _player.processingState != ProcessingState.completed;
     final uri = active && preloadClient != null && source is QueuedAudioSource ? source.entry.resource.uri : null;
@@ -112,6 +122,10 @@ class LocalOutput implements Output {
     // A request can finish after a skip or while preparing the next track.
     // Only the player's current source can change the label or end recovery.
     final source = _player.sequenceState.currentSource;
+    if (source != _segment) {
+      _segment?.rewind();
+      _segment = source is QueuedAudioSource ? source : null;
+    }
     _updatePreloadHome(source);
     playingFromCache.value = switch (source) {
       QueuedAudioSource() => source.playingFromCache,
@@ -187,6 +201,7 @@ class LocalOutput implements Output {
         states,
         _player.bufferedPositionStream,
         (SequenceState q, OutputState s, Duration b) {
+          b += _offset;
           final window = preloadWindow(q, s, b, count);
           // The reserve can change even when the upcoming tracks stay the same.
           cacheFetcher?.playbackReserve = window.isEmpty ? Duration.zero : b - s.position;
@@ -238,9 +253,11 @@ class LocalOutput implements Output {
   bool _finished = false;
   Duration _delay = _grace;
   int _command = 0;
+  bool _resumeSeek = false;
 
   int _beginCommand() {
     _interrupted = null;
+    _resumeSeek = false;
     _cancelRecovery();
     _finished = false;
     return ++_command;
@@ -270,16 +287,17 @@ class LocalOutput implements Output {
     final source = _player.sequenceState.currentSource;
     final ready = _player.processingState == ProcessingState.ready;
     final now = _player.position;
-    final position = _resumePosition(now);
+    final offset = _offset;
+    final position = offset + _resumePosition(now);
     // A failed reload may report zero. Only progress or an explicit
     // change of track/position should move the resume point.
     final changed = source != _track;
-    if (changed || position > _position || (ready && now > Duration.zero && now < _position)) {
+    if (changed || position > _position || (ready && now > Duration.zero && offset + now < _position)) {
       _cancelRecovery();
       // Allow the initial request to finish even when the player reports
       // a saved offset or switches from loading to buffering.
       if (changed) _starting = true;
-      if (ready && position > Duration.zero) _starting = false;
+      if (ready && position > offset) _starting = false;
       _track = source;
       _position = position;
     }
@@ -299,7 +317,7 @@ class LocalOutput implements Output {
     final duration = event.duration;
     return event.currentIndex == _player.currentIndex &&
         (event.processingState == ProcessingState.ready || event.processingState == ProcessingState.buffering) &&
-        duration != null && duration > Duration.zero && _position >= duration && _player.position >= duration &&
+        duration != null && duration > Duration.zero && _position >= _offset + duration && _player.position >= duration &&
         (event.updatePosition >= duration || event.bufferedPosition >= duration);
   }
 
@@ -351,11 +369,22 @@ class LocalOutput implements Output {
     }
   }
 
-  Future<void> _setQueue(int index, Duration position, {List<QueueEntry>? entries}) {
+  Future<void> _setQueue(int index, Duration position, {List<QueueEntry>? entries}) async {
     final queue = entries == null ? List.of(_player.audioSources) : [for (final e in entries) _source(e)];
     final current = queue.elementAtOrNull(index);
-    if (current is QueuedAudioSource && current.canResumeFromFile) queue[index] = _source(current.entry);
-    return _player.setAudioSources(queue, initialIndex: index, initialPosition: position, preload: false);
+    if (current is QueuedAudioSource && (current.timeOffset != null || current.canResumeFromFile)) {
+      queue[index] = _source(current.entry);
+    }
+    final target = queue.elementAtOrNull(index);
+    if (position > Duration.zero && target is QueuedAudioSource && target.entry.resource.supportsTimeSeek) {
+      final command = _command;
+      final timer = _stall;
+      position = await target.openAt(position);
+      if (command != _command || (timer != null && timer != _stall)) return;
+      // Reloading a stalled segment continues the same track and deadline.
+      if (_track == current && target.timeOffset != null) _track = target;
+    }
+    await _player.setAudioSources(queue, initialIndex: index, initialPosition: position, preload: false);
   }
 
   void _start() {
@@ -373,6 +402,8 @@ class LocalOutput implements Output {
 
   Future<void> _replace(int index, Duration position, {List<QueueEntry>? entries, required bool play}) async {
     final command = _beginCommand();
+    // A second drag can arrive during the pause needed to reopen the first.
+    _resumeSeek = play && entries == null && _segment?.timeOffset != null;
     _track = null;
     if (_player.sequenceState.currentSource is QueuedAudioSource && _player.processingState == ProcessingState.loading) {
       // just_audio ignores seeks during loading. Release a hung prepare
@@ -389,7 +420,11 @@ class LocalOutput implements Output {
       final target = _player.audioSources.elementAtOrNull(index);
       if (target is QueuedAudioSource) target.retry();
     }
-    await _setQueue(index, position, entries: entries);
+    try {
+      await _setQueue(index, position, entries: entries);
+    } finally {
+      if (command == _command) _resumeSeek = false;
+    }
     if (play && !playing && command == _command) _start();
   }
 
@@ -434,15 +469,16 @@ class LocalOutput implements Output {
     final completed = _finished || _player.processingState == ProcessingState.completed;
     final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
     final known = _track != null && _track == source;
-    final reset = !_player.playing && known && _position > Duration.zero && _player.position == Duration.zero;
+    final reset = !_player.playing && known && _position > _offset && _player.position == Duration.zero;
     if (!completed && (reset || cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
         (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty))) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
       // home). The player may still count itself as playing, which makes
       // play() do nothing, so load the queue again where it was.
-      return _replace(_player.currentIndex ?? 0, known ? _position : _player.position, play: true);
+      return _replace(_player.currentIndex ?? 0, known ? _position : _offset + _player.position, play: true);
     }
+    if (completed && _offset > Duration.zero) return _replace(_player.nextIndex ?? 0, Duration.zero, play: true);
     final command = _beginCommand();
     if (completed) {
       _track = null;
@@ -481,9 +517,9 @@ class LocalOutput implements Output {
   Future<void> _seek(Duration position, {int? index}) async {
     final at = index ?? _player.currentIndex ?? 0;
     final target = _player.audioSources.elementAtOrNull(at);
-    if ((target is QueuedAudioSource && target.blocked && !target.missing) ||
+    if ((target is QueuedAudioSource && (target.timeOffset != null || (target.blocked && !target.missing))) ||
         (_canRecover && _player.processingState == ProcessingState.loading)) {
-      return _replace(at, position, play: _player.playing);
+      return _replace(at, position, play: _player.playing || _resumeSeek);
     }
     final command = _beginCommand();
     _track = null;

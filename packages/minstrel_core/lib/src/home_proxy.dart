@@ -108,6 +108,9 @@ class HomeProxy {
   /// Loopback only. The disk writer owns the resume offset and retries.
   static const cacheRequestHeader = 'x-minstrel-cache-writer';
 
+  /// DLNA request and response header for a stream starting at a time offset.
+  static const timeSeekHeader = 'TimeSeekRange.dlna.org';
+
   /// How long a broken download keeps trying before giving up.
   final Duration maxOutage;
 
@@ -628,14 +631,18 @@ class HomeProxy {
 
       final base = this.base(seg[1]);
       final profile = compressionFor(seg[1]);
-      // Not for a renderer: the metadata it was given names the original
-      // format, and a player handed AAC under an audio/flac label rejects
-      // it. Compression is for this device's own playback.
-      if (profile != null && !onRelay && req.method == 'GET' && path.startsWith('/u/')) {
+      final mediaGet = req.method == 'GET' && path.startsWith('/u/');
+      final timeSeek = mediaGet && (req.headers[timeSeekHeader]?.any((v) => v.isNotEmpty) ?? false);
+      if (timeSeek) {
+        // A time slice must never become a cached conversion of the whole track.
+        headers.remove('x-minstrel-transcode');
+      } else if (profile != null && !onRelay && mediaGet) {
+        // Renderers need the format advertised in the original metadata.
         headers['x-minstrel-transcode'] = [profile];
       }
       final cacheWriter = !onRelay && req.method == 'GET' && req.headers.value(cacheRequestHeader) == '1';
-      final up = !onRelay && !cacheWriter && req.method == 'GET' && path.startsWith('/u/')
+      final directStream = cacheWriter || timeSeek;
+      final up = !onRelay && !directStream && mediaGet
           ? await link.getMedia(path, headers, base)
           : await link.send(req.method, path, headers, body, base);
       res.statusCode = up.statusCode;
@@ -650,8 +657,8 @@ class HomeProxy {
       started = true;
       if (req.method == 'HEAD') {
         await up.drain<void>();
-      } else if (cacheWriter) {
-        // Never race the writer with a second retry loop in the proxy.
+      } else if (directStream) {
+        // The writer owns retries. Time offsets cannot resume by byte range.
         // A broken chunked response must not be mistaken for a complete file.
         res.bufferOutput = false;
         try {

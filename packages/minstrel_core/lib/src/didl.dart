@@ -43,6 +43,10 @@ class DidlResource {
 
   bool get isHttp => uri.isScheme('http') || uri.isScheme('https');
 
+  /// Whether this FLAC resource can be opened at a playback time over HTTP.
+  bool get supportsTimeSeek =>
+      isHttp && mimeType == 'audio/flac' && protocolInfo?.advertisesTimeSeek == true;
+
   /// The URL can distinguish UTF-8 M3U8 from M3U even when the MIME type cannot.
   String? get playlistExtension {
     final name = uri.pathSegments.lastOrNull?.toLowerCase() ?? '';

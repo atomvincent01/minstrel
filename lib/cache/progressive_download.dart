@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
+import 'flac_frames.dart';
 import 'partial_track.dart';
 import 'representation_digest.dart';
+
+part 'timed_flac.dart';
 
 /// One writer per track. Readers can seek independently, but never see a byte
 /// before the write completes. Only a gap-free file becomes an offline entry.
@@ -48,6 +52,18 @@ class ProgressiveDownload {
   ProgressiveDownload(this.uri, File file, this.limit,
       {this.owner, this.timeout = const Duration(seconds: 25)}) : part = (PartialTrack(file)..owner = owner);
 
+  TimedFlac? _timed;
+  TimedFlac? get timed => _timed;
+  Duration _target = Duration.zero;
+  void prioritize(Duration position) {
+    _target = position;
+    _timed?._prioritize(position);
+  }
+
+  void enableTimeSeek(Duration duration) {
+    _timed = TimedFlac._(this, duration);
+  }
+
   Future<bool> get ready => _ready.future;
   bool get cancelled => _cancelled;
   bool get playing => _playing;
@@ -88,6 +104,18 @@ class ProgressiveDownload {
     _changed = null;
   }
 
+  void _redirect(int target) {
+    _seek = target;
+    _client?.close(force: true);
+    retryNow();
+  }
+
+  void _checkRead() {
+    if (changed) throw const HttpException('Audio representation changed');
+    if (missing) throw const HttpException('Track no longer available');
+    if (storageError case final error?) throw error;
+  }
+
   Stream<List<int>> read(int start, int? end) async* {
     // The writer renames the file on adoption. An open descriptor keeps
     // referring to the same bytes across that rename on iOS and Android.
@@ -105,9 +133,7 @@ class ProgressiveDownload {
       while (end == null || at < end) {
         final available = _verifyFrom == null ? part.endAt(at) : max(at, min(part.endAt(at), _verifyFrom!));
         if (at == available) {
-          if (changed) throw const HttpException('Audio representation changed');
-          if (missing) throw const HttpException('Track no longer available');
-          if (storageError case final error?) throw error;
+          _checkRead();
           if (cancelled) break;
           if (_finished) {
             if (at < (length ?? at)) throw const HttpException('Interrupted cache read');
@@ -116,9 +142,7 @@ class ProgressiveDownload {
           // Only a new reader can redirect the writer. A reader left
           // waiting at the old position must not undo the player's seek.
           if (_verifyFrom == null && first && part.canResume && length != null && at != _cursor && at != _seek && at < length!) {
-            _seek = at;
-            _client?.close(force: true);
-            retryNow();
+            _redirect(at);
           }
           first = false;
           await (_changed ??= Completer<void>()).future;
@@ -147,8 +171,12 @@ class ProgressiveDownload {
     try {
       writer = await file.open(mode: part.bytes > 0 ? FileMode.append : FileMode.write);
       if (cancelled) return false;
+      if (_timed case final session?) {
+        await session._restore(writer);
+        if (cancelled || changed) return false;
+      }
       _cursor = part.endAt(0);
-      if (part.bytes > 0) {
+      if (_timed == null && part.bytes > 0) {
         if (await writer.length() != part.extent) {
           changed = true;
           return false;
@@ -172,6 +200,7 @@ class ProgressiveDownload {
           continue;
         }
         final before = part.bytes;
+        if (_timed?._complete == true) return true;
         if (before == length) {
           final digest = part.digest;
           if (digest != null) {
@@ -182,7 +211,7 @@ class ProgressiveDownload {
           }
           return true;
         }
-        _cursor = part.endAt(_seek ?? _cursor);
+        _cursor = _timed == null ? part.endAt(_seek ?? _cursor) : part.extent;
         _seek = null;
         if (_cursor == length) _cursor = part.endAt(0);
         final start = _cursor;
@@ -198,8 +227,13 @@ class ProgressiveDownload {
         try {
           final request = await client.getUrl(uri).timeout(timeout);
           if (HomeProxy.isHomeUrl(uri)) request.headers.set(HomeProxy.cacheRequestHeader, '1');
-          RepresentationDigest.request(request.headers);
-          final ranged = part.canResume && !fullOnly && (start > 0 || stop != null);
+          final session = _timed;
+          if (session != null) {
+            request.headers.set(HomeProxy.timeSeekHeader, session._request());
+          } else {
+            RepresentationDigest.request(request.headers);
+          }
+          final ranged = session == null && part.canResume && !fullOnly && (start > 0 || stop != null);
           if (ranged) {
             request.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-${stop == null ? '' : stop - 1}');
             if (part.tag != null) request.headers.set(HttpHeaders.ifRangeHeader, part.tag!);
@@ -226,6 +260,30 @@ class ProgressiveDownload {
           }
           if (temporary(status)) {
             throw const HttpException('Audio temporarily unavailable');
+          }
+          if (session != null) {
+            try {
+              if (session._accept(response)) {
+                await session._receive(response, writer, remember);
+                if (cancelled) return false;
+                if (changed) return false;
+                continue;
+              }
+            } on FormatException {
+              // Unsupported FLAC framing or an incomplete stream.
+              if (session._interrupted) continue;
+            }
+            if (part.bytes == 0 && !_ready.isCompleted) {
+              // A server or proxy may advertise time seeking but ignore it.
+              // Fall back once, before exposing a time offset to the decoder.
+              _timed = null;
+              part.timeSlices = null;
+              part.timeVersion = null;
+              part.timeSamples = null;
+              continue;
+            }
+            if (!changed) unavailable = true;
+            return false;
           }
           if (!_accept(response, ranged ? start : 0, ranged ? stop : null)) {
             unavailable = true;
@@ -278,6 +336,9 @@ class ProgressiveDownload {
         delay = Duration(milliseconds: min(delay.inMilliseconds * 2, 8000));
       }
       return false;
+    } on FormatException {
+      changed = true;
+      return false;
     } on FileSystemException catch (error) {
       storageError = error;
       rethrow;
@@ -311,7 +372,7 @@ class ProgressiveDownload {
       } else {
         await writer.writeFrom(data, offset, offset + count);
         part.record(_cursor, _cursor + count);
-        _wake();
+        if (_timed == null) _wake();
       }
       _cursor += count;
       offset += count;

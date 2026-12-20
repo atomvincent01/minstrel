@@ -442,6 +442,28 @@ void main() {
           ProtocolInfo.parse('http-get:*:audio/flac:*')!), isTrue);
     });
 
+    test('only the selected HTTP FLAC can advertise time seeking', () {
+      for (final op in ['10', '11']) {
+        final track = parseDidlLite(wrapDidlLite(
+            '<item id="1" parentID="0"><dc:title>Track</dc:title>'
+            '<res protocolInfo="http-get:*:audio/mpeg:*">http://s/small</res>'
+            '<res protocolInfo="http-get:*:audio/x-flac:DLNA.ORG_PN=FLAC;DLNA.ORG_OP=$op;DLNA.ORG_CI=1">'
+            'http://s/original</res></item>')).single as DidlItem;
+        for (final sinks in [LocalSinks.apple, LocalSinks.android]) {
+          final selected = ResourceSelector.select(track, sinks)!;
+          expect(selected.withUri(Uri.parse('https://home/track')).supportsTimeSeek, isTrue);
+          expect(selected.withUri(Uri.parse('file:///copy.flac')).supportsTimeSeek, isFalse);
+          expect(ResourceSelector.select(track, sinks, preference: QualityPreference.dataSaver)!.supportsTimeSeek,
+              isFalse);
+        }
+      }
+      for (final info in ['*', 'DLNA.ORG_OP=00', 'DLNA.ORG_OP=01', 'DLNA.ORG_OP=101', 'X-DLNA.ORG_OP=10']) {
+        expect(res('http-get:*:audio/flac:$info').supportsTimeSeek, isFalse, reason: info);
+      }
+      expect(res('http-get:*:audio/aac:DLNA.ORG_OP=11').supportsTimeSeek, isFalse);
+      expect(res('rtsp-rtp-udp:*:audio/flac:DLNA.ORG_OP=11').supportsTimeSeek, isFalse);
+    });
+
     test('L16 must agree on rate and channels', () {
       final sink = ProtocolInfo.parse('http-get:*:audio/L16;rate=44100;channels=2:*')!;
       expect(ProtocolInfo.parse('http-get:*:audio/L16;rate=44100;channels=2:*')!.playableBy(sink), isTrue);
@@ -478,6 +500,26 @@ void main() {
     expect(parseUpnpDuration('NOT_IMPLEMENTED'), isNull);
     expect(parseUpnpDuration(''), isNull);
     expect(formatUpnpDuration(const Duration(hours: 1, minutes: 2, seconds: 3)), '1:02:03');
+  });
+
+  test('DLNA time seeks retain milliseconds and read the actual start', () {
+    const position = Duration(milliseconds: 12345);
+    expect(formatTimeSeekRange(Duration.zero), 'npt=0.000-');
+    expect(formatTimeSeekRange(position), 'npt=12.345-');
+    expect(() => formatTimeSeekRange(-position), throwsArgumentError);
+    expect(parseTimeSeekStart('npt=0:00:12.345-0:01:30.000/0:01:30.000'), position);
+    expect(parseTimeSeekStart('npt=12.345-90/* bytes=100-199/200'), position);
+    expect(parseTimeSeekStart('npt=0-*/*'), Duration.zero);
+  });
+
+  test('a missing, malformed or impossible time range cannot confirm a seek', () {
+    for (final header in [
+      null, 'npt=12.345-', 'npt=-1-90/90', 'npt=0:60:00-90/90', 'npt=0:00:60-90/90',
+      'npt=NaN-90/90', 'npt=12345678901234567890-*/*', 'npt=20-10/90', 'npt=20-91/90',
+      'npt=90-*/90', 'npt=12-90/90junk',
+    ]) {
+      expect(parseTimeSeekStart(header), isNull, reason: header);
+    }
   });
 }
 

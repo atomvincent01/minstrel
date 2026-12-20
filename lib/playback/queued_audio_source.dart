@@ -21,6 +21,42 @@ class QueuedAudioSource extends StreamAudioSource {
   final CacheFetcher? cache;
   DidlResource? _playing;
   Future<ProgressiveDownload?>? _transfer;
+  Duration? _timeOffset;
+
+  /// The decoder sees a new FLAC stream starting at zero. A null offset
+  /// means it can seek the original resource itself.
+  Duration? get timeOffset => _timeOffset;
+
+  /// Only a saved position or an explicit seek needs a decision before
+  /// loading the playlist. Keep all other tracks lazily resolved.
+  Future<Duration> openAt(Duration position) async {
+    final fetcher = cache;
+    if (fetcher == null || _playing != null || _storageFailed || blocked) return position;
+    final resource = resolve(entry);
+    if (resource.uri.isScheme('file')) return position;
+    final pending = fetcher.openAt(entry, position);
+    try {
+      final timed = (await pending)?.timed;
+      if (timed == null) return position;
+      _playing = resource;
+      _transfer = pending;
+      _timeOffset = timed.offset(position);
+      return Duration.zero;
+    } on FileSystemException {
+      _storageFailed = true;
+    } on HttpException {
+      // Let the usual request and recovery path handle a lost connection.
+    }
+    return position;
+  }
+
+  /// A repeat or a later visit to this queue entry starts at the beginning.
+  void rewind() {
+    if (_timeOffset == null) return;
+    _timeOffset = null;
+    _playing = null;
+    _transfer = null;
+  }
 
   final void Function()? onSourceChanged;
   bool? _cached;
@@ -67,7 +103,8 @@ class QueuedAudioSource extends StreamAudioSource {
 
   /// On an explicit resume the decoder can safely reopen a different
   /// encoding at the saved time. Never splice it into an open byte range.
-  bool get canResumeFromFile => _playing != null && cachedOrigin == null && resolve(entry).uri.isScheme('file');
+  bool get canResumeFromFile => _playing != null && (cachedOrigin == null || _timeOffset != null) &&
+      resolve(entry).uri.isScheme('file');
 
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
@@ -79,7 +116,7 @@ class QueuedAudioSource extends StreamAudioSource {
       throw const HttpException('Reopen the track before switching representations');
     }
     _needsRestart = false;
-    if (_playing == null || start == null || start == 0) {
+    if (_playing == null || (_timeOffset == null && (start == null || start == 0))) {
       _playing = _storageFailed ? entry.resource : resolve(entry);
       _transfer = _storageFailed || _playing!.uri.isScheme('file') ? null : cache?.open(entry);
     }
@@ -95,18 +132,23 @@ class QueuedAudioSource extends StreamAudioSource {
       }
       final file = resource.uri.isScheme('file') ? File.fromUri(resource.uri) : null;
       if (file != null || download != null) {
-        final length = file == null ? download!.length : await file.length();
+        final timed = download?.timed;
+        final length = timed != null ? null : (file == null ? download!.length : await file.length());
         // A conversion may not have a known length until it completes.
         final from = length == null ? 0 : start ?? 0;
         final to = length == null ? null : (end ?? length).clamp(0, length);
         if (to != null && from >= to) throw const HttpException('Invalid playback range');
-        if (_playing == resource && _transfer == pending) _report(true);
+        if (_playing == resource && _transfer == pending) {
+          if (timed != null) _timeOffset ??= Duration.zero;
+          _report(true);
+        }
         return StreamAudioResponse(
           rangeRequestsSupported: length != null,
           sourceLength: length,
           contentLength: to == null ? null : to - from,
           offset: length == null ? null : start,
-          stream: _read(file?.openRead(from, to) ?? download!.read(from, to), pending),
+          stream: _read(timed?.read(_timeOffset ?? Duration.zero) ??
+              file?.openRead(from, to) ?? download!.read(from, to), pending),
           contentType: download?.mimeType ?? resource.mimeType ?? 'application/octet-stream',
         );
       }

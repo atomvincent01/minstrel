@@ -574,6 +574,7 @@ class CacheStore extends ChangeNotifier {
     required DidlResource resource,
     required String didl,
     Set<String> preserve = const {},
+    PartialTrack? assembledFrom,
   }) => _edit(() async {
     // Keep a registered transfer resumable if a storage check throws.
     final part = _partials[key]?.file.path == tmp.path ? _partials[key] : null;
@@ -604,7 +605,8 @@ class CacheStore extends ChangeNotifier {
     }
     if (held != null) await _remove(held);
     // The partial file already counts towards the budget.
-    if (!await _evictFor(size - (part?.bytes ?? 0), preserve: preserve, protect: cover)) return refuse();
+    final replaced = part ?? (_partials[key] == assembledFrom ? assembledFrom : null);
+    if (!await _evictFor(size - (replaced?.bytes ?? 0), preserve: preserve, protect: cover)) return refuse();
 
     await dir.create(recursive: true);
     final name = '${_nextFile++}${_extensionFor(resource)}';
@@ -615,7 +617,7 @@ class CacheStore extends ChangeNotifier {
       await tmp.copy('${dir.path}/$name');
       await _delete(tmp);
     }
-    if (part != null) _partials.remove(key);
+    if (replaced != null) _partials.remove(key);
     final e = CacheEntry(
       key: key,
       file: name,

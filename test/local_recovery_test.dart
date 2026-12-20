@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
+import 'package:minstrel/cache/progressive_download.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -30,11 +31,43 @@ class _Session extends Fake implements AudioSession {
       interruptionEventStream.add(AudioInterruptionEvent(begin, type));
 }
 
-class _Reserve extends Fake implements CacheFetcher {
+class _Cache extends Fake implements CacheFetcher {
+  final starts = <Duration>[];
+  ProgressiveDownload? transfer;
+
+  @override
+  bool isMissing(QueueEntry entry) => false;
+  @override
+  bool blocked(QueueEntry entry) => false;
+  @override
+  void retry(QueueEntry entry) {}
+  @override
+  Future<ProgressiveDownload?> open(QueueEntry entry) => openAt(entry, Duration.zero);
+  @override
+  Future<ProgressiveDownload?> openAt(QueueEntry entry, Duration position) async {
+    starts.add(position);
+    return transfer;
+  }
   @override
   void current(QueueEntry? entry) {}
   @override
   Duration playbackReserve = Duration.zero;
+}
+
+class _Download extends Fake implements ProgressiveDownload {
+  @override
+  final timed = _Flac();
+  @override
+  bool get cancelled => false;
+  @override
+  String get mimeType => 'audio/flac';
+}
+
+class _Flac extends Fake implements TimedFlac {
+  @override
+  Duration offset(Duration position) => Duration(milliseconds: position.inMilliseconds ~/ 100 * 100);
+  @override
+  Stream<List<int>> read(Duration position) => Stream.value([position.inSeconds]);
 }
 
 class _Player extends Fake implements AudioPlayer {
@@ -140,6 +173,11 @@ void main() {
     for (final item in didl([track('a', 'A'), track('b', 'B')]).whereType<DidlItem>())
       QueueEntry(item, item.resources.first),
   ];
+  final timed = QueueEntry(entries.first.item, DidlResource(
+    uri: entries.first.resource.uri,
+    protocolInfo: const ProtocolInfo('http-get', '*', 'audio/flac', 'DLNA.ORG_OP=10'),
+    duration: const Duration(minutes: 5),
+  ));
 
   Future<Uri> cachedTrack(WidgetTester tester) async {
     final file = (await tester.runAsync(() async {
@@ -342,7 +380,7 @@ void main() {
 
   testWidgets('reserve follows playback even when the preload window is unchanged', (tester) async {
     final (player, output) = await start(tester);
-    final cache = _Reserve();
+    final cache = _Cache();
     output.cacheFetcher = cache;
     player.bufferedPosition = const Duration(seconds: 30);
     await player.seek(Duration.zero, index: 0);
@@ -362,6 +400,101 @@ void main() {
     await tester.runAsync(sub.cancel);
     await tester.runAsync(output.dispose);
   }, timeout: const Timeout(Duration(seconds: 10)));
+
+  testWidgets('timed FLAC seeks and recovers at track time while the decoder starts at zero', (tester) async {
+    final (player, output) = await start(tester);
+    final cache = _Cache()..transfer = _Download();
+    output.cacheFetcher = cache;
+    await output.load([timed, entries.last], 0);
+    await tester.pump();
+
+    Future<void> readSegment(Duration start) async {
+      final source = player.audioSources.first as QueuedAudioSource;
+      final response = await source.request(0, 2);
+      expect(response.rangeRequestsSupported, isFalse);
+      expect(response.contentLength, isNull);
+      expect(response.sourceLength, isNull);
+      expect(response.offset, isNull);
+      expect(response.contentType, 'audio/flac');
+      expect(await response.stream.single, [start.inSeconds]);
+      expect(source.timeOffset, start);
+      expect(output.state.position, start);
+      expect(output.state.duration, timed.resource.duration);
+    }
+
+    await readSegment(Duration.zero);
+    player.report(ProcessingState.ready, at: const Duration(seconds: 2));
+    await tester.pump();
+    const seek = Duration(milliseconds: 12957);
+    const offset = Duration(milliseconds: 12900);
+    await output.seek(seek);
+    await tester.pump();
+    await readSegment(offset);
+    player.duration = timed.resource.duration! - offset;
+    player.bufferedPosition = const Duration(seconds: 26);
+    player.report(ProcessingState.ready, at: const Duration(seconds: 2));
+    final windows = output.upcoming(1).listen((_) {});
+    await tester.pump();
+    const later = Duration(milliseconds: 14900);
+    expect(output.state.position, later);
+    expect(output.state.duration, timed.resource.duration);
+    expect(cache.playbackReserve, const Duration(seconds: 24));
+    await tester.pump(grace);
+    await readSegment(later);
+    expect(cache.starts, [Duration.zero, seek, later]);
+    expect(player.loads, List.filled(3, (0, Duration.zero)));
+    await Future.wait([output.seek(resume), output.seek(const Duration(seconds: 3))]);
+    await tester.pump();
+    expect(player.playing, isTrue);
+    await readSegment(const Duration(seconds: 3));
+    player.report(ProcessingState.ready);
+    await tester.pump();
+    await output.skipTo(1);
+    await tester.pump();
+    expect(output.state.position, Duration.zero);
+    player.duration = timed.resource.duration;
+    await output.skipTo(0);
+    await tester.pump();
+    await readSegment(Duration.zero);
+    await tester.runAsync(windows.cancel);
+    await tester.runAsync(output.dispose);
+  }, variant: mobile);
+
+  testWidgets('restoring timed FLAC keeps native seeks for a missing transfer or a completed file', (tester) async {
+    final (player, output) = await start(tester);
+    final cache = _Cache()..transfer = _Download();
+    Uri? file;
+    output.sourceFor = (entry) => file == null ? entry.resource : entry.resource.withUri(file);
+    output.cacheFetcher = cache;
+    await output.load([timed], 0, position: resume);
+    await tester.pump();
+    expect(player.loads.single, (0, Duration.zero));
+    expect(output.state.position, resume);
+    cache.transfer = null;
+    await output.seek(const Duration(seconds: 10));
+    await tester.pump();
+    expect(player.loads.last, (0, const Duration(seconds: 10)));
+    player.report(ProcessingState.ready);
+    await tester.pump();
+    await output.seek(const Duration(seconds: 3));
+    expect(player.position, const Duration(seconds: 3));
+    expect(player.loads, hasLength(2));
+    cache.transfer = _Download();
+    await output.load([timed], 0, position: resume);
+    await tester.pump();
+    player.report(ProcessingState.ready, at: const Duration(seconds: 1));
+    await tester.pump();
+    await output.pause();
+    file = await cachedTrack(tester);
+    await output.play();
+    await tester.pump();
+    expect(player.loads.last, (0, const Duration(seconds: 43)));
+    expect(cache.starts, [resume, const Duration(seconds: 10), resume]);
+    final source = player.audioSources.single as QueuedAudioSource;
+    expect(await tester.runAsync(() async => (await source.request(1, 2)).stream.single), [1]);
+    expect(source.timeOffset, isNull);
+    await tester.runAsync(output.dispose);
+  }, variant: mobile);
 
   testWidgets('a slow first load gets 30 seconds even at a saved position', (tester) async {
     final (player, output) = await start(tester, loading: true);

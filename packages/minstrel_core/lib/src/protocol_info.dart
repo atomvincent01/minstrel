@@ -31,6 +31,11 @@ class ProtocolInfo {
   /// folded together (audio/x-flac and audio/flac are the same thing).
   String get mimeType => normalizeMime(contentFormat);
 
+  /// The first DLNA.ORG_OP digit enables HTTP time seeking. The second
+  /// independently advertises byte ranges.
+  bool get advertisesTimeSeek => protocol == 'http-get' &&
+      const {'10', '11'}.contains(_parameters(additionalInfo.split(';'))['dlna.org_op']);
+
   /// Whether a resource with this protocolInfo can be played by a sink
   /// advertising [sink].
   bool playableBy(ProtocolInfo sink) {
@@ -43,10 +48,9 @@ class ProtocolInfo {
     if (sinkMime != mimeType) return false;
     // audio/L16 carries rate and channels as parameters; both must agree.
     if (mimeType == 'audio/l16') {
-      return _mimeParams(sink.contentFormat)['rate'] ==
-              _mimeParams(contentFormat)['rate'] &&
-          _mimeParams(sink.contentFormat)['channels'] ==
-              _mimeParams(contentFormat)['channels'];
+      final target = _parameters(sink.contentFormat.split(';').skip(1));
+      final source = _parameters(contentFormat.split(';').skip(1));
+      return target['rate'] == source['rate'] && target['channels'] == source['channels'];
     }
     return true;
   }
@@ -54,9 +58,9 @@ class ProtocolInfo {
   static bool _fieldMatches(String pattern, String value) =>
       pattern == '*' || value == '*' || pattern == value;
 
-  static Map<String, String> _mimeParams(String contentFormat) {
+  static Map<String, String> _parameters(Iterable<String> fields) {
     final result = <String, String>{};
-    for (final p in contentFormat.split(';').skip(1)) {
+    for (final p in fields) {
       final eq = p.indexOf('=');
       if (eq > 0) {
         result[p.substring(0, eq).trim().toLowerCase()] =

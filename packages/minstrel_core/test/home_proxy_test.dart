@@ -101,6 +101,16 @@ class FakeLaunchpad {
       return res.close();
     }
     if (req.uri.path == '/u/192.168.1.9:9790/a.flac') {
+      final time = req.headers.value('TimeSeekRange.dlna.org');
+      if (time != null) {
+        res.headers
+          ..contentType = ContentType('audio', 'flac')
+          ..set('TimeSeekRange.dlna.org', '${time}90.000/90.000')
+          ..chunkedTransferEncoding = true;
+        if (stallsLeft > 0) return _stall(res, 0);
+        res.add(audio.sublist(0, 100));
+        return res.close();
+      }
       var start = 0, end = audio.length - 1;
       final m = RegExp(r'bytes=(\d+)-(\d*)').firstMatch(req.headers.value('range') ?? '');
       if (m != null) {
@@ -481,7 +491,11 @@ void main() {
       Uri homeUrl(String path) => Uri.parse('http://127.0.0.1:${proxy.port}/h/${home.id}$path');
       Uri track([String name = 'a.flac']) => homeUrl('/u/192.168.1.9:9790/$name');
 
-      Future<HttpClientResponse> get(Uri u) async => (await client.getUrl(u)).close();
+      Future<HttpClientResponse> get(Uri u, {String? timeSeek}) async {
+        final req = await client.getUrl(u);
+        if (timeSeek != null) req.headers.set(HomeProxy.timeSeekHeader, timeSeek);
+        return req.close();
+      }
 
       Future<int> status(Uri u) async {
         final r = await get(u);
@@ -727,6 +741,32 @@ void main() {
             reason: 'the metadata the player got says FLAC; AAC under that label is rejected');
         await (await get(track())).drain<void>();
         expect(lp.requests.last.headers.value('x-minstrel-transcode'), 'aac-192');
+      });
+
+      test('streams time ranges through loopback and the relay without converting FLAC', () async {
+        proxy.compression = 'aac-192';
+        final relayed = proxy.relayFor(track())!;
+        proxy.allowRelay([relayed]);
+        for (final (url, time) in [(track(), 'npt=12.345-'), (relayed, 'npt=0.000-')]) {
+          final r = await get(url, timeSeek: time);
+          expect(r.statusCode, HttpStatus.ok);
+          expect(r.headers.contentType?.mimeType, 'audio/flac');
+          expect(r.headers.value(HomeProxy.timeSeekHeader), '${time}90.000/90.000');
+          expect(r.contentLength, -1);
+          expect(await r.expand((chunk) => chunk).toList(), lp.audio.sublist(0, 100));
+          expect(lp.requests.last.headers.value('TimeSeekRange.dlna.org'), time);
+          expect(lp.requests.last.headers.value('x-minstrel-transcode'), isNull);
+        }
+        expect(ranges(), isEmpty);
+        await (await get(track())).drain<void>();
+        expect(lp.requests.last.headers.value('x-minstrel-transcode'), 'aac-192');
+      });
+
+      test('a stalled time stream fails without a byte retry or a clean EOF', () async {
+        lp.stallsLeft = 1;
+        final r = await get(track(), timeSeek: 'npt=5.000-');
+        await expectLater(r.drain<void>(), throwsA(isA<IOException>()));
+        expect(ranges(), isEmpty);
       });
 
       test('a saved relay URL comes back as a loopback one', () {
