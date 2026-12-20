@@ -91,7 +91,7 @@ int _playingIndex(List<DidlObject> rows, DidlItem? current) {
   final source = current.refId ?? current.id;
   int? reference;
   int? resource;
-  late final keys = _audioKeys(current).toSet();
+  late final keys = audioResourceKeys(current).toSet();
   for (final (index, row) in rows.indexed) {
     if (row is! DidlItem || !row.isAudio) continue;
     final sameId = current.id.isNotEmpty && row.id == current.id;
@@ -105,7 +105,7 @@ int _playingIndex(List<DidlObject> rows, DidlItem? current) {
     // Without server identity, require matching audio before trusting row IDs.
     final sameRow = sameId && sameParent;
     if (reference != null || (resource != null && !sameRow) || keys.isEmpty) continue;
-    if (_audioKeys(row).any(keys.contains)) {
+    if (audioResourceKeys(row).any(keys.contains)) {
       if (sameRow) return index;
       resource ??= index;
     }
@@ -113,7 +113,7 @@ int _playingIndex(List<DidlObject> rows, DidlItem? current) {
   return reference ?? resource ?? -1;
 }
 
-Iterable<String> _audioKeys(DidlItem item) => item.resources
+Iterable<String> audioResourceKeys(DidlItem item) => item.resources
     .where((r) => r.mimeType?.startsWith('audio/') ?? true)
     .map((r) => CacheStore.keyFor(r.uri)).nonNulls;
 

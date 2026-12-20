@@ -11,6 +11,7 @@ import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
 import '../widgets/playing_track.dart';
+import '../widgets/playlist_dialog.dart';
 import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/relay_prompt.dart';
@@ -179,8 +180,11 @@ class _BrowsePageState extends State<BrowsePage> {
     try {
       do {
         final start = refresh ? rows.length : _objects.length;
-        final page = await source.server.contentDirectory
-            .browse(source.containerId, start: start, count: _pageSize);
+        Future<BrowseResult> readPage() =>
+            source.server.contentDirectory.browse(source.containerId, start: start, count: _pageSize);
+        final page = _playlist == null ? await readPage() :
+            await readPlaylistWithRetry(context, 'Could not load “$_title”. Try again?', readPage,
+                active: () => current() && _isCurrent);
         if (!current()) return;
         rows.addAll(page.objects);
         done = page.nextStart(start) == null;
@@ -238,7 +242,9 @@ class _BrowsePageState extends State<BrowsePage> {
     final previous = _playlist;
     if (!mounted || previous == null) return;
     try {
-      final updated = await widget.server.contentDirectory.metadata(previous.id);
+      final updated = await readPlaylistWithRetry(context, 'Could not refresh the playlist name. Try again?',
+          () => widget.server.contentDirectory.metadata(previous.id),
+          active: () => _playlist == previous && _isCurrent);
       if (!mounted || _playlist != previous) return;
       if (updated is DidlContainer && updated.isPlaylist && updated.id == previous.id) {
         setState(() => _playlist = updated);

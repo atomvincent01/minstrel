@@ -5,6 +5,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/playlist_dialog.dart';
 import '../widgets/track_drag.dart';
 
 enum PlaylistEditResult { saved, deleted }
@@ -19,6 +20,38 @@ Future<bool> confirmPlaylistChange(BuildContext context, ContentDirectory direct
   var name = playlist.title;
   String? nameError;
   Object? failure;
+
+  // A lost reply can follow a completed write. Offer the original confirmation
+  // again only if the same writable playlist still has its original name.
+  Future<bool> apply(BuildContext dialog) async {
+    try {
+      if (rename) {
+        await directory.renamePlaylist(playlist.id, playlist.title, name);
+      } else {
+        await directory.deletePlaylist(playlist.id);
+      }
+      return true;
+    } on Object catch (error) {
+      if (!dialog.mounted || !playlistInterrupted(error)) rethrow;
+      final retry = await retryPlaylistAction(dialog, 'The server may have ${rename ? 'renamed' : 'deleted'} “${playlist.title}”. '
+          'Retry checks the playlist before you make another change.');
+      if (!dialog.mounted || !retry) rethrow;
+      try {
+        final current = await readPlaylistWithRetry(dialog, 'Could not check “${playlist.title}”. Try checking again?',
+            () => directory.metadata(playlist.id));
+        if (current is DidlContainer && current.isPlaylist &&
+            current.id == playlist.id && current.parentId == playlist.parentId) {
+          if (rename && current.title == name) return true;
+          if (current.isWritablePlaylist && current.title == playlist.title) return false;
+        }
+      } on UpnpActionException catch (fault) {
+        if (!rename && fault.action == 'Browse' && fault.code == 701 && fault.httpStatus == 500) return true;
+        rethrow;
+      }
+      rethrow;
+    }
+  }
+
   final changed = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
@@ -41,15 +74,19 @@ Future<bool> confirmPlaylistChange(BuildContext context, ContentDirectory direct
           TextButton(onPressed: writing ? null : () => Navigator.pop(dialog, false), child: const Text('Cancel')),
           FilledButton(onPressed: writing || (rename && (name.isEmpty || name == playlist.title || nameError != null)) ? null : () async {
             if (writing) return;
+            if (!AppServices.instance.serverPlaylists.value) {
+              Navigator.pop(dialog, false);
+              return;
+            }
             update(() => writing = true);
             try {
-              if (rename) {
-                await directory.renamePlaylist(playlist.id, playlist.title, name);
-              } else {
-                await directory.deletePlaylist(playlist.id);
+              if (!await apply(dialog)) {
+                if (dialog.mounted) update(() => writing = false);
+                return;
               }
             } on Object catch (e) {
-              if (rename && e is UpnpActionException && e.code == 703 && dialog.mounted) {
+              if (rename && e is UpnpActionException && e.action == ContentDirectory.renamePlaylistAction &&
+                  e.code == 703 && dialog.mounted) {
                 update(() {
                   writing = false;
                   nameError = 'Choose another name. This name is invalid or already in use.';
@@ -118,17 +155,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
 
   Future<void> _removeTracks(DidlItem track) async {
     if (_inGroup(track)) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text('Remove ${_selected.length} selected tracks?'),
-          content: const Text('This changes only the playlist. Tap Save to apply the changes.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Remove')),
-          ],
-        ),
-      );
+      final confirmed = await confirmPlaylistAction(context, 'Remove ${_selected.length} selected tracks?',
+          'This changes only the playlist. Tap Save to apply the changes.', 'Remove');
       if (!mounted || confirmed != true) return;
     }
     setState(() {
@@ -147,31 +175,40 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool verifySave = false}) async {
     final id = widget.playlist.id;
     setState(() {
+      _pending = null;
       _error = null;
       _loading = true;
     });
     try {
-      final tracks = <DidlItem>[];
-      await for (final entry in widget.directory.playlistEntries(id)) {
-        if (!mounted) return;
-        tracks.add(entry);
-      }
+      final tracks = await readPlaylistWithRetry(context, 'Could not load “${widget.playlist.title}”. Try loading it again?',
+          () => widget.directory.playlistEntries(id).takeWhile((_) => mounted).toList(),
+          active: () => ModalRoute.of(context)?.isCurrent == true);
       if (!mounted) return;
       _unsupportedOrder = _nativeReorder
           ? tracks.any((entry) => entry.id.contains(','))
           : !ContentDirectory.canReorderReferences(id, tracks);
-      final intended = _intended;
-      if (intended != null && listEquals(
-          [for (final entry in intended) (entry.id, entry.refId)],
-          [for (final entry in tracks) (entry.id, entry.refId)])) {
-        _intended = null;
+      _tracks = [...tracks];
+      if (_intended case final draft?) {
+        List<(String, String?)> order(List<DidlItem> items) => [for (final item in items) (item.id, item.refId)];
+        final current = order(tracks);
+        if (listEquals(order(draft), current)) {
+          _intended = null;
+          if (verifySave && ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.pop(context, PlaylistEditResult.saved);
+            return;
+          }
+        } else if (verifySave && !_unsupportedOrder && listEquals(order(_original), current)) {
+          // Reuse a draft only against the exact occurrences it was based on.
+          final byId = {for (final track in tracks) track.id: track};
+          _tracks = [for (final track in draft) byId[track.id]!];
+          _intended = null;
+        }
       }
       _selected.clear();
       _original = tracks;
-      _tracks = [...tracks];
     } on Object catch (e) {
       debugPrint('Could not read playlist $id: $e');
       if (mounted) _error = 'Could not load this playlist. Check the server and try again.';
@@ -181,7 +218,7 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
   }
 
   Future<void> _write(PlaylistEditResult operation) async {
-    if (_writing || _loading || _error != null) return;
+    if (_writing || _loading || _error != null || !AppServices.instance.serverPlaylists.value) return;
     setState(() => _pending = operation);
     try {
       if (operation == PlaylistEditResult.deleted) {
@@ -199,10 +236,18 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
     } on Object catch (e) {
       debugPrint('Could not confirm playlist change: $e');
       if (!mounted) return;
+      final saving = operation == PlaylistEditResult.saved;
+      final interrupted = saving && playlistInterrupted(e);
+      if (saving && (!_nativeReorder || interrupted)) _intended = List.of(_tracks);
+      if (interrupted) {
+        final retry = await retryPlaylistAction(context,
+            'The server may have saved some or all of your changes. Retry checks the current playlist without saving again.');
+        if (!mounted) return;
+        if (retry) return _load(verifySave: true);
+      }
       setState(() {
         _pending = null;
-        if (operation == PlaylistEditResult.saved && !_nativeReorder) {
-          _intended = List.of(_tracks);
+        if (saving && !_nativeReorder) {
           _error = switch (e) {
             PlaylistReferenceException(failure: PlaylistReferenceFailure.stale) =>
               'The playlist changed on the server. Reload to see its current order.',
@@ -364,7 +409,8 @@ class _PlaylistEditorState extends State<PlaylistEditor> {
           ],
         ),
         body: Column(children: [
-          if (_loading || _pending == PlaylistEditResult.saved) const LinearProgressIndicator(),
+          if ((_loading || _pending == PlaylistEditResult.saved) && ModalRoute.isCurrentOf(context) == true)
+            const LinearProgressIndicator(),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),
