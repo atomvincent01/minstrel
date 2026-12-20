@@ -1,0 +1,1 @@
+Folder shortcuts: turn them on in Settings, then pin folders such as Albums or Playlists at the top of each server from their menu. Drag to reorder. Android Auto shows them first too, and a folder's menu can hide it from the car.
