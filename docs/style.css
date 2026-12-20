@@ -173,6 +173,13 @@ h3 .soon { margin-left: 8px; padding: 2px 8px; border-radius: 6px; background: #
 .shots.wide img { max-height: 520px; width: auto; }
 .page h2[id], .page h3[id] { scroll-margin-top: 64px; }
 
+/* The table on "Which setup do you need?" */
+.page table.options { width: 100%; margin: 8px 0 4px; border-collapse: collapse; font-size: 15px; }
+.options th, .options td { padding: 8px 10px 8px 0; border-bottom: 1px solid #E4DCCB; text-align: left; vertical-align: top; }
+.options th { font: 500 12px/1.4 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); }
+.options td:first-child { font-weight: 500; width: 38%; }
+.options tr:last-child td { border-bottom: 0; }
+
 /* Release notes */
 .page h3 .date { font-family: var(--mono); font-size: 13px; font-weight: 400; color: var(--ink-soft); margin-left: 8px; }
 .page .req { font-size: 15px; color: var(--ink-soft); border-left: 3px solid #E8A84A; padding-left: 12px; margin: 4px 0 16px; }

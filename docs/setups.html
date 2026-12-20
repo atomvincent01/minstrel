@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which setup do you need? — Minstrel Player</title>
+<meta name="description" content="What Minstrel Player needs for each way of listening: at home, on network players, with Navidrome, away from home, over a VPN, in the car and offline.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:image" content="https://minstrelplayer.org/social.png">
+<meta property="og:site_name" content="Minstrel Player">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mark" viewBox="0 0 120 120"><path d="M60 100 C 32 100, 22 80, 28 58 C 32 42, 27 30, 18 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><path d="M60 100 C 88 100, 98 80, 92 58 C 88 42, 93 30, 102 20" fill="none" stroke="#E8A84A" stroke-width="8" stroke-linecap="round"/><circle cx="18" cy="20" r="6.5" fill="#E8A84A"/><circle cx="102" cy="20" r="6.5" fill="#E8A84A"/><path d="M45 86 V77 M55 86 V67 M65 86 V57 M75 86 V47" fill="none" stroke="#F3EBDD" stroke-width="7" stroke-linecap="round"/></symbol></svg>
+
+<div class="dark">
+  <div class="wrap">
+    <nav aria-label="Main">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>
+        minstrel
+      </a>
+      <ul>
+        <li><a href="app">The app</a></li>
+        <li><a href="launchpad">Launchpad</a></li>
+        <li><a href="satellite">Satellite</a></li>
+        <li class="optional"><a href="releases">Releases</a></li>
+        <li class="optional"><a href="https://github.com/imush/minstrel">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</div>
+
+<main class="page">
+  <img class="page-icon" src="icon.svg" alt="" width="72" height="72">
+  <p class="eyebrow">Guide</p>
+  <h1>Which setup do you need?</h1>
+  <p class="meta">Start with the app. Add the rest when you need it.</p>
+
+  <p>To browse and play at home, you need only the <a href="app">Minstrel app</a> and your UPnP/DLNA media server. A <a href="launchpad">launchpad</a> at home adds Subsonic servers, speaker switches and listening away from home. A <a href="satellite">satellite</a> lets the launchpad be reached without opening a port on your router.</p>
+
+  <table class="options">
+    <thead><tr><th>Where you listen</th><th>What you need</th></tr></thead>
+    <tbody>
+      <tr><td>On the phone, on the same Wi-Fi as your UPnP/DLNA server</td><td>Nothing else. See <a href="app#first-start">First start</a>.</td></tr>
+      <tr><td>On a network player at home</td><td>Nothing else. The player fetches the music from the server itself. See <a href="app#players">Play on a network player</a>.</td></tr>
+      <tr><td>In several rooms through a speaker switch, such as Audioflow</td><td>A launchpad (0.6 or later) with the switch set up under <strong>Devices</strong>, and permission for the phone to choose rooms. See <a href="launchpad#switches">Speaker switches</a>.</td></tr>
+      <tr><td>From a Subsonic server, such as Navidrome</td><td>A <a href="launchpad#subsonic">launchpad</a> at home, with your account added there. See <a href="navidrome">Navidrome and Subsonic servers</a>.</td></tr>
+      <tr><td>Away from home, over mobile data or someone else’s Wi-Fi</td><td>A <a href="launchpad">launchpad</a> at home and the phone paired with it (<strong>Add home</strong>). The launchpad is reached directly, through a router port or IPv6, or through a <a href="launchpad#satellite">satellite</a>. See <a href="app#away">Away from home</a>.</td></tr>
+      <tr><td>Away from home, over a VPN you already use</td><td>No launchpad. Use <strong>Add server by address</strong>. See <a href="app#vpn">Over a VPN</a>.</td></tr>
+      <tr><td>On a player where you are staying, with music from home</td><td>A paired home. The phone passes the music on and has to stay on that network. For all of a player’s features, the network you’re visiting needs a launchpad of its own, and the phone needs to be paired with it. See <a href="app#players-away">Players where you are</a>.</td></tr>
+      <tr><td>In the car, with CarPlay or Android Auto</td><td>Nothing else in range of your home Wi-Fi. On the road, the same as away from home. See <a href="app#car">In the car</a>.</td></tr>
+      <tr><td>Without a signal, on a plane or in a tunnel</td><td>Music kept on the phone beforehand. See <a href="app#offline">Offline</a> and <a href="app#storage">Storage and pinned music</a>.</td></tr>
+    </tbody>
+  </table>
+
+  <p>Each row links to the details in <a href="app">Using the app</a>. To set up the launchpad, see <a href="launchpad">Setting up the launchpad</a>.</p>
+</main>
+
+<footer class="dark">
+  <div class="wrap">
+    <span class="footer-brand"><svg viewBox="0 0 120 120" aria-hidden="true"><use href="#mark"/></svg>© 2026 Minstrel Player · BSD 3-Clause</span>
+    <span><a href="/">Home</a> · <a href="privacy">Privacy</a> · <a href="releases">Releases</a> · <a href="press">Press</a> · <a href="https://github.com/imush/minstrel/discussions">Discussions</a> · <a href="mailto:support@minstrelplayer.org">Contact</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
