@@ -17,11 +17,12 @@ import 'cache/cache_fetcher.dart';
 import 'cache/cache_store.dart';
 import 'cache/device_storage.dart';
 import 'car/car_library.dart';
-import 'download/save_copy.dart';
 import 'car/cache_source.dart';
 import 'car/car_services.dart';
 import 'car/carplay.dart';
 import 'demo/demo_music.dart';
+import 'download/save_copy.dart';
+import 'folder_shortcuts.dart';
 import 'homes.dart';
 import 'playback/audio_handler.dart';
 import 'playback/local_output.dart';
@@ -47,6 +48,7 @@ mixin AppPreferences {
   static const _preloadKey = 'preloadTracks';
   static const _mobileDefaultsKey = 'mobilePlaybackDefaults';
 
+  late final serverShortcuts = BoolPreference(prefs, 'serverShortcuts');
   late final serverPlaylists = BoolPreference(prefs, 'editServerPlaylists');
   late final albumDetails = BoolPreference(prefs, 'showAlbumDetails', defaultValue: true);
   late final trackDetails = TrackDetailsPreference(prefs);
@@ -146,8 +148,34 @@ mixin AppPreferences {
         prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
       );
 
-  String _playlistDestinationKey(MediaServer server) =>
-      'playlistDestinationPath.${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+  String _serverKey(MediaServer server) =>
+      '${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+
+  final _shortcuts = <String, FolderShortcuts>{};
+
+  FolderShortcuts folderShortcuts(MediaServer server) {
+    final key = 'folderShortcuts.${_serverKey(server)}';
+    return _shortcuts.putIfAbsent(key, () => FolderShortcuts(prefs, key));
+  }
+
+  /// The car can start before any folder has been opened on the phone.
+  void connectCarShortcuts(CarLibrary car, DeviceRegistry registry) {
+    serverShortcuts.addListener(() {
+      for (final server in registry.servers) {
+        car.folderChanged(server.udn, '0');
+      }
+    });
+    car.folderShortcuts = (udn) {
+      if (!serverShortcuts.value) return null;
+      final server = registry.server(udn);
+      if (server == null) return null;
+      final folders = folderShortcuts(server);
+      folders.onCarChange ??= (parent) => car.folderChanged(udn, parent);
+      return (folders: folders, directory: server.contentDirectory);
+    };
+  }
+
+  String _playlistDestinationKey(MediaServer server) => 'playlistDestinationPath.${_serverKey(server)}';
 
   LastPlaylistDestination? lastPlaylistDestination(MediaServer server) {
     final value = prefs.get(_playlistDestinationKey(server));
@@ -261,6 +289,7 @@ class AppServices with AppPreferences {
     await instance.applyFirstRunDefaults(mobile: mobile);
     car.playFromHereOnTap = instance.playFromHereOnTap;
     car.playFromHereWraps = instance.playFromHereWraps;
+    instance.connectCarShortcuts(car, registry);
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;

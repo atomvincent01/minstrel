@@ -6,6 +6,7 @@ import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
 import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
+import '../widgets/shortcut_actions.dart';
 import '../widgets/track_info.dart';
 import 'browse_page.dart';
 
@@ -158,7 +159,9 @@ class _SearchPageState extends State<SearchPage> {
         placeholder: placeholder,
         onTap: () => _open(c),
         onMore: () => showQueueActions(context,
-            title: c.title, tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
+            title: c.title,
+            shortcutActions: ShortcutActions.forFolder(widget.server, c),
+            tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
       );
 }
 

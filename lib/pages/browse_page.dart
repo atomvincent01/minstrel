@@ -5,10 +5,12 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../boolean_preference.dart';
+import '../folder_shortcuts.dart';
 import '../playback/audio_handler.dart';
 import '../playback/output.dart';
 import '../playback/tap_queue.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/menu_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
 import '../widgets/playing_track.dart';
@@ -16,6 +18,8 @@ import '../widgets/playlist_dialog.dart';
 import '../widgets/playlist_picker.dart';
 import '../widgets/queue_actions.dart';
 import '../widgets/relay_prompt.dart';
+import '../widgets/shortcut_actions.dart';
+import '../widgets/track_drag.dart';
 import '../widgets/track_info.dart';
 import 'search_page.dart';
 
@@ -30,6 +34,7 @@ class BrowsePage extends StatefulWidget {
   final String containerId;
   final String title;
   final DidlContainer? playlist;
+  final bool phoneOnly;
 
   /// Artwork for this container, handed down by whoever pushed the page so the
   /// album image can be shown before the tracks have loaded. Falls back to the
@@ -46,10 +51,12 @@ class BrowsePage extends StatefulWidget {
       required this.containerId,
       required this.title,
       this.albumArt,
-      this.path = const []}) : playlist = null;
+      this.path = const []}) : playlist = null, phoneOnly = false;
 
-  BrowsePage.forContainer({super.key, required this.server, required DidlContainer container, this.path = const []})
-      : containerId = container.id,
+  BrowsePage.forContainer({super.key, required this.server, required DidlContainer container,
+      this.path = const [], bool phoneOnly = false})
+      : phoneOnly = phoneOnly || !FolderShortcuts.carFolder(container),
+        containerId = container.id,
         title = container.title,
         albumArt = container.albumArt,
         playlist = container.isPlaylist ? container : null;
@@ -63,6 +70,8 @@ class _BrowsePageState extends State<BrowsePage> {
 
   final _objects = <DidlObject>[];
   final _playlistSiblings = <(String, Uri), List<DidlObject>>{};
+  final _shortcutMetadata = <String, Future<DidlContainer?>>{};
+  bool get _atRoot => widget.containerId == '0';
 
   /// The page being fetched, which callers wait for rather than start
   /// another.
@@ -148,6 +157,7 @@ class _BrowsePageState extends State<BrowsePage> {
   void _clearRows() {
     _objects.clear();
     _playlistSiblings.clear();
+    _shortcutMetadata.clear();
   }
 
   /// Share the pending request with filters and playback. A playlist edit
@@ -273,16 +283,30 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-        valueListenable: AppServices.instance.trackArtwork,
-        builder: _buildPage,
-      );
+  Widget build(BuildContext context) {
+    final app = AppServices.instance;
+    return ValueListenableBuilder<bool>(
+      valueListenable: app.serverShortcuts,
+      builder: (context, enabled, _) {
+        final shortcuts = enabled && _atRoot ? app.folderShortcuts(widget.server) : null;
+        return ListenableBuilder(
+          listenable: Listenable.merge([app.trackArtwork, shortcuts]),
+          builder: (context, _) => _buildPage(context, app.trackArtwork.value, shortcuts),
+        );
+      },
+    );
+  }
 
-  Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
+  Widget _buildPage(BuildContext context, bool trackArtwork, FolderShortcuts? shortcuts) {
     final items = _objects.whereType<DidlItem>().where((i) => i.isPlayable).toList();
     final hasItems = items.any((i) => i.isAudio);
     final shown = _shown;
     final filtering = _filter != null;
+    final links = shortcuts != null && !filtering ? shortcuts.value : const <FolderShortcut>[];
+    if (!filtering) _shortcutMetadata.removeWhere((id, _) => shortcuts == null || shortcuts.indexOf(id) < 0);
+    // Keep the original result intact for paging, filtering and playing.
+    final promoted = FolderShortcuts.promoted(links, shown);
+    final rows = promoted.isEmpty ? shown : shown.where((o) => o is! DidlContainer || !promoted.containsKey(o.id)).toList();
     // A page of tracks with no folders shows the album art once at the top.
     // Check the contents because some servers report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
@@ -292,6 +316,78 @@ class _BrowsePageState extends State<BrowsePage> {
     final showHeader = isLeaf && headerArt != null;
     final listId = _listId;
     void open(Widget page) => pushKeepingScrollPosition(context, page, sameList: () => _listId == listId);
+
+    Widget folder(DidlContainer c, {Widget? shortcut, required bool phoneOnly}) => ContainerTile(
+      container: c,
+      shortcut: shortcut,
+      placeholder: FolderShortcuts.placeholder(c),
+      onMore: () => showQueueActions(context,
+          title: c.title,
+          playlist: c,
+          shortcutActions: ShortcutActions.forFolder(widget.server, c,
+              atRoot: _atRoot, phoneOnly: phoneOnly),
+          playlistActions: serverPlaylistMenu(context, widget.server, c),
+          tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
+      onTap: () => open(BrowsePage.forContainer(
+        server: widget.server,
+        container: c,
+        phoneOnly: phoneOnly,
+        path: [...widget.path, (id: widget.containerId, title: _title)],
+      )),
+    );
+
+    Widget shortcut(FolderShortcuts folders, FolderShortcut link, int index) {
+      final marker = links.length > 1
+          ? reorderHandle(index, key: ValueKey('drag-${link.id}'), label: 'Move shortcut')
+          : const Icon(Icons.shortcut, size: 16, semanticLabel: 'Shortcut');
+      Widget pinned(DidlContainer target) => folder(target, shortcut: marker, phoneOnly: link.phoneOnly);
+      final direct = promoted[link.id];
+      if (direct != null) return pinned(direct);
+      return FutureBuilder<DidlContainer?>(
+        future: link.parent == '0' && _objects.isEmpty && _loading != null
+            ? null
+            : _shortcutMetadata.putIfAbsent(link.id, () => FolderShortcuts.resolve(link, widget.server.contentDirectory)),
+        builder: (context, snapshot) {
+          final waiting = snapshot.connectionState != ConnectionState.done;
+          final target = waiting ? null : snapshot.data;
+          if (target != null) return pinned(target);
+          void manage() => showMenuSheet<void>(context,
+              builder: (_) => ShortcutActions(shortcuts: folders, folder: link, atRoot: true));
+          return ListTile(
+            leading: const CoverArt(null, placeholder: Icons.folder),
+            title: Text(link.title),
+            subtitle: waiting ? null : const Text('Folder unavailable. Tap to retry.'),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: manage),
+              marker,
+            ]),
+            onLongPress: manage,
+            onTap: waiting ? null : () => setState(() {
+              _shortcutMetadata.remove(link.id);
+            }),
+          );
+        },
+      );
+    }
+
+    Widget listing(IndexedWidgetBuilder buildRow) {
+      final contents = SliverChildBuilderDelegate(buildRow,
+          childCount: (showHeader ? 1 : 0) + rows.length + (_done ? 0 : 1), semanticIndexOffset: links.length);
+      if (shortcuts == null) return ListView.custom(primary: true, childrenDelegate: contents);
+      // One scroll position, but only the shortcut prefix accepts drops.
+      return CustomScrollView(primary: true, slivers: [
+        if (links.isNotEmpty) SliverReorderableList(
+          itemCount: links.length,
+          itemBuilder: (_, index) => KeyedSubtree(
+            key: ValueKey((widget.server, links[index].id)),
+            child: shortcut(shortcuts, links[index], index),
+          ),
+          proxyDecorator: (child, _, _) => Material(elevation: 6, child: child),
+          onReorderItem: (from, to) => updateShortcut(ScaffoldMessenger.of(context), shortcuts, links[from], to),
+        ),
+        SliverSafeArea(top: false, left: false, right: false, sliver: SliverList(delegate: contents)),
+      ]);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -335,16 +431,13 @@ class _BrowsePageState extends State<BrowsePage> {
           : PlaylistTrackList(
               key: PageStorageKey(listId),
               server: widget.server,
-              tracks: shown,
+              tracks: rows,
               builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
-              onNotification: (n) {
-                if (n.metrics.extentAfter < 800) _loadMore();
-                return false;
-              },
-              child: ListView.builder(
-                primary: true,
-                itemCount: (showHeader ? 1 : 0) + shown.length + (_done ? 0 : 1),
-                itemBuilder: (context, rawIndex) {
+                onNotification: (n) {
+                  if (n.metrics.extentAfter < 800) _loadMore();
+                  return false;
+                },
+                child: listing((context, rawIndex) {
                   if (showHeader && rawIndex == 0) {
                     // The name lives here rather than only in the app bar: with
                     // five actions and a back button there is almost nothing
@@ -367,7 +460,7 @@ class _BrowsePageState extends State<BrowsePage> {
                     );
                   }
                   final i = showHeader ? rawIndex - 1 : rawIndex;
-                  if (i >= shown.length) {
+                  if (i >= rows.length) {
                     // A page that failed part of the way down a long list.
                     // The spinner would otherwise turn for ever over a list
                     // that has quietly stopped growing, which is what patchy
@@ -404,21 +497,8 @@ class _BrowsePageState extends State<BrowsePage> {
                       child: Center(child: CircularProgressIndicator()),
                     );
                   }
-                  return switch (shown[i]) {
-                    DidlContainer c => ContainerTile(
-                        container: c,
-                        placeholder: c.isPlaylist ? Icons.queue_music : Icons.folder,
-                        onMore: () => showQueueActions(context,
-                            title: c.title,
-                            playlist: c,
-                            playlistActions: serverPlaylistMenu(context, widget.server, c),
-                            tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
-                        onTap: () => open(BrowsePage.forContainer(
-                          server: widget.server,
-                          container: c,
-                          path: [...widget.path, (id: widget.containerId, title: _title)],
-                        )),
-                      ),
+                  return switch (rows[i]) {
+                    DidlContainer c => folder(c, phoneOnly: widget.phoneOnly),
                     DidlItem item => ItemTile(
                         item: item,
                         playlistChoice: choice(item, i),
@@ -444,9 +524,9 @@ class _BrowsePageState extends State<BrowsePage> {
                             audio: item.isAudio),
                       ),
                   };
-                },
+                }),
               ),
-            )),
+            ),
       bottomNavigationBar: MiniPlayer(onOpen: open),
     );
   }
@@ -627,6 +707,7 @@ class _SearchButtonState extends State<_SearchButton> {
 
 class ContainerTile extends StatelessWidget {
   final DidlContainer container;
+  final Widget? shortcut;
   final VoidCallback onTap;
   final VoidCallback onMore;
 
@@ -634,7 +715,8 @@ class ContainerTile extends StatelessWidget {
   final IconData placeholder;
 
   const ContainerTile(
-      {super.key, required this.container, required this.onTap, required this.onMore, this.placeholder = Icons.folder});
+      {super.key, required this.container, required this.onTap, required this.onMore,
+      this.placeholder = Icons.folder, this.shortcut});
 
   @override
   Widget build(BuildContext context) {
@@ -663,6 +745,7 @@ class ContainerTile extends StatelessWidget {
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         if (container.childCount != null) Text('${container.childCount}'),
         IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: onMore),
+        ?shortcut,
       ]),
       onTap: onTap,
       onLongPress: onMore,

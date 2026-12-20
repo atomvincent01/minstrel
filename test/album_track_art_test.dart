@@ -694,6 +694,17 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
+  testWidgets('Folder shortcuts is opt-in and saved independently of playlist editing', (tester) async {
+    final editing = services.serverPlaylists.value;
+    addTearDown(() => services.serverShortcuts.setEnabled(false));
+    await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.scrollUntilVisible(find.text('Folder shortcuts'), 250, scrollable: find.byType(Scrollable).first);
+    expect(services.serverShortcuts.value, isFalse);
+    await tap(tester, 'Folder shortcuts');
+    expect(services.prefs.getBool('serverShortcuts'), isTrue);
+    expect(services.serverPlaylists.value, editing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('Settings opens the guide at Settings and offers the address if opening fails', (tester) async {
     const url = 'https://minstrelplayer.org/app#settings';
     final original = UrlLauncherPlatform.instance;

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
+import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/car/car_services.dart';
+import 'package:minstrel/folder_shortcuts.dart';
 import 'package:minstrel/homes.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
@@ -63,10 +67,11 @@ class _Directory extends ContentDirectory {
     return actions;
   }
 
-  String _folderXml(String id, String parent, String title, {bool? writable}) {
+  String _folderXml(String id, String parent, String title, {bool? writable, String? art}) {
     writable ??= wholeTreeWritable || ['Party', 'Private', 'Empty'].contains(id);
     return '<container id="$id" parentID="$parent" restricted="${writable ? 0 : 1}"><dc:title>$title</dc:title>'
         '<upnp:class>object.container.storageFolder</upnp:class>'
+        '${art == null ? "" : "<upnp:albumArtURI>$art</upnp:albumArtURI>"}'
         '${writable ? "<upnp:createClass>${DidlContainer.playlistClass}</upnp:createClass>" : ""}'
         '${folderCreation.contains(id) ? "<upnp:createClass>object.container.storageFolder</upnp:createClass>" : ""}</container>';
   }
@@ -196,6 +201,12 @@ class _Registry extends Fake implements DeviceRegistry {
   late MediaServer source;
 
   @override
+  List<MediaServer> get servers => [source];
+
+  @override
+  Stream<void> get changes => const Stream.empty();
+
+  @override
   MediaServer? server(String udn) => udn == source.udn ? source : null;
 }
 
@@ -316,6 +327,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> searchFor(WidgetTester tester, String query) async {
+    await tester.enterText(find.byType(TextField), query);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> trackList(WidgetTester tester, {bool search = false, Brightness brightness = Brightness.light}) async {
     directory.folderContents['album'] = [
       fixtures.track('42', 'Song Z'),
@@ -328,11 +345,7 @@ void main() {
       home: search ? SearchPage(server: server) : BrowsePage(server: server, containerId: 'album', title: 'Album'),
     ));
     await tester.pumpAndSettle();
-    if (search) {
-      await tester.enterText(find.byType(TextField), 'Song');
-      await tester.testTextInput.receiveAction(TextInputAction.search);
-      await tester.pumpAndSettle();
-    }
+    if (search) await searchFor(tester, 'Song');
   }
 
   Finder rowWithTitle(String title) => find.widgetWithText(ListTile, title);
@@ -513,6 +526,309 @@ void main() {
       await tester.pumpAndSettle();
     }
   }
+
+  Future<FolderShortcuts> enableShortcuts() async {
+    await app.serverShortcuts.setEnabled(true);
+    final shortcuts = app.folderShortcuts(server);
+    addTearDown(() async {
+      await shortcuts.save([]);
+      await app.serverShortcuts.setEnabled(false);
+    });
+    return shortcuts;
+  }
+
+  Future<(CarLibrary, String, fixtures.CarTestPlayer)> openCar() async {
+    final player = fixtures.CarTestPlayer();
+    addTearDown(player.dispose);
+    final car = CarLibrary(RegistrySource(registry), PhonePlayer(player), fixtures.MemoryHistory());
+    app.connectCarShortcuts(car, registry);
+    final root = (await car.children(CarLibrary.library)).single.id;
+    return (car, root, player);
+  }
+
+  Future<void> openRoot(WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: '0', title: 'Server')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> folderMenu(WidgetTester tester, String title) async {
+    final button = find.descendant(of: rowWithTitle(title), matching: find.byTooltip('More'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> dismissMenu(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> checkDefaultMenu(WidgetTester tester) async {
+    expect(find.text('Play now'), findsOneWidget);
+    expect(find.text('Add shortcut'), findsNothing);
+    expect(find.text('Hide in car'), findsNothing);
+    await dismissMenu(tester);
+  }
+
+  Future<void> shortcutAction(WidgetTester tester, String title, String action) async {
+    await folderMenu(tester, title);
+    await tester.ensureVisible(find.text(action));
+    await tap(tester, action);
+  }
+
+  testWidgets('folder shortcuts use the original art, jump directly and promote a root folder only once', (tester) async {
+    await app.serverPlaylists.setEnabled(false);
+    await enableShortcuts();
+    const art = 'http://192.168.1.9:9790/art/albums.png';
+    directory.shortPages = true;
+    directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio') +
+        directory._folderXml('p', '0', 'Playlists');
+    directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums', art: art);
+    directory.folderContents['albums'] = directory._folderXml('live', 'albums', 'Live');
+    await openRoot(tester);
+    await tap(tester, 'Audio');
+    await shortcutAction(tester, 'Albums', 'Add shortcut');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final cover = find.descendant(of: rowWithTitle('Albums'), matching: find.byType(CoverArt));
+    expect(tester.widget<CoverArt>(cover).uri, Uri.parse(art));
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    await shortcutAction(tester, 'Playlists', 'Add shortcut');
+    expect(rowWithTitle('Playlists'), findsOneWidget);
+    double top(String title) => tester.getTopLeft(rowWithTitle(title)).dy;
+    expect(top('Albums'), lessThan(top('Playlists')));
+    expect(top('Playlists'), lessThan(top('Audio')));
+    await shortcutAction(tester, 'Playlists', 'Move shortcut up');
+    expect(top('Playlists'), lessThan(top('Albums')));
+    await shortcutAction(tester, 'Playlists', 'Move shortcut down');
+    expect(top('Albums'), lessThan(top('Playlists')));
+    final restarted = _Services(app.prefs, registry);
+    addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(makeServer(gerbera: true)).value.map((s) => s.id), ['albums', 'p']);
+    expect(app.folderShortcuts(makeServer(gerbera: true, udn: 'uuid:other')).value, isEmpty);
+    expect(app.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).value, isEmpty);
+
+    directory.browseRequests.clear();
+    await tap(tester, 'Albums');
+    expect(rowWithTitle('Live'), findsOneWidget);
+    expect(directory.browseRequests, [('albums', 0)]);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'Albums', 'Remove shortcut');
+    expect(rowWithTitle('Albums'), findsNothing);
+    await shortcutAction(tester, 'Playlists', 'Remove shortcut');
+    expect(top('Audio'), lessThan(top('Playlists')));
+    expect(directory.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('dragging a shortcut only changes the pinned rows and respects cancellation', (tester) async {
+    setScreenSize(tester, const Size(320, 640));
+    final shortcuts = await enableShortcuts();
+    directory.folderContents['0'] =
+        [for (var i = 1; i <= 16; i++) directory._folderXml('f$i', '0', 'Folder $i')].join();
+    await shortcuts.save([for (var i = 1; i <= 3; i++) (id: 'f$i', parent: '0', title: 'Folder $i', phoneOnly: false)]);
+    await openRoot(tester);
+    expect(find.byIcon(Icons.drag_handle), findsNWidgets(3));
+    expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 48));
+    final cancelled = await dragTo(tester, 'f1', handle(tester, 'f3'));
+    await cancelled.cancel();
+    await tester.pumpAndSettle();
+    expect(shortcuts.value.map((s) => s.id), ['f1', 'f2', 'f3']);
+
+    final drag = await dragTo(tester, 'f1', tester.getCenter(rowWithTitle('Folder 5')));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(shortcuts.value.map((s) => s.id), ['f2', 'f3', 'f1']);
+    expect(handle(tester, 'f1').dy, lessThan(tester.getTopLeft(rowWithTitle('Folder 4')).dy));
+    await move(tester, 'f1', 'f2');
+    expect(handle(tester, 'f1').dy, lessThan(handle(tester, 'f2').dy));
+    expect(directory.browseRequests, [('0', 0)]);
+    await tap(tester, 'Filter', tooltip: true);
+    expect(find.byIcon(Icons.drag_handle), findsNothing);
+    await tap(tester, 'Close filter', tooltip: true);
+    expect(shortcuts.value.map((s) => s.id), ['f1', 'f2', 'f3']);
+    expect(directory.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('the switch hides folder actions and restores saved choices when enabled again', (tester) async {
+    expect(app.serverShortcuts.value, isFalse);
+    await openRoot(tester);
+    await folderMenu(tester, 'PC Directory');
+    await checkDefaultMenu(tester);
+    await enableShortcuts();
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'PC Directory', 'Add shortcut');
+    expect(find.byIcon(Icons.shortcut), findsOneWidget);
+    await app.serverShortcuts.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.shortcut), findsNothing);
+    expect(rowWithTitle('PC Directory'), findsOneWidget);
+    await app.serverShortcuts.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.shortcut), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('Search puts car visibility in the folder menu only when enabled', (tester) async {
+    registry.source = server = makeServer(gerbera: false, udn: 'uuid:search-$defaultTargetPlatform');
+    directory.folderContents['album'] = fixtures.container('recital', 'Recital');
+    await tester.pumpWidget(MaterialApp(home: SearchPage(server: server)));
+    await searchFor(tester, 'Recital');
+    await folderMenu(tester, 'Recital');
+    await checkDefaultMenu(tester);
+    final shortcuts = await enableShortcuts();
+    await shortcutAction(tester, 'Recital', 'Hide in car');
+    expect(shortcuts.showInCar('recital'), isFalse);
+    expect(find.byIcon(Icons.directions_car_outlined), findsNothing);
+    await shortcutAction(tester, 'Recital', 'Show in car');
+    expect(shortcuts.showInCar('recital'), isTrue);
+    await shortcutAction(tester, 'Recital', 'Add shortcut');
+    expect(shortcuts.value.single.id, 'recital');
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('folder menus hide audio folders independently and pinned video stays on the phone', (tester) async {
+    registry.source = server = makeServer(gerbera: true, udn: 'uuid:car-$defaultTargetPlatform');
+    final shortcuts = await enableShortcuts();
+    const art = 'http://192.168.1.9:9790/art/all.png';
+    directory.shortPages = true;
+    directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio') +
+        directory._folderXml('p', '0', 'Playlists') +
+        fixtures.track('same', 'First') + fixtures.track('same', 'Second');
+    directory.folderContents['video'] = directory._folderXml('all', 'video', 'All Video');
+    directory.folderContents['all'] = fixtures.track('v', 'Film', cls: 'object.item.videoItem');
+    directory.folderContents['a'] = directory._folderXml('albums', 'a', 'Albums', art: art);
+    directory.folderContents['albums'] = directory._folderXml('live', 'albums', 'Live');
+    await shortcuts.save([
+      (id: 'p', parent: '0', title: 'Playlists', phoneOnly: false),
+      (id: 'all', parent: 'video', title: 'All Video', phoneOnly: false),
+      (id: 'albums', parent: 'a', title: 'Albums', phoneOnly: false),
+      (id: 'missing', parent: 'a', title: 'Unavailable', phoneOnly: false),
+    ]);
+    final (car, root, player) = await openCar();
+    final rows = await car.children(root);
+    expect(rows.map((n) => n.title), ['Playlists', 'Albums', 'Audio', 'First', 'Second']);
+    expect(rows[1].art, Uri.parse(art));
+    expect(rows[1].browsable, isTrue);
+    expect(rows[1].playable, isFalse);
+    expect((await car.children(rows[1].id)).single.title, 'Live');
+    directory.browseRequests.clear();
+    directory.folderContents['albums'] =
+        [for (var i = 0; i < 10; i++) directory._folderXml('a$i', 'albums', 'Album $i')].join();
+    expect((await car.children(rows[1].id, pageSize: 2)).map((n) => n.title), ['Album 0', 'Album 1']);
+    expect((await car.children(rows[1].id, page: 2, pageSize: 2)).map((n) => n.title), ['Album 4', 'Album 5']);
+    expect(directory.browseRequests, [('albums', 0), ('albums', 1), ('albums', 4), ('albums', 5)]);
+    final page = await car.children(root, page: 1, pageSize: 3);
+    expect(page.map((n) => n.id), rows.skip(3).map((n) => n.id));
+    await car.play(page.last.id);
+    expect(player.played, ['Second'], reason: 'The track ID still points to its original server row');
+    await openRoot(tester);
+    final refreshed = <String>[];
+    final changes = car.changed.listen(refreshed.add);
+    addTearDown(changes.cancel);
+    expect(find.byIcon(Icons.directions_car_outlined), findsNothing);
+    await folderMenu(tester, 'All Video');
+    expect(find.text('Remove shortcut'), findsOneWidget);
+    expect(find.text('Show in car'), findsNothing);
+    expect(find.text('Hide in car'), findsNothing);
+    await dismissMenu(tester);
+    await shortcutAction(tester, 'Albums', 'Hide in car');
+    expect(refreshed, [endsWith('|a'), root]);
+    expect(rowWithTitle('Albums'), findsOneWidget);
+    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Audio', 'First', 'Second']);
+    refreshed.clear();
+    await move(tester, 'albums', 'all');
+    expect(refreshed, [root]);
+    final restarted = _Services(app.prefs, registry);
+    addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(server).value.map((s) => s.id), ['p', 'albums', 'all', 'missing']);
+    expect(restarted.folderShortcuts(server).showInCar('albums'), isFalse);
+    expect(restarted.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).showInCar('albums'), isTrue);
+    await shortcutAction(tester, 'Albums', 'Show in car');
+    await shortcutAction(tester, 'Audio', 'Hide in car');
+    expect((await car.children(root)).map((n) => n.title), ['Playlists', 'Albums', 'First', 'Second']);
+    expect(rowWithTitle('Audio'), findsOneWidget);
+    await app.serverShortcuts.setEnabled(false);
+    await tester.pumpAndSettle();
+    directory.browseRequests.clear();
+    expect((await car.children(root, pageSize: 1)).single.title, 'Audio');
+    expect(directory.browseRequests, [('0', 0)]);
+    expect(rowWithTitle('All Video'), findsNothing);
+    await app.serverShortcuts.setEnabled(true);
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'Audio', 'Show in car');
+    await tap(tester, 'Audio');
+    await shortcutAction(tester, 'Albums', 'Hide in car');
+    expect(await car.children(rows[2].id), isEmpty);
+    expect((await car.children(root)).map((n) => n.title), isNot(contains('Albums')));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await shortcutAction(tester, 'Albums', 'Show in car');
+    expect((await car.children(rows[2].id)).single.title, 'Albums');
+    await shortcutAction(tester, 'Playlists', 'Hide in car');
+    expect((await car.children(root)).map((n) => n.title), isNot(contains('Playlists')));
+    await shortcutAction(tester, 'Playlists', 'Show in car');
+    expect(directory.writes, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('a shortcut under Video stays off the car even if its own metadata is generic', (tester) async {
+    await enableShortcuts();
+    directory.folderContents['0'] =
+        directory._folderXml('v', '0', 'Video') + directory._folderXml('a', '0', 'Audio');
+    directory.folderContents['v'] = directory._folderXml('dirs', 'v', 'Directories');
+    directory.folderContents['dirs'] = directory._folderXml('live', 'dirs', 'Concerts');
+    await openRoot(tester);
+    await tap(tester, 'Video');
+    await tap(tester, 'Directories');
+    await shortcutAction(tester, 'Concerts', 'Add shortcut');
+    final restarted = _Services(app.prefs, registry);
+    addTearDown(restarted.player.dispose);
+    expect(restarted.folderShortcuts(server).value.single.title, 'Concerts');
+    expect(restarted.folderShortcuts(server).inCar, isEmpty);
+    final (car, root, _) = await openCar();
+    expect((await car.children(root)).map((node) => node.title), ['Audio']);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  test('video metadata takes precedence over saved car visibility and generic folder names', () async {
+    final shortcuts = await enableShortcuts();
+    directory.folderContents['0'] =
+        fixtures.container('clips', 'Clips', cls: 'object.container.album.videoAlbum') +
+        fixtures.container('films', 'Films', cls: 'object.container',
+            tags: '<upnp:contentClass>object.item.videoItem</upnp:contentClass>') +
+        fixtures.container('album', 'Video') + directory._folderXml('v', '0', 'Video');
+    directory.folderContents['v'] = directory._folderXml('dates', 'v', 'Dates');
+    await shortcuts.save([
+      for (final id in ['clips', 'films', 'album', 'dates'])
+        (id: id, parent: id == 'dates' ? 'v' : 'p', title: id, phoneOnly: false),
+    ]);
+    await shortcuts.setVisible('clips', 'p', true);
+    final (car, root, _) = await openCar();
+    final result = await car.children(root);
+    expect(result.map((node) => node.title), ['Video'], reason: 'An audio album named Video stays visible');
+    expect(result.single.id, endsWith('|album'));
+  });
+
+  testWidgets('an unavailable shortcut can be retried without opening an unrelated folder or losing the link', (tester) async {
+    final shortcuts = await enableShortcuts();
+    await shortcuts.save([
+      (id: 'all', parent: 'video', title: 'All Video', phoneOnly: false),
+      (id: 'gone', parent: 'a', title: 'Old', phoneOnly: false),
+    ]);
+    directory.folderContents['other'] = directory._folderXml('all', 'other', 'Photos');
+    await openRoot(tester);
+    expect(find.text('Folder unavailable. Tap to retry.'), findsNWidgets(2));
+    await move(tester, 'all', 'gone');
+    expect(shortcuts.value.first.id, 'gone');
+    await shortcutAction(tester, 'Old', 'Remove shortcut');
+    expect(rowWithTitle('Old'), findsNothing);
+    expect(shortcuts.value.single.id, 'all');
+    expect(find.text('Photos'), findsNothing);
+    directory.folderContents.clear();
+    await tap(tester, 'All Video');
+    expect(find.text('Folder unavailable. Tap to retry.'), findsOneWidget);
+    directory.folderContents['video'] = directory._folderXml('all', 'video', 'All videos');
+    await tap(tester, 'All Video');
+    expect(rowWithTitle('All videos'), findsOneWidget);
+    expect(find.text('Folder unavailable. Tap to retry.'), findsNothing);
+  });
 
   testWidgets('the open playlist menu edits the current list and refreshes its tracks and name', (tester) async {
     await openPlaylistMenu(tester, allActions: true);
