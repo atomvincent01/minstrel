@@ -1621,11 +1621,42 @@ void main() {
     expect(indicator, findsNothing);
   });
 
+  Finder row(String title) => find.widgetWithText(ItemTile, title);
+  Finder artwork(String title) => find.descendant(of: row(title), matching: find.byType(CoverArt));
+
+  testWidgets('video folders show only server previews when track artwork is enabled', (tester) async {
+    directory.root
+      ..clear()
+      ..addAll(didl([container('video', 'Video', cls: DidlContainer.folderClass)]));
+    directory.tracks
+      ..clear()
+      ..addAll(didl([container('all', 'All Video', cls: DidlContainer.folderClass)]));
+    await browse(tester);
+    await tap(tester, 'Video');
+    directory.tracks
+      ..clear()
+      ..addAll(didl([
+        '<item id="1"><dc:title>Concert</dc:title><upnp:class>object.item.videoItem</upnp:class>'
+            '<res protocolInfo="http-get:*:video/mp4:*">http://server/concert.mp4</res>'
+            '<res protocolInfo="http-get:*:image/jpeg:*">https://server/preview</res></item>',
+        '<item id="2"><dc:title>Trailer</dc:title><upnp:class>object.item.videoItem.movie</upnp:class>'
+            '<res protocolInfo="http-get:*:video/mp4:*">http://server/trailer.mp4</res>'
+            '<res protocolInfo="internal:*:image/jpeg:*">file:///still.jpg</res></item>',
+      ]));
+    await tap(tester, 'All Video');
+    expect(artwork('Concert'), findsNothing);
+    addTearDown(() => services.trackArtwork.setEnabled(false));
+    await services.trackArtwork.setEnabled(true);
+    await tester.pumpAndSettle();
+    expectTrackArtwork(tester, row('Concert'), 32);
+    expect(tester.widget<CoverArt>(artwork('Concert')).uri, Uri.parse('https://server/preview'));
+    expect(artwork('Trailer'), findsNothing);
+    expect(tester.widget<ListTile>(find.widgetWithText(ListTile, 'Concert')).enabled, isFalse);
+    expect(find.byTooltip('Play all'), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('track artwork is optional in mixed folders and albums, with a header only in albums', (tester) async {
     await browse(tester);
-    Finder row(String title) => find.widgetWithText(ItemTile, title);
-    Finder artwork(String title) => find.descendant(of: row(title), matching: find.byType(CoverArt));
-
     final header = find.byWidgetPredicate((widget) => widget is CoverArt && widget.size == 160);
     expect(artwork('Loose track'), findsNothing);
     expect(header, findsNothing);
@@ -1641,7 +1672,7 @@ void main() {
     expect(tester.getSize(artwork('Third')), const Size.square(32));
     expect(tester.getRect(artwork('Third')).right, lessThanOrEqualTo(tester.getRect(find.text('3')).left));
     expect(tester.getRect(find.text('3')).right, lessThanOrEqualTo(tester.getRect(find.text('Third')).left));
-    expect(artwork('Film'), findsNothing);
+    expect(tester.widget<CoverArt>(artwork('Film')).uri, Uri.parse('http://192.168.1.9:9790/art/film.jpg'));
     expect(tester.getSize(row('Third')).height, compactHeight);
 
     await tester.pageBack();
@@ -1664,7 +1695,7 @@ void main() {
     // Third has no details even though the second line is enabled.
     expectTrackArtwork(tester, row('Third'), 32);
     expect(tester.getSize(row('Third')).height, compactHeight);
-    expect(artwork('Film'), findsNothing);
+    expectTrackArtwork(tester, row('Film'), 32);
     await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));
