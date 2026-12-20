@@ -784,14 +784,20 @@ class ItemTile extends StatelessWidget {
 
   Widget _buildRow(BuildContext context, Widget? _) {
     final choice = playlistChoice;
+    final video = item.isVideo;
+    var art = item.albumArt;
+    if (showArtwork && video && art == null) {
+      // Some servers list the preview as an image resource alongside the video.
+      art = item.resources.where((r) => r.isHttp && r.mimeType?.startsWith('image/') == true).firstOrNull?.uri;
+    }
     final tile = TrackTile(
       dense: true,
       title: item.title,
       subtitle: trackDetails.subtitleFor(item),
       number: item.trackNumber,
-      artUri: item.albumArt,
+      artUri: art,
       duration: item.duration,
-      showArtwork: showArtwork && item.isAudio,
+      showArtwork: showArtwork && (video ? art != null : item.isAudio),
       playing: playing,
       checked: choice?.checked == true,
       action: choice != null
