@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:audio_service/audio_service.dart' show AudioService;
+import 'package:audio_service/audio_service.dart' show AudioProcessingState, AudioService;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -280,6 +280,32 @@ void main() {
     await player.playItems(items, 0);
     await player.playFromMediaId(rows[1].id);
     expect(phone.state.index, 0, reason: 'the old occurrence has gone');
+  });
+
+  test('swiping the app away exits unless music plays on the phone', () async {
+    var exits = 0;
+    player.onExit = () async => exits++;
+    await player.playItems(items, 0);
+    expect(phone.state.playing, isTrue);
+    await player.onTaskRemoved();
+    expect(exits, 0, reason: 'playing on the phone goes on');
+    await player.pause();
+    await player.onTaskRemoved();
+    expect(exits, 1, reason: 'paused');
+  });
+
+  test('swiping the app away leaves a playing network player alone', () async {
+    var exits = 0;
+    player.onExit = () async => exits++;
+    final wiim = _Renderer()
+      ..state = const OutputState(index: 0, playing: true)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    await player.onTaskRemoved();
+    expect(exits, 1);
+    await player.closeSession();
+    expect(wiim.stops, 0);
+    expect(player.playbackState.value.processingState, AudioProcessingState.idle);
   });
 
   test('selecting a queue row in the car brings a paused renderer queue to the phone', () async {

@@ -81,6 +81,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// periodically during playback.
   void Function(QueueSnapshot)? onSnapshot;
 
+  /// Ends the app; set on Android. Called when Minstrel is swiped away from
+  /// recent apps while nothing plays on the phone.
+  Future<void> Function()? onExit;
+
   /// Receives tracks played from Minstrel's queue on any output for the offline cache.
   void Function(QueueEntry)? onPlayed;
 
@@ -1272,6 +1276,24 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> stop() async {
     await _output.stop();
+    await super.stop();
+  }
+
+  /// Swiped away from recent apps (Android). Music playing on the phone goes
+  /// on, as in other music apps. Otherwise this exits: a network player is
+  /// left playing what it holds, and reconnects at the next start.
+  @override
+  Future<void> onTaskRemoved() async {
+    if (localPlaybackActive || onExit == null) return;
+    await onExit!();
+  }
+
+  /// Takes down the notification and the playback service without telling
+  /// the output to stop.
+  Future<void> closeSession() async {
+    _saveTimer?.cancel();
+    await _sub?.cancel();
+    _sub = null;
     await super.stop();
   }
 

@@ -646,6 +646,14 @@ class AppServices with AppPreferences {
     final file = QueueFile(await getApplicationSupportDirectory());
     final snapshot = await file.read();
     player.onSnapshot = (snap) => unawaited(file.save(snap, includeServerUdn: serverPlaylists.value || cache.enabled));
+    if (Platform.isAndroid) {
+      player.onExit = () async {
+        await file.save(player.snapshot(), includeServerUdn: serverPlaylists.value || cache.enabled)
+            .timeout(const Duration(seconds: 2), onTimeout: () {}).catchError((Object _) {});
+        await player.closeSession().timeout(const Duration(seconds: 2), onTimeout: () {});
+        exit(0);
+      };
+    }
     // Install the lifecycle hooks after reading, so startup cannot overwrite the saved queue.
     AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);
     return snapshot == null ? null : _rehomed(snapshot);
