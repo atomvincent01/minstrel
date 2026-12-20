@@ -1,0 +1,2 @@
+Video folders show the server's preview pictures when Show track artwork is on.
+Going back from an album no longer briefly shows other albums before the list settles.
