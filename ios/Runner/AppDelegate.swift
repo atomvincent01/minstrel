@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Darwin
 import Flutter
 import MediaPlayer
@@ -17,6 +18,8 @@ import UIKit
   ) -> Bool {
     engine.run()
     GeneratedPluginRegistrant.register(with: engine)
+    engine.registrar(forPlugin: "AirPlayPicker")?.register(
+      AirPlayPickerFactory(), withId: "org.minstrelplayer/airPlay")
     CarPlayBridge.shared.attach(engine.binaryMessenger)
     SystemVolume.shared.attach(engine.binaryMessenger)
     FlutterEventChannel(name: "org.minstrelplayer/preloadNetwork", binaryMessenger: engine.binaryMessenger)
@@ -61,6 +64,27 @@ import UIKit
     }
     return prefixes
   }
+}
+
+/// Only the phone or tablet's output sheet creates this view.
+private final class AirPlayPickerFactory: NSObject, FlutterPlatformViewFactory {
+  func create(
+    withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?
+  ) -> FlutterPlatformView {
+    AirPlayPicker(frame: frame)
+  }
+}
+
+private final class AirPlayPicker: NSObject, FlutterPlatformView {
+  private let picker: AVRoutePickerView
+
+  init(frame: CGRect) {
+    picker = AVRoutePickerView(frame: frame)
+    super.init()
+    picker.accessibilityLabel = "Choose audio route"
+  }
+
+  func view() -> UIView { picker }
 }
 
 /// Monitor only while preloading is enabled. Personal hotspots need the
