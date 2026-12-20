@@ -6,12 +6,16 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../pages/browse_page.dart';
+import 'library_page_route.dart';
 import 'menu_sheet.dart';
 import 'rooms_section.dart';
 
 /// Bottom sheet for choosing where audio plays. Switching carries the queue
 /// and position over to the new output.
-Future<void> showOutputPicker(BuildContext context) async {
+Future<void> showOutputPicker(BuildContext context) =>
+    keepListStill(PrimaryScrollController.maybeOf(context), () => _showOutputPicker(context));
+
+Future<void> _showOutputPicker(BuildContext context) async {
   final app = AppServices.instance;
   // The sheet's own context is gone once it closes; questions after the
   // switch are asked from the page that opened it.
@@ -23,11 +27,14 @@ Future<void> showOutputPicker(BuildContext context) async {
   unawaited(rooms.load());
   final ios = defaultTargetPlatform == TargetPlatform.iOS;
   late final airPlayRoute = app.airPlayRoute;
+  Future<void>? dismissed;
   await showMenuSheet<void>(
     context,
     builder: (context) => StreamBuilder<void>(
       stream: app.registry.changes,
       builder: (context, _) {
+        // The pop result arrives before the sheet has finished sliding away.
+        dismissed ??= ModalRoute.of(context)?.completed;
         // Away from home, a player here can't fetch the home library by
         // itself. Said plainly on the row rather than asked about up front:
         // choosing a player is not yet a reason to want this.
@@ -103,5 +110,6 @@ Future<void> showOutputPicker(BuildContext context) async {
       },
     ),
   );
+  await dismissed;
   rooms.dispose();
 }
