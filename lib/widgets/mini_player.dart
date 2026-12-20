@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 
@@ -38,34 +36,18 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
   }
 
   final route = LibraryPageRoute<void>(builder: (_) => page, restoreScroll: restore);
-  final scrolling = original?.isScrollingNotifier;
-  void stopIncomingScroll() {
-    // A scroll-to-top can start after the first layout. Let beginActivity
-    // finish before cancelling it, but don't wait for the next paint.
-    if (scrolling?.value != true || route.animation?.status != AnimationStatus.reverse) return;
-    // A lazy list can briefly overshoot its estimated end during layout.
-    // Let the route settle that range under cover before clamping it.
-    if (original!.outOfRange) return;
-    scheduleMicrotask(() {
-      if (route.navigator != null && route.animation?.status == AnimationStatus.reverse &&
-          scrolling!.value && controller!.positions.contains(original)) {
-        restore(beforeLayout: false);
-      }
-    });
-  }
-
-  final popped = Navigator.of(context).push(route);
-  scrolling?.addListener(stopIncomingScroll);
-  try {
-    await popped;
-    if (scrolling == null) return;
+  await keepListStill(controller, () async {
+    await Navigator.of(context).push(route);
+    if (original == null) return;
     await route.completed;
     // A resize or mini-player change during the slide can still change
     // the valid range after the covered layout.
     if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(beforeLayout: false);
-  } finally {
-    scrolling?.removeListener(stopIncomingScroll);
-  }
+  }, onScroll: () {
+    if (route.navigator != null && route.animation?.status == AnimationStatus.reverse) {
+      restore(beforeLayout: false);
+    }
+  });
 }
 
 /// Compact player shown under every page while something is queued.

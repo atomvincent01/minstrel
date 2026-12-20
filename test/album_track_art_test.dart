@@ -160,8 +160,9 @@ class _Registry extends Fake implements DeviceRegistry {
   final servers = <MediaServer>[];
   @override
   final renderers = <MediaRenderer>[];
+  Completer<void>? refreshing;
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh() => refreshing?.future ?? Future.value();
   @override
   Stream<void> get changes => const Stream.empty();
 }
@@ -210,7 +211,7 @@ class _Services extends Fake with AppPreferences implements AppServices {
   @override
   Stream<String> get airPlayRoute => routes.stream;
   @override
-  final registry = _Registry();
+  final _Registry registry = _Registry();
   @override
   final _Homes homes = _Homes();
   @override
@@ -505,38 +506,104 @@ void main() {
     return tester.getRect(child);
   }
 
+  Future<(ScrollableState, VoidCallback)> browseToAlbum(WidgetTester tester) async {
+    directory.root
+      ..clear()
+      ..addAll(didl([for (var i = 0; i < 160; i++) container('album-$i', 'Album $i')]));
+    await browse(tester);
+    final album = find.text('Album 123');
+    await tester.scrollUntilVisible(album, 450);
+    await tester.pumpAndSettle();
+    final list = Scrollable.of(tester.element(album));
+    final offset = list.position.pixels;
+    final bounds = rowBounds(tester, list, album);
+    expect(offset, greaterThan(0));
+    expect(directory.starts, [0, 100]);
+    void checkFrame() {
+      expect(list.mounted, isTrue);
+      expect(list.position.pixels, closeTo(offset, 0.1));
+      expect(rowBounds(tester, list, album), rectMoreOrLessEquals(bounds, epsilon: 0.1));
+    }
+    return (list, checkFrame);
+  }
+
+  void scrollToTop(ScrollableState list) => unawaited(list.position.animateTo(0,
+      duration: const Duration(seconds: 1), curve: Curves.easeOutCirc));
+
+  Future<void> tapOutput(WidgetTester tester) =>
+      tester.tap(find.descendant(of: find.byType(AppBar), matching: find.byType(OutputButton)));
+
+  Future<void> closeOutput(WidgetTester tester, VoidCallback checkFrame, {VoidCallback? duringClose}) async {
+    await tester.tapAt(const Offset(1, 1));
+    await tester.pump();
+    duringClose?.call();
+    // The mini player's speaker name can keep scrolling after the menu closes.
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      checkFrame();
+    }
+    expect(find.text('Play on'), findsNothing);
+    expect(directory.starts, [0, 100]);
+  }
+
+  for (final when in ['idle', 'pending', 'discovery', 'open', 'closing']) {
+    testWidgets('the app bar output picker keeps the album list still ($when)', (tester) async {
+      final view = tester.view;
+      addTearDown(view.reset);
+      view.padding = view.viewPadding = const FakeViewPadding(top: 24);
+      final speaker = RendererOutput(_Speaker());
+      final registry = services.registry;
+      registry.renderers.add(speaker.renderer);
+      final discovery = Completer<void>();
+      registry.refreshing = discovery;
+      services.player.outputListenable.value = speaker;
+      addTearDown(() async {
+        services.player.outputListenable.value = services.player.localOutput;
+        registry.renderers.clear();
+        registry.refreshing = null;
+        await speaker.dispose();
+      });
+      final (list, checkFrame) = await browseToAlbum(tester);
+      void requestTop() {
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          tester.state<ScaffoldState>(find.byType(Scaffold)).handleStatusBarTap();
+        } else {
+          scrollToTop(list);
+        }
+      }
+      if (when == 'pending') requestTop();
+      await tapOutput(tester);
+      if (when == 'discovery') requestTop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      checkFrame();
+      discovery.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Play on'), findsOneWidget);
+      checkFrame();
+      if (when == 'open') scrollToTop(list);
+      await tester.pumpAndSettle();
+      checkFrame();
+      await closeOutput(tester, checkFrame, duringClose: when == 'closing' ? () => scrollToTop(list) : null);
+      requestTop();
+      await tester.pumpAndSettle();
+      expect(list.position.pixels, 0);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
   for (final back in ['button', 'breadcrumb', 'swipe', 'pending scroll', 'late scroll']) {
     testWidgets('the first frame back already shows the same album beyond page one ($back)', (tester) async {
-      directory.root
-        ..clear()
-        ..addAll(didl([for (var i = 0; i < 160; i++) container('album-$i', 'Album $i')]));
-      await browse(tester);
-      final album = find.text('Album 123');
-      await tester.scrollUntilVisible(album, 450);
-      await tester.pumpAndSettle();
-      final list = Scrollable.of(tester.element(album));
-      final offset = list.position.pixels;
-      final bounds = rowBounds(tester, list, album);
-      expect(offset, greaterThan(0));
-      expect(directory.starts, [0, 100]);
+      final (list, checkFrame) = await browseToAlbum(tester);
       await tap(tester, 'Album 123');
       expect(find.text('First'), findsOneWidget);
       expect(Scrollable.of(tester.element(find.text('First'))).position.pixels, 0);
       // A pending animation can still be at the correct offset when Back starts.
-      void scrollToTop() => unawaited(list.position.animateTo(0,
-          duration: const Duration(seconds: 1), curve: Curves.easeOutCirc));
       if (back == 'pending scroll') {
-        scrollToTop();
+        scrollToTop(list);
       } else if (back != 'late scroll') {
         list.position.jumpTo(0);
         await tester.pump();
       }
-      void checkFrame() {
-        expect(list.position.pixels, closeTo(offset, 0.1));
-        expect(list.mounted, isTrue);
-        expect(rowBounds(tester, list, album), rectMoreOrLessEquals(bounds, epsilon: 0.1));
-      }
-
       if (back == 'breadcrumb') {
         directory.secondPage = Completer<void>();
         server.playlistChanged('0', 'new-playlist');
@@ -564,7 +631,7 @@ void main() {
       checkFrame();
       // A final jump back to the saved offset must not mask movement mid-pop.
       for (var frame = 0; frame < 36; frame++) {
-        if (back == 'late scroll' && frame == 10) scrollToTop();
+        if (back == 'late scroll' && frame == 10) scrollToTop(list);
         await tester.pump(const Duration(milliseconds: 16));
         checkFrame();
       }
@@ -572,7 +639,7 @@ void main() {
       await tester.pumpAndSettle();
       checkFrame();
       if (back == 'late scroll') {
-        scrollToTop();
+        scrollToTop(list);
         await tester.pumpAndSettle();
         expect(list.position.pixels, 0);
       }
@@ -1382,9 +1449,10 @@ void main() {
     player.report(0);
     player.positions.add(const Duration(seconds: 42));
     phone.playingFromCache.value = true;
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: OutputButton())));
-    await tester.tap(find.byType(OutputButton));
+    final (_, checkFrame) = await browseToAlbum(tester);
+    await tapOutput(tester);
     await tester.pumpAndSettle();
+    checkFrame();
     expect(find.text(speaker.name), findsOneWidget);
     final picker = find.byType(UiKitView);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
@@ -1393,6 +1461,7 @@ void main() {
       for (final route in ['Kitchen', 'Bedroom', '']) {
         services.routes.add(route);
         await tester.pumpAndSettle();
+        checkFrame();
         expect(find.text(route.isEmpty ? 'Audio from this device' : route), findsOneWidget);
         expect(player.output, same(phone));
         expect(player.queue.value, same(queue));
@@ -1408,12 +1477,12 @@ void main() {
     }
 
     player.outputListenable.value = speaker;
-    await tester.pumpAndSettle();
+    await tester.pump();
+    checkFrame();
     expect(find.text('AirPlay'), findsNothing);
     expect(picker, findsNothing);
     expect(services.routes.hasListener, isFalse);
-    await tester.tapAt(const Offset(1, 1));
-    await tester.pumpAndSettle();
+    await closeOutput(tester, checkFrame);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('the output button scrolls long speaker names and allows two lines when still', (tester) async {

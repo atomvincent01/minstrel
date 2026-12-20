@@ -1,4 +1,41 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+
+/// Stop motion in the underlying list, leaving the foreground route's own
+/// scroll position alone. A sheet exposes the list throughout its lifetime;
+/// a full page only needs this while it slides back.
+Future<void> keepListStill(ScrollController? controller, Future<void> Function() show,
+    {VoidCallback? onScroll}) async {
+  final position = controller?.positions.singleOrNull;
+  if (controller == null || position == null) return show();
+  final scrolling = position.isScrollingNotifier;
+  var watching = true;
+  void stop() {
+    if (!watching || controller.positions.singleOrNull != position) return;
+    // Let a lazy list settle if it briefly overshoots its estimated extent.
+    if (!scrolling.value || position.outOfRange) return;
+    if (onScroll != null) {
+      onScroll();
+    } else {
+      position.jumpTo(position.pixels);
+    }
+  }
+
+  void onActivity() {
+    // Let beginActivity finish before cancelling it, but don't wait for paint.
+    if (scrolling.value) scheduleMicrotask(stop);
+  }
+
+  stop();
+  scrolling.addListener(onActivity);
+  try {
+    await show();
+  } finally {
+    watching = false;
+    scrolling.removeListener(onActivity);
+  }
+}
 
 /// Keep the page underneath stationary while the new page slides over it.
 /// The foreground page still handles the platform's back gesture.
