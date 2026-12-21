@@ -1,0 +1,1 @@
+A cover already saved on the phone now shows on the lock screen straight away, not only after the next lock.
