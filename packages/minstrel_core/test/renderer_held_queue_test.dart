@@ -697,8 +697,9 @@ void main() {
       renderer = MediaRenderer.fromDevices([device], SoapClient(client), client)!;
     });
 
-    Future<RendererQueue> connect({Duration pollInterval = const Duration(seconds: 1)}) async {
-      final queue = await renderer.createQueue(pollInterval: pollInterval);
+    Future<RendererQueue> connect({Duration pollInterval = const Duration(seconds: 1),
+        bool followExternal = true}) async {
+      final queue = await renderer.createQueue(pollInterval: pollInterval, followExternalWiiM: followExternal);
       addTearDown(queue.dispose);
       return queue;
     }
@@ -1017,6 +1018,75 @@ void main() {
         expect(list.calls, available ? everyElement(isIn(reads)) : ['BrowseQueue', 'BrowseQueue']);
       }
     });
+
+    test('Minstrel only reattaches to its own WiiM list and keeps the original metadata', () async {
+      final saved = [entry(1), entry(2), entry(1)];
+      final q = await connect(followExternal: false);
+      await q.playQueue(saved, startIndex: 2);
+      final current = tracksById[list.current]!;
+      current.getElement('Metadata')!.innerText = wrapDidlLite(
+          '<item id=""><dc:title>Other title</dc:title><res protocolInfo="http-get:*:audio/mpeg:*"/></item>');
+      final own = context;
+      list.calls.clear();
+      final again = await connect(followExternal: false);
+      expect(await again.attach([]), isFalse);
+      expect(list.calls, isEmpty);
+      expect(await again.attach(saved.sublist(1)), isFalse);
+      expect(await again.attach([entry(3), entry(2), entry(1)]), isFalse);
+      for (final (name, source, track) in [
+        ('CurrentQueue', 'Tidal', 'Tidal'),
+        ('Album', 'UPnPServer', 'UPnPServer'),
+        ('Album', 'Local', 'OnlineMusic'),
+        ('CurrentQueue', 'Local', 'UPnPServer'),
+      ]) {
+        context = own.replaceFirst('CurrentQueue', name).replaceFirst('Local', source);
+        current.getElement('Source')!.innerText = track;
+        expect(await again.attach(saved), isFalse);
+        expect(again.queue, isEmpty);
+      }
+      context = own;
+      current.getElement('Source')!.innerText = 'OnlineMusic';
+      expect(await again.attach(saved), isTrue);
+      expect(again.queue, saved);
+      expect(again.index, 2);
+      expect(again.current.position, const Duration(seconds: 10));
+      expect(list.calls, everyElement(isIn(reads)));
+    });
+
+    for (final change in ['different URL', 'missing URL', 'same album in WiiM Home']) {
+      test('WiiM takeover with $change keeps the last time and does not restart repeat', () async {
+        final q = await connect(followExternal: false, pollInterval: const Duration(milliseconds: 10));
+        final album = [entry(1), entry(2)];
+        await q.playQueue(album, startIndex: 1);
+        await q.status.firstWhere((s) => s.state == TransportState.playing);
+        await q.setRepeat(QueueRepeat.one);
+        final seen = <RendererStatus>[];
+        final sub = q.status.listen(seen.add);
+        addTearDown(sub.cancel);
+        if (change == 'same album in WiiM Home') {
+          list.state = 'Paused';
+          await q.status.firstWhere((s) => s.state == TransportState.paused);
+          context = context.replaceFirst('CurrentQueue', 'Album');
+          list.state = 'Playing';
+        } else {
+          list.uris[list.current] = change == 'missing URL' ? '' : 'https://other.example/live';
+          list.state = 'Stopped';
+        }
+        seen.clear();
+        list.calls.clear();
+        final last = await q.status.firstWhere((s) => s.detached).timeout(const Duration(seconds: 2));
+        expect(last.index, 1);
+        expect(last.position, const Duration(seconds: 10));
+        expect(seen, hasLength(1));
+        expect(list.calls.where((name) => name == 'GetTransportInfo'), hasLength(3));
+        expect(list.calls.where((name) => name == 'BrowseQueue'), hasLength(change == 'same album in WiiM Home' ? 1 : 0));
+        expect(list.calls, everyElement(isIn(reads)));
+        await q.playQueue(album);
+        final resumed = await q.status.firstWhere((s) => s.state == TransportState.playing);
+        expect(resumed.detached, isFalse);
+        expect(resumed.index, 0);
+      });
+    }
 
     test('WiiM reconnect keeps server artwork per occurrence through a saved queue', () async {
       final first = entry(1);

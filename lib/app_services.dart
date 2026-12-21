@@ -674,6 +674,7 @@ class AppServices with AppPreferences {
         index: snap.index,
         position: snap.position,
         awaitingPlay: snap.awaitingPlay,
+        lastPlayedOnRenderer: snap.lastPlayedOnRenderer,
         followingRendererQueue: snap.followingRendererQueue,
         unshuffled: snap.unshuffled,
         entries: [

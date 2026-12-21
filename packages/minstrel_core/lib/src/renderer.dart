@@ -160,7 +160,8 @@ class MediaRenderer {
   }
 
   /// A queue using the best strategy this renderer supports.
-  Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1)}) async {
+  Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1),
+      bool followExternalWiiM = true}) async {
     switch (strategy) {
       case QueueStrategy.openHome:
         return RendererHeldQueue(
@@ -173,7 +174,7 @@ class MediaRenderer {
           pollInterval: pollInterval,
         );
       case QueueStrategy.wiim:
-        final backend = _wiim!();
+        final backend = _wiim!()..followExternal = followExternalWiiM;
         final support = _wiimSupport ??= await backend.supported();
         if (support.supported) {
           return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle);

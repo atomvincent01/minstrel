@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:rxdart/rxdart.dart';
 
 import '../app_services.dart';
 import '../playback/output.dart';
@@ -17,6 +18,17 @@ import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
 import '../widgets/track_drag.dart';
 import '../widgets/track_info.dart';
+
+const lastPlayedLabel = 'Last played in Minstrel';
+
+/// A renderer can change hands without changing Minstrel's track.
+Stream<void> playbackTrackChanges() {
+  final player = AppServices.instance.player;
+  return Rx.merge([
+    player.mediaItem,
+    player.playbackState.map((_) => player.lastPlayedOnRenderer).distinct(),
+  ]);
+}
 
 class NowPlayingPage extends StatelessWidget {
   const NowPlayingPage({super.key});
@@ -63,11 +75,12 @@ class NowPlayingPage extends StatelessWidget {
           const QueueButton(),
         ],
       ),
-      body: StreamBuilder<MediaItem?>(
-        stream: player.mediaItem,
-        builder: (context, snap) {
-          final item = snap.data;
+      body: StreamBuilder<void>(
+        stream: playbackTrackChanges(),
+        builder: (context, _) {
+          final item = player.mediaItem.value;
           if (item == null) return const Center(child: Text('Nothing playing'));
+          final lastPlayed = player.lastPlayedOnRenderer;
           final composer = item.extras?['composer'] as String?;
           final cover = LayoutBuilder(
             builder: (context, box) {
@@ -94,7 +107,7 @@ class NowPlayingPage extends StatelessWidget {
                 style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
               ),
             const SizedBox(height: 8),
-            PlaybackProgress(key: ValueKey(item.id), duration: item.duration),
+            PlaybackProgress(key: ValueKey((item.id, lastPlayed)), duration: item.duration),
             const PlaybackControls(),
           ];
           final output = ListenableBuilder(
@@ -118,7 +131,10 @@ class NowPlayingPage extends StatelessWidget {
                     ),
                   ],
                 ),
-                PlaybackVolume(output: player.output),
+                if (lastPlayed)
+                  Text(lastPlayedLabel, style: theme.textTheme.labelLarge)
+                else
+                  PlaybackVolume(output: player.output),
               ],
             ),
           );
@@ -254,7 +270,9 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
         _clearPending();
         _dragging = true;
       },
-      onChanged: max == 0 ? null : (v) => setState(() => _position = Duration(milliseconds: v.round())),
+      onChanged: max == 0 || _player.lastPlayedOnRenderer
+          ? null
+          : (v) => setState(() => _position = Duration(milliseconds: v.round())),
       onChangeEnd: _seek,
     );
     // Tabular digits stop 1 and 8 from moving the colons or the slider.
@@ -296,11 +314,16 @@ class PlaybackControls extends StatelessWidget {
       initialData: player.playbackState.value,
       builder: (context, snap) {
         final s = snap.data;
-        final playing = s?.playing ?? false;
+        final lastPlayed = player.lastPlayedOnRenderer;
+        final playing = !lastPlayed && (s?.playing ?? false);
         final buffering = s?.processingState == AudioProcessingState.buffering;
-        final icon = Icon(playing ? Icons.pause : Icons.play_arrow);
-        final toggle = playing ? player.pause : player.play;
-        final label = playing ? 'Pause' : 'Play';
+        final toggle = IconButton.filled(
+          tooltip: playing ? 'Pause' : 'Play',
+          iconSize: compact ? null : 56,
+          icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+          onPressed: playing ? player.pause : player.play,
+        );
+        if (lastPlayed) return compact ? toggle : Center(child: toggle);
         final buttons = [
           IconButton(
             tooltip: 'Previous track',
@@ -316,10 +339,8 @@ class PlaybackControls extends StatelessWidget {
                     child: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
                   )
                 : const SizedBox.square(dimension: 72, child: CircularProgressIndicator())
-          else if (compact)
-            IconButton.filled(tooltip: label, icon: icon, onPressed: toggle)
           else
-            IconButton.filled(tooltip: label, iconSize: 56, icon: icon, onPressed: toggle),
+            toggle,
           if (!compact) const SizedBox(width: 16),
           IconButton(
             tooltip: 'Next track',
@@ -712,7 +733,7 @@ class _QueuePage extends StatelessWidget {
         action: current
             ? const SizedBox(width: 48)
             : reorderHandle(index, label: 'Move track'),
-        onTap: () => player.skipToQueueItem(index),
+        onTap: player.lastPlayedOnRenderer ? null : () => player.skipToQueueItem(index),
         onLongPress: entry == null ? null : () => showTrackInfo(context, entry.item, resource: entry.resource),
       ),
     );

@@ -1285,6 +1285,71 @@ void main() {
     platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
   }
 
+  testWidgets('both players keep Minstrel’s last track when another app takes over the WiiM', (tester) async {
+    reduceMotion(tester);
+    final player = services.player;
+    final speaker = RendererOutput(_Speaker());
+    addTearDown(() async {
+      player.lastPlayedOnRenderer = false;
+      player.outputListenable.value = player.localOutput;
+      player.loadTracks(const []);
+      await speaker.dispose();
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    player.outputListenable.value = speaker;
+    player.loadTracks(directory.tracks.whereType<DidlItem>().take(2));
+    final item = player.queue.value.first.copyWith(
+      duration: const Duration(minutes: 7),
+      extras: {'format': 'FLAC 24/96'},
+    );
+    await showMiniPlayer(tester, item);
+    await reportPosition(tester, const Duration(seconds: 42), elapsed: '0:42');
+    final slider = find.descendant(of: find.byType(PlaybackProgress), matching: find.byType(Slider));
+    // Takeover during a pending seek must discard the unconfirmed preview.
+    await tester.tap(slider);
+    await tester.pump();
+    expect(find.text('3:30'), findsOneWidget);
+    player.lastPlayedOnRenderer = true;
+    player.report(0, playing: false, state: AudioProcessingState.idle);
+    await tester.pumpAndSettle();
+    for (final full in [false, true]) {
+      if (full) {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        await tester.pumpAndSettle();
+        expect(find.text('0:42 · FLAC 24/96'), findsOneWidget);
+        await tester.tap(find.text('First'));
+        await tester.pumpAndSettle();
+        expect(find.byType(NowPlayingPage), findsOneWidget);
+      }
+      expect(find.text('Last played in Minstrel'), findsOneWidget);
+      expect(find.text('First'), findsOneWidget);
+      expect(tester.widget<CoverArt>(find.byType(CoverArt)).uri, item.artUri);
+      expect(find.text('FLAC 24/96'), findsOneWidget);
+      expect(find.text('0:42'), findsOneWidget);
+      expect(tester.widget<Slider>(slider).onChanged, isNull);
+      expect(find.byType(PlaybackVolume), findsNothing);
+      expect(find.byTooltip('Previous track'), findsNothing);
+      expect(find.byTooltip('Next track'), findsNothing);
+      expect(find.byTooltip('Play'), findsOneWidget);
+      expect(find.byType(QueueButton), findsOneWidget);
+    }
+    await tester.tap(find.byType(QueueButton));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(find.widgetWithText(ListTile, 'Second')).onTap, isNull);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(player.transport, isEmpty);
+    await tester.tap(find.byTooltip('Play'));
+    expect(player.transport, ['play']);
+    player.lastPlayedOnRenderer = false;
+    player.report(0);
+    await tester.pumpAndSettle();
+    expect(find.text('Last played in Minstrel'), findsNothing);
+    expect(find.byTooltip('Next track'), findsOneWidget);
+    expect(tester.widget<Slider>(slider).onChanged, isNotNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   void expectStaticLine(WidgetTester tester, Finder line, {int maxLines = 1}) {
     final text = tester.widget<RichText>(find.descendant(of: line, matching: find.byType(RichText)));
     expect(text.maxLines, maxLines);

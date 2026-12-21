@@ -52,6 +52,8 @@ class LibraryTestRecovery extends Fake implements RendererRecovery {
 
 class LibraryTestPlayer extends Fake implements MinstrelAudioHandler {
   @override
+  bool lastPlayedOnRenderer = false;
+  @override
   final mediaItem = BehaviorSubject<MediaItem?>.seeded(null);
   @override
   final positions = BehaviorSubject<Duration>.seeded(Duration.zero);

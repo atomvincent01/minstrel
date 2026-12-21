@@ -16,6 +16,8 @@ import 'xml_util.dart';
 class WiimQueueBackend implements BatchPlaylistBackend {
   static const serviceTypePrefix = 'urn:schemas-wiimu-com:service:PlayQueue:';
   static const _name = 'CurrentQueue';
+  static const _queueSource = 'Local';
+  static const _trackSource = 'OnlineMusic';
   static const _named = {'QueueName': _name};
   static const _actions = {
     'CreateQueue', 'BrowseQueue', 'GetQueueIndex', 'PlayQueueWithIndex',
@@ -29,6 +31,9 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   int _nextId = 0;
   int _loopMode = 4;
   bool _started = false;
+  bool _checkResume = false;
+  @override
+  bool followExternal = true;
 
   WiimQueueBackend(this._soap, this.service, this.transport);
 
@@ -49,10 +54,10 @@ class WiimQueueBackend implements BatchPlaylistBackend {
       final n = index + 1;
       final didl = entry.item.resources.length > 1 ? itemXmlWithResource(entry.didl, entry.resource) : entry.didl;
       tracks.write('<Track$n><URL>${xmlEscape(entry.resource.uri.toString())}</URL>'
-          '<Metadata>${xmlEscape(didl)}</Metadata><Source>OnlineMusic</Source><Id>${idBase + n}</Id></Track$n>');
+          '<Metadata>${xmlEscape(didl)}</Metadata><Source>$_trackSource</Source><Id>${idBase + n}</Id></Track$n>');
     }
     return '<?xml version="1.0"?><PlayList><ListName>$_name</ListName><ListInfo>'
-        '<QueueVersion>2.0</QueueVersion><Radio>0</Radio><SourceName>Local</SourceName><PicUrl></PicUrl>'
+        '<QueueVersion>2.0</QueueVersion><Radio>0</Radio><SourceName>$_queueSource</SourceName><PicUrl></PicUrl>'
         '<TotalNumber>${entries.length}</TotalNumber><TrackNumber>${entries.length}</TrackNumber>'
         '<LastPlayIndex>${startIndex + 1}</LastPlayIndex></ListInfo><Tracks>$tracks</Tracks></PlayList>';
   }
@@ -84,9 +89,8 @@ class WiimQueueBackend implements BatchPlaylistBackend {
       }
       offset = end;
     }
-    final list = await _browse();
-    if (list.length != entries.length || list.indexed.any((pair) =>
-        normaliseUri(pair.$2.uri.toString()) != normaliseUri(entries[pair.$1].resource.uri.toString()))) {
+    final list = await _browse(upload: true);
+    if (!_sameOrder(list, entries.map((e) => e.resource.uri))) {
       throw const FormatException('WiiM did not return the complete queue in order');
     }
     _remember(list);
@@ -95,7 +99,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     return [for (final track in _tracks) track.id];
   }
 
-  Future<List<PlaylistEntry>> _browse() async {
+  static bool _sameOrder(List<PlaylistEntry> live, Iterable<Uri> expected) {
+    final urls = expected.iterator;
+    return live.every((track) => urls.moveNext() &&
+        normaliseUri(track.uri.toString()) == normaliseUri(urls.current.toString())) && !urls.moveNext();
+  }
+
+  Future<List<PlaylistEntry>> _browse({bool upload = false}) async {
     final xml = (await _call('BrowseQueue'))['QueueContext'];
     if (xml == null) throw const FormatException('Missing WiiM queue context');
     if (xml.trim().isEmpty) return [];
@@ -105,10 +115,15 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     if (root.name.local != 'PlayList' || root.childText('ListName') == null || tracks == null) {
       throw const FormatException('Invalid WiiM queue');
     }
-    if (!_isLibrarySource(root.child('ListInfo')?.childText('SourceName'))) return [];
+    // WiiM Home can queue the same album with identical URLs. Check the
+    // envelope Minstrel sends in _context before considering those URLs.
+    final source = root.child('ListInfo')?.childText('SourceName');
+    final strict = !followExternal && !upload;
+    if (strict && root.childText('ListName') != _name) return [];
+    if (!_isLibrarySource(source, strict ? _queueSource : null)) return [];
     final result = <PlaylistEntry>[];
     for (final child in tracks.childElements) {
-      if (!_isLibrarySource(child.childText('Source'))) return [];
+      if (!_isLibrarySource(child.childText('Source'), strict ? _trackSource : null)) return [];
       final uri = Uri.tryParse(child.childText('URL') ?? '');
       if (child.name.local != 'Track${result.length + 1}' || uri == null || !uri.hasScheme) {
         throw const FormatException('Invalid WiiM queue entry');
@@ -121,8 +136,10 @@ class WiimQueueBackend implements BatchPlaylistBackend {
 
   // Provider-owned queues can expose matching stream URLs that aren't transferable.
   // Legacy lists without a source still go through the transport and URI checks.
-  static bool _isLibrarySource(String? source) =>
-      source == null || const {'local', 'onlinemusic', 'upnpserver', 'upnp', 'dlna'}.contains(source.toLowerCase());
+  static bool _isLibrarySource(String? source, String? expected) {
+    if (expected != null) return source?.toLowerCase() == expected.toLowerCase();
+    return source == null || const {'local', 'onlinemusic', 'upnpserver', 'upnp', 'dlna'}.contains(source.toLowerCase());
+  }
 
   // Older queues can have missing or repeated Ids. Keep them addressable
   // by position, but never guess which duplicate moved during a shuffle.
@@ -203,6 +220,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   Future<void> start(int id) async {
     await _call('PlayQueueWithIndex', {..._named, 'Index': _position(id)});
     _started = true;
+    _checkResume = false;
     await _applyLoopMode(_loopMode);
   }
 
@@ -293,9 +311,23 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     final confirmed = track != null && (noUri
         ? _hasAudioResource(pos.trackMetadata, track.uri.toString())
         : normaliseUri(uri) == normaliseUri(track.uri.toString()) || _hasAudioResource(track.metadata, uri));
-    final matches = confirmed || (track != null && noUri && (_started || state == TransportState.stopped));
+    if (!followExternal) {
+      // The same song can restart in WiiM Home during a pause. Recheck
+      // ownership once on resume, without fetching a list on every poll.
+      if (_checkResume && state == TransportState.playing && confirmed) {
+        final list = await _browse();
+        if (!_sameOrder(list, _tracks.map((e) => e.uri))) {
+          // A load can complete during BrowseQueue. Only retire the old list.
+          if (index < _tracks.length && identical(track, _tracks[index])) _tracks.clear();
+          return PlaylistPoll(state, Duration.zero, null, currentId: -1, trackConfirmed: false);
+        }
+        _checkResume = false;
+      }
+      if (state == TransportState.paused || state == TransportState.stopped) _checkResume = true;
+    }
+    final matches = confirmed || (followExternal && noUri && (_started || state == TransportState.stopped));
     return PlaylistPoll(state, pos.position ?? Duration.zero, pos.duration,
-        currentId: matches ? _tracks[index].id : -1, currentUri: uri, trackConfirmed: confirmed);
+        currentId: matches && track != null ? track.id : -1, currentUri: uri, trackConfirmed: confirmed);
   }
 
   // An external queue can retain all formats offered by the server.

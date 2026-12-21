@@ -243,6 +243,12 @@ void main() {
     createPlayer();
   }
 
+  Future<void> restoreWiiM(_Renderer wiim, {List<QueueEntry>? entries}) async {
+    player.restore(QueueSnapshot(outputId: wiim.id, entries: entries ?? nativeQueue,
+        index: wiim.state.index, position: wiim.state.position));
+    await player.switchOutput(wiim);
+  }
+
   void expectNoTransfer(_Renderer wiim, {int stops = 0}) {
     expect(wiim.loads, 0);
     expect(wiim.plays, 0);
@@ -313,7 +319,7 @@ void main() {
     final wiim = _Renderer()
       ..state = const OutputState(index: 0, playing: true)
       ..answer.complete(nativeQueue);
-    await player.switchOutput(wiim);
+    await restoreWiiM(wiim);
     await player.onTaskRemoved();
     expect(exits, 0, reason: 'the lock screen keeps its controls');
     wiim.state = const OutputState(index: 0);
@@ -333,7 +339,7 @@ void main() {
     final wiim = _Renderer()
       ..state = const OutputState(index: 0, playing: true)
       ..answer.complete(nativeQueue);
-    await player.switchOutput(wiim);
+    await restoreWiiM(wiim);
     expect(custom(), ['close']);
     player.carConnected = true;
     expect(custom(), isEmpty);
@@ -352,7 +358,7 @@ void main() {
     final wiim = _Renderer(states: updates.stream)
       ..state = const OutputState(index: 0, buffering: true)
       ..answer.complete(nativeQueue);
-    await player.switchOutput(wiim);
+    await restoreWiiM(wiim);
     expect(player.playbackState.value.speed, 0);
     wiim.report(const OutputState(index: 0, playing: true));
     updates.add(wiim.state);
@@ -443,7 +449,7 @@ void main() {
     final wiim = _Renderer()
       ..state = const OutputState(index: 0)
       ..answer.complete(nativeQueue);
-    await player.switchOutput(wiim);
+    await restoreWiiM(wiim);
     expect(await PhonePlayer(player).resume(index: 1), isTrue);
     expect(player.output, same(phone));
     expect(phone.state.index, 1);
@@ -471,17 +477,20 @@ void main() {
   });
 
   for (final playing in [true, false]) {
-    test('a phone with no queue follows a ${playing ? 'playing' : 'paused'} native WiiM queue', () async {
+    test('a phone with no queue leaves a ${playing ? 'playing' : 'paused'} native WiiM queue alone', () async {
       final wiim = _Renderer()
         ..state = OutputState(index: 1, playing: playing, position: const Duration(seconds: 42))
         ..answer.complete(nativeQueue);
       await player.switchOutput(wiim);
       expect(wiim.uploaded, isNull);
-      expect(player.queue.value.map((m) => m.title), ['WiiM', 'Phone']);
-      expect(player.playbackState.value.queueIndex, 1);
-      expect(player.playbackState.value.playing, playing);
-      expect(player.mediaItem.value?.title, 'Phone');
-      expect(player.positions.value, const Duration(seconds: 42));
+      expect(wiim.includeStopped, isNull);
+      expect(player.queue.value, isEmpty);
+      expect(player.playbackState.value.queueIndex, isNull);
+      expect(player.playbackState.value.playing, isFalse);
+      expect(player.mediaItem.value, isNull);
+      expect(player.positions.value, Duration.zero);
+      await player.play();
+      expectNoTransfer(wiim);
     });
   }
 
@@ -502,7 +511,7 @@ void main() {
       }
       await player.switchOutput(renderer);
       updates.add(renderer.state);
-      expect(player.playbackState.value.playing, renderer.importedQueue);
+      expect(player.playbackState.value.playing, renderer.importedQueue && strategy != QueueStrategy.wiim);
       expect(played, isEmpty);
 
       // Start the same track from Minstrel on the very same output.
@@ -514,8 +523,8 @@ void main() {
   }
 
   for (final imported in [true, false]) {
-    test('a matching queue retains its cache policy after restart (imported: $imported)', () async {
-      final first = _Renderer()
+    test('a matching OpenHome queue retains its cache policy after restart (imported: $imported)', () async {
+      final first = _Renderer(strategy: QueueStrategy.openHome)
         ..importedQueue = imported
         ..state = const OutputState(index: 1, playing: true)
         ..answer.complete(nativeQueue);
@@ -526,7 +535,7 @@ void main() {
       player.restore(saved);
       final played = <QueueEntry>[];
       player.onPlayed = played.add;
-      final next = _Renderer()
+      final next = _Renderer(strategy: QueueStrategy.openHome)
         ..state = first.state
         ..answer.complete(saved.entries);
       expect(await player.adopt(next), isTrue);
@@ -534,13 +543,13 @@ void main() {
     });
   }
 
-  test('moving a followed queue to the phone enables caching', () async {
+  test('moving a followed OpenHome queue to the phone enables caching', () async {
     final updates = StreamController<OutputState>.broadcast(sync: true);
     addTearDown(updates.close);
     createPlayer(updates: updates);
     final played = <QueueEntry>[];
     player.onPlayed = played.add;
-    final wiim = _Renderer()
+    final wiim = _Renderer(strategy: QueueStrategy.openHome)
       ..importedQueue = true
       ..state = const OutputState(index: 1, playing: true)
       ..answer.complete(nativeQueue);
@@ -644,21 +653,22 @@ void main() {
   }
 
   for (final restored in [false, true]) {
-    test('a ${restored ? 'saved WiiM session' : 'phone with no queue'} follows the stopped native queue read-only', () async {
+    test('a ${restored ? 'saved WiiM session' : 'phone with no queue'} does not import a stopped external queue', () async {
       final wiim = _Renderer(stoppedQueue: true)
-        ..state = const OutputState(index: 0, position: Duration(seconds: 11))
-        ..answer.complete(nativeQueue);
+        ..state = restored ? OutputState.idle : const OutputState(index: 0, position: Duration(seconds: 11))
+        ..answer.complete(restored ? null : nativeQueue);
       if (restored) {
         player.restore(QueueSnapshot(outputId: wiim.id, entries: carQueue, index: 1, position: Duration.zero));
         expect(await player.adopt(wiim), isTrue);
       } else {
         await player.switchOutput(wiim);
       }
-      expect(wiim.includeStopped, isTrue);
+      expect(wiim.includeStopped, restored ? isTrue : isNull);
       expect(player.output, same(wiim));
-      expect(player.queue.value.map((m) => m.title), ['WiiM', 'Phone']);
-      expect(player.playbackState.value.queueIndex, 0);
-      expect(player.positions.value, wiim.state.position);
+      expect(player.queue.value.map((m) => m.title), restored ? ['Phone', 'WiiM'] : isEmpty);
+      expect(player.playbackState.value.queueIndex, restored ? 1 : null);
+      expect(player.positions.value, Duration.zero);
+      expect(player.lastPlayedOnRenderer, restored);
       expectNoTransfer(wiim);
     });
   }
@@ -683,10 +693,11 @@ void main() {
     final statuses = StreamController<OutputState>(sync: true);
     addTearDown(statuses.close);
     final resource = items.first.resources.first;
+    final shared = [for (final item in items) QueueEntry(item, resource)];
     final wiim = _Renderer(states: statuses.stream)
       ..state = const OutputState(index: 0, playing: true)
-      ..answer.complete([for (final item in items) QueueEntry(item, resource)]);
-    await player.switchOutput(wiim);
+      ..answer.complete(shared);
+    await restoreWiiM(wiim, entries: shared);
     expect(player.mediaItem.value?.title, 'Phone');
     wiim.state = const OutputState(index: 1, playing: true);
     statuses.add(wiim.state);
@@ -923,12 +934,85 @@ void main() {
     }
   });
 
-  test('a fresh session for the same renderer adopts the new track and queue together', () async {
-    final first = _Renderer()
+  test('a WiiM takeover freezes the last track, retires system controls and waits for Play after restart', () async {
+    final session = _Session();
+    createPlayer(keepAlive: session);
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    const position = Duration(milliseconds: 43210);
+    final wiim = _Renderer(states: updates.stream)
+      ..state = const OutputState(index: 1, playing: true, position: position)
+      ..answer.complete(nativeQueue);
+    await restoreWiiM(wiim);
+    session.playing = true;
+    final original = player.mediaItem.value!;
+    final saved = <QueueSnapshot>[];
+    player.onSnapshot = saved.add;
+    wiim.report(const OutputState(detachedIndex: 1, position: position));
+    updates.add(wiim.state);
+    expect(session.playing, isFalse);
+    expect(player.lastPlayedOnRenderer, isTrue);
+    expect(player.playbackState.value.playing, isFalse);
+    expect(player.playbackState.value.processingState, AudioProcessingState.idle);
+    expect(player.playbackState.value.controls, isEmpty);
+    expect(player.playbackState.value.systemActions, isEmpty);
+    expect(player.playbackState.value.errorMessage, isNull);
+    expect(player.positions.value, position);
+    expect(player.mediaItem.value, same(original));
+    expect(saved.last.index, 1);
+    expect(saved.last.position, position);
+    expect(saved.last.awaitingPlay, isTrue);
+    await player.skipToPrevious();
+    await player.skipToQueueItem(0);
+    await player.seek(Duration.zero);
+    await player.pause();
+    await player.stop();
+    expectNoTransfer(wiim);
+    expect(player.snapshot().position, position);
+    player.saveNow();
+    createPlayer();
+    player.restore(QueueSnapshot.decode(saved.last.encode()), deferOutput: true);
+    final deferred = player.snapshot();
+    expect(deferred.outputId, wiim.id);
+    expect(deferred.awaitingPlay, isTrue);
+    expect(deferred.lastPlayedOnRenderer, isTrue);
+    player.saveNow();
+    createPlayer();
+    player.restore(QueueSnapshot.decode(deferred.encode()));
+    final next = _Renderer()..answer.complete(carQueue);
+    expect(await player.adopt(next), isTrue);
+    expect(next.includeStopped, isNull);
+    expectNoTransfer(next);
+    expect(player.lastPlayedOnRenderer, isTrue);
+    expect(player.mediaItem.value!.title, original.title);
+    expect(player.mediaItem.value!.artUri, original.artUri);
+    expect(player.mediaItem.value!.extras!['format'], original.extras!['format']);
+    await player.play();
+    expect(next.loads, 1);
+    expect(next.uploaded!.map((e) => e.item.title), ['WiiM', 'Phone']);
+    expect(next.state.index, 1);
+    expect(next.state.position, position);
+    expect(player.lastPlayedOnRenderer, isFalse);
+    expect(player.snapshot().awaitingPlay, isFalse);
+  });
+
+  test('an old imported WiiM snapshot cannot become a Minstrel checkpoint', () async {
+    final wiim = _Renderer()..answer.complete(nativeQueue);
+    player.restore(QueueSnapshot(outputId: wiim.id, entries: nativeQueue, index: 0,
+        position: Duration.zero, followingRendererQueue: true));
+    expect(await player.adopt(wiim), isTrue);
+    expect(wiim.includeStopped, isNull);
+    expect(player.queue.value, isEmpty);
+    expect(player.mediaItem.value, isNull);
+    expectNoTransfer(wiim);
+  });
+
+  test('a fresh session for the same OpenHome renderer adopts the new track and queue together', () async {
+    final first = _Renderer(strategy: QueueStrategy.openHome)
       ..state = const OutputState(index: 0, playing: true)
       ..answer.complete(nativeQueue);
     await player.switchOutput(first);
-    final fresh = _Renderer()
+    final fresh = _Renderer(strategy: QueueStrategy.openHome)
       ..state = const OutputState(index: 1, position: Duration(seconds: 17))
       ..answer.complete(nativeQueue.reversed.toList());
     expect(await player.adopt(fresh), isTrue);
@@ -965,7 +1049,7 @@ void main() {
       final first = _Renderer()
         ..state = const OutputState(index: 1, playing: true, position: position)
         ..answer.complete(nativeQueue);
-      await player.switchOutput(first);
+      await restoreWiiM(first);
 
       final wiim = _Renderer()..answer.complete(null);
       if (manual) {
@@ -984,7 +1068,8 @@ void main() {
       expect(first.releases, 1);
       final again = _Renderer(stoppedQueue: true)..answer.complete(nativeQueue);
       expect(await player.adopt(again), isTrue);
-      expect(again.includeStopped, isFalse);
+      expect(again.includeStopped, isNull);
+      expect(player.lastPlayedOnRenderer, isTrue);
       expect(player.hasPendingQueue, isTrue);
       expect(again.uploaded, isNull);
       await player.switchOutput(phone);
@@ -998,7 +1083,7 @@ void main() {
     final first = _Renderer()
       ..state = const OutputState(index: 0, playing: true)
       ..answer.complete(nativeQueue);
-    await player.switchOutput(first);
+    await restoreWiiM(first);
     final fresh = _Renderer();
     final reconnecting = player.adopt(fresh);
     await fresh.reading.future;
@@ -1355,7 +1440,7 @@ void main() {
         ..answer.complete(carQueue);
       registry.device = first.renderer;
       recovery.start(prefs, carConnection: car.stream, useProfiles: true);
-      await player.switchOutput(first);
+      await restoreWiiM(first, entries: carQueue);
       await tester.pump();
       car.add(true);
       await tester.pump();
@@ -1387,7 +1472,7 @@ void main() {
     });
   });
 
-  testWidgets('a saved output survives a missing queue and late discovery, then follows the live WiiM', (tester) async {
+  testWidgets('a saved output survives a missing queue and late discovery, without importing the live WiiM queue', (tester) async {
     final first = _Renderer()..answer.complete(null);
     final registry = _Registry()..device = first.renderer;
     RendererRecovery(registry, player).start(prefs);
@@ -1422,9 +1507,10 @@ void main() {
     expect(recovery.notice.value, isNull);
     expect(opened, [first.id, first.id]);
     expect(player.output, same(live));
-    expect(player.mediaItem.value?.title, 'Phone');
-    expect(player.snapshot().position, live.state.position);
-    expect(player.playbackState.value.playing, isTrue);
+    expect(player.mediaItem.value, isNull);
+    expect(player.queue.value, isEmpty);
+    expect(player.snapshot().position, Duration.zero);
+    expect(player.playbackState.value.playing, isFalse);
     expectNoTransfer(stale);
     expectNoTransfer(live);
     await lateRegistry.updates.close();
@@ -1534,7 +1620,11 @@ void main() {
         ..state = const OutputState(index: 1, playing: true);
       final registry = _Registry()..device = active.renderer;
       final recovery = RendererRecovery(registry, player, open: (_) => fresh)..start(prefs);
-      await player.switchOutput(active);
+      if (strategy == QueueStrategy.wiim) {
+        await restoreWiiM(active);
+      } else {
+        await player.switchOutput(active);
+      }
       active.connectionLost.value = true;
       await tester.pump(const Duration(seconds: 8));
       expect(recovery.waiting.value, isNull);
@@ -1621,6 +1711,7 @@ void main() {
       } else {
         wiim.state = state;
         wiim.answer.complete(nativeQueue);
+        player.restore(QueueSnapshot(outputId: wiim.id, entries: nativeQueue, index: state.index, position: state.position));
       }
       await player.switchOutput(wiim);
       registry.device = null;
