@@ -323,7 +323,6 @@ class PlaybackControls extends StatelessWidget {
           icon: Icon(playing ? Icons.pause : Icons.play_arrow),
           onPressed: playing ? player.pause : player.play,
         );
-        if (lastPlayed) return compact ? toggle : Center(child: toggle);
         final buttons = [
           IconButton(
             tooltip: 'Previous track',
@@ -349,7 +348,9 @@ class PlaybackControls extends StatelessWidget {
             onPressed: player.skipToNext,
           ),
         ];
-        if (compact) return Row(mainAxisSize: MainAxisSize.min, children: buttons);
+        if (compact || lastPlayed) {
+          return Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: buttons);
+        }
         return ValueListenableBuilder<bool>(
           valueListenable: AppServices.instance.shuffleAndRepeat,
           builder: (context, offered, _) => Row(

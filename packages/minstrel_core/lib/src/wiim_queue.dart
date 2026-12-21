@@ -120,10 +120,10 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     final source = root.child('ListInfo')?.childText('SourceName');
     final strict = !followExternal && !upload;
     if (strict && root.childText('ListName') != _name) return [];
-    if (!_isLibrarySource(source, strict ? _queueSource : null)) return [];
+    if (!_isLibrarySource(source, strict: strict)) return [];
     final result = <PlaylistEntry>[];
     for (final child in tracks.childElements) {
-      if (!_isLibrarySource(child.childText('Source'), strict ? _trackSource : null)) return [];
+      if (!_isLibrarySource(child.childText('Source'), strict: strict, track: true)) return [];
       final uri = Uri.tryParse(child.childText('URL') ?? '');
       if (child.name.local != 'Track${result.length + 1}' || uri == null || !uri.hasScheme) {
         throw const FormatException('Invalid WiiM queue entry');
@@ -136,9 +136,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
 
   // Provider-owned queues can expose matching stream URLs that aren't transferable.
   // Legacy lists without a source still go through the transport and URI checks.
-  static bool _isLibrarySource(String? source, String? expected) {
-    if (expected != null) return source?.toLowerCase() == expected.toLowerCase();
-    return source == null || const {'local', 'onlinemusic', 'upnpserver', 'upnp', 'dlna'}.contains(source.toLowerCase());
+  static bool _isLibrarySource(String? source, {required bool strict, bool track = false}) {
+    // The Ultra can return Local for every OnlineMusic track we uploaded.
+    // The queue itself must still be Local, with matching URLs in order.
+    final name = source?.toLowerCase();
+    if (name == _queueSource.toLowerCase()) return true;
+    if (name == _trackSource.toLowerCase()) return track || !strict;
+    return !strict && (name == null || const {'upnpserver', 'upnp', 'dlna'}.contains(name));
   }
 
   // Older queues can have missing or repeated Ids. Keep them addressable

@@ -43,7 +43,7 @@ class _Output extends Fake implements Output {
   }
   @override
   Future<void> skipTo(int index) async {
-    state = OutputState(index: index, playing: true);
+    state = OutputState(index: index, playing: !isLocal || state.playing);
   }
 
   int stops = 0;
@@ -65,6 +65,7 @@ class _Output extends Fake implements Output {
   @override
   Future<void> stop() async {
     stops++;
+    state = OutputState(index: state.index);
   }
   @override
   Future<void> dispose() async {
@@ -335,9 +336,13 @@ void main() {
         .where((c) => c.customAction != null)
         .map((c) => c.customAction!.name);
     var exits = 0;
-    player.onExit = () async => exits++;
+    const position = Duration(seconds: 37);
+    player.onExit = () async {
+      exits++;
+      expect(player.snapshot().position, position);
+    };
     final wiim = _Renderer()
-      ..state = const OutputState(index: 0, playing: true)
+      ..state = const OutputState(index: 0, playing: true, position: position)
       ..answer.complete(nativeQueue);
     await restoreWiiM(wiim);
     expect(custom(), ['close']);
@@ -663,7 +668,7 @@ void main() {
       } else {
         await player.switchOutput(wiim);
       }
-      expect(wiim.includeStopped, restored ? isTrue : isNull);
+      expect(wiim.includeStopped, restored ? isFalse : isNull);
       expect(player.output, same(wiim));
       expect(player.queue.value.map((m) => m.title), restored ? ['Phone', 'WiiM'] : isEmpty);
       expect(player.playbackState.value.queueIndex, restored ? 1 : null);
@@ -680,10 +685,14 @@ void main() {
       await player.playItems(tracks, 1);
       expect(player.queue.value.map((t) => t.title), ['First', 'Second', 'Third']);
       expect(player.output.state.index, 1);
+      (player.output as _Output).report(const OutputState(index: 1, position: Duration(seconds: 42)));
       await player.skipToPrevious();
       expect(player.output.state.index, 0);
+      expect(player.output.state.playing, isTrue);
+      await player.pause();
       await player.skipToNext();
       expect(player.output.state.index, 1);
+      expect(player.output.state.playing, isTrue);
       await player.skipToNext();
       expect(player.output.state.index, 2);
     });
@@ -962,7 +971,8 @@ void main() {
     expect(saved.last.index, 1);
     expect(saved.last.position, position);
     expect(saved.last.awaitingPlay, isTrue);
-    await player.skipToPrevious();
+    expect(await player.pruneQueue((_) => false), 0);
+    expect(player.queue.value.map((t) => t.title), ['WiiM', 'Phone']);
     await player.skipToQueueItem(0);
     await player.seek(Duration.zero);
     await player.pause();
@@ -995,6 +1005,54 @@ void main() {
     expect(player.lastPlayedOnRenderer, isFalse);
     expect(player.snapshot().awaitingPlay, isFalse);
   });
+
+  for (final stopped in [false, true]) {
+    test('a deferred WiiM restore keeps the queue and follows only an active session (stopped: $stopped)', () async {
+      const position = Duration(seconds: 42);
+      final wiim = _Renderer(stoppedQueue: stopped)
+        ..state = stopped ? OutputState.idle : const OutputState(index: 0, playing: true, position: Duration(seconds: 56))
+        ..answer.complete(nativeQueue);
+      player.restore(QueueSnapshot(outputId: wiim.id, entries: nativeQueue, index: 1, position: position),
+          deferOutput: true);
+      expect(player.restoredOutputId, isNull);
+      expect(await player.pruneQueue((_) => false), 0);
+      final saved = player.snapshot();
+      expect(saved.outputId, wiim.id);
+      expect(saved.entries, nativeQueue);
+      player.saveNow();
+      createPlayer();
+      player.restore(QueueSnapshot.decode(saved.encode()), outputId: wiim.id);
+      expect(await player.adopt(wiim), isTrue);
+      expect(player.lastPlayedOnRenderer, stopped);
+      expect(player.playbackState.value.playing, !stopped);
+      expect(player.playbackState.value.queueIndex, stopped ? 1 : 0);
+      expect(player.positions.value, stopped ? position : const Duration(seconds: 56));
+      expectNoTransfer(wiim);
+    });
+  }
+
+  for (final previous in [false, true]) {
+    test('${previous ? 'Previous' : 'Next'} takes back the WiiM with the saved Minstrel queue', () async {
+      final wiim = _Renderer()..answer.complete(null);
+      player.restore(QueueSnapshot(outputId: wiim.id, entries: nativeQueue, index: previous ? 1 : 0,
+          position: const Duration(seconds: 42)));
+      expect(await player.adopt(wiim), isTrue);
+      expect(player.lastPlayedOnRenderer, isTrue);
+      expectNoTransfer(wiim);
+      if (previous) {
+        await player.skipToPrevious();
+      } else {
+        await player.skipToNext();
+      }
+      expect(wiim.loads, 1);
+      expect(wiim.uploaded, nativeQueue);
+      expect(wiim.state.index, previous ? 0 : 1);
+      expect(wiim.state.position, Duration.zero);
+      expect(wiim.state.playing, isTrue);
+      expect(player.lastPlayedOnRenderer, isFalse);
+      expect(player.playbackState.value.playing, isTrue);
+    });
+  }
 
   test('an old imported WiiM snapshot cannot become a Minstrel checkpoint', () async {
     final wiim = _Renderer()..answer.complete(nativeQueue);

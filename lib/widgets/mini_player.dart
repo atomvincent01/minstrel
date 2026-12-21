@@ -169,7 +169,7 @@ class MiniPlayer extends StatelessWidget {
                         StreamBuilder<Duration>(
                           stream: player.positions,
                           builder: (context, s) {
-                            final pos = s.data ?? Duration.zero;
+                            final pos = s.data ?? player.positions.value;
                             final dur = item.duration;
                             final v = dur == null || dur.inMilliseconds == 0
                                 ? 0.0
