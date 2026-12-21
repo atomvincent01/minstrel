@@ -21,6 +21,9 @@ class QueueSnapshot {
   /// This queue is waiting for Play on the chosen renderer.
   final bool awaitingPlay;
 
+  /// Another controller replaced this output's last Minstrel queue.
+  final bool lastPlayedOnRenderer;
+
   /// A queue observed on a renderer remains external after a restart.
   final bool followingRendererQueue;
 
@@ -33,6 +36,7 @@ class QueueSnapshot {
     required this.index,
     required this.position,
     this.awaitingPlay = false,
+    this.lastPlayedOnRenderer = false,
     this.followingRendererQueue = false,
     this.unshuffled,
   });
@@ -43,6 +47,7 @@ class QueueSnapshot {
         'index': index,
         'positionMs': position.inMilliseconds,
         if (awaitingPlay) 'awaitingPlay': true,
+        if (lastPlayedOnRenderer) 'lastPlayedOnRenderer': true,
         if (followingRendererQueue) 'followingRendererQueue': true,
         'unshuffled': ?unshuffled,
         'entries': [
@@ -75,6 +80,7 @@ class QueueSnapshot {
         index: (m['index'] as int).clamp(-1, entries.length - 1),
         position: Duration(milliseconds: m['positionMs'] as int),
         awaitingPlay: m['awaitingPlay'] == true,
+        lastPlayedOnRenderer: m['lastPlayedOnRenderer'] == true,
         followingRendererQueue: m['followingRendererQueue'] == true,
       );
     } on Object {

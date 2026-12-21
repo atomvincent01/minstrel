@@ -51,6 +51,9 @@ class OutputState {
   final bool playing;
   final bool buffering;
   final bool completed;
+
+  /// The last confirmed occurrence when a WiiM changes source.
+  final int? detachedIndex;
   final int index;
   final Duration position;
   final Duration? duration;
@@ -60,6 +63,7 @@ class OutputState {
     this.playing = false,
     this.buffering = false,
     this.completed = false,
+    this.detachedIndex,
     this.index = -1,
     this.position = Duration.zero,
     this.duration,

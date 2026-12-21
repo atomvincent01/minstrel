@@ -63,6 +63,8 @@ abstract interface class BatchPlaylistBackend implements PlaylistBackend {
   Future<List<int>> load(List<QueueEntry> entries, int startIndex, {void Function(WiiMHandoff)? onPlayRequested});
   Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false});
   bool get hasStableIds;
+  /// Whether a session can adopt a list made by a different controller.
+  bool get followExternal;
   bool get shuffled;
   Future<void> readMode();
   Future<({List<int> ids, int index})> readOrder();
@@ -150,6 +152,8 @@ class RendererHeldQueue implements RendererQueue {
   /// or a confirmed handoff.
   bool get importedQueue => _importedQueue;
 
+  bool get _ownOnly => backend is BatchPlaylistBackend && !(backend as BatchPlaylistBackend).followExternal;
+
   @override
   int get index => _index;
   /// Confirms the occurrence a handoff started, including after native shuffle.
@@ -184,6 +188,7 @@ class RendererHeldQueue implements RendererQueue {
   @override
   Future<bool> attach(List<QueueEntry> saved,
       {bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
+        if (_ownOnly && handoff == null && saved.isEmpty) return false;
         final list = await backend.readList();
         final batch = backend is BatchPlaylistBackend;
         if (list.isEmpty) return false;
@@ -211,6 +216,7 @@ class RendererHeldQueue implements RendererQueue {
         final base = batch && list.length != saved.length
             ? -1
             : _findSlice(saved, [for (final e in list) normaliseUri(e.uri.toString())]);
+        if (_ownOnly && handoff == null && base < 0) return false;
         _needsOrder = false;
         final generation = ++_generation;
         if (handoff != null) {
@@ -218,7 +224,7 @@ class RendererHeldQueue implements RendererQueue {
           _base = 0;
         } else if (base >= 0) {
           _queue = List.of(saved);
-          if (batch) {
+          if (batch && !_ownOnly) {
             for (final (i, track) in list.indexed) {
               _queue[i] = saved[i].withRendererMetadata(track.metadata);
             }
@@ -278,6 +284,7 @@ class RendererHeldQueue implements RendererQueue {
       await backend.start(first);
     }
     _moves++; // Discard observations made while replacing the previous queue.
+    _unknownPolls = 0;
     _playingEntry = null;
     _index = start;
     _emit(RendererStatus(
@@ -525,6 +532,14 @@ class RendererHeldQueue implements RendererQueue {
   @override
   Future<void> seek(Duration position) => backend.seek(position);
 
+  void _unconfirmedPoll() {
+    if (++_unknownPolls < 3) return;
+    _needsOrder = false;
+    _emit(_last.copyWith(detached: true, connectionLost: false));
+    _timer?.cancel();
+    _timer = null;
+  }
+
   Future<void> _poll() async {
     if (_polling || _changingOrder) return;
     _polling = true;
@@ -535,12 +550,7 @@ class RendererHeldQueue implements RendererQueue {
             if (_needsOrder) await _syncOrder(backend as BatchPlaylistBackend);
           });
         } on FormatException {
-          if (++_unknownPolls >= 3) {
-            _needsOrder = false;
-            _emit(_last.copyWith(detached: true));
-            _timer?.cancel();
-            _timer = null;
-          }
+          _unconfirmedPoll();
           return;
         }
       }
@@ -549,6 +559,12 @@ class RendererHeldQueue implements RendererQueue {
       // We moved playback while asking: what came back may be from before.
       if (moves != _moves) return;
       final at = _observeTrack(p);
+      if (_ownOnly && at < 0) {
+        // Never mix an unrelated clock with our last title, even during
+        // the grace polls for a gapless transition or a transient URI.
+        _unconfirmedPoll();
+        return;
+      }
       final before = _index;
       final wasPlaying = _lastState == TransportState.playing;
       _lastState = p.state;

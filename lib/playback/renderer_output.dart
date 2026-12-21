@@ -91,7 +91,7 @@ class RendererOutput implements Output {
 
   Future<RendererQueue> _ensureSession() async {
     if (_session != null) return _session!;
-    final s = await renderer.createQueue();
+    final s = await renderer.createQueue(followExternalWiiM: false);
     // OpenHome writes SetRepeat immediately. Defer it until we load our
     // own queue so reconnecting cannot change another controller's mode.
     if (renderer.strategy != QueueStrategy.openHome) await _applyRepeat(s);
@@ -108,6 +108,12 @@ class RendererOutput implements Output {
   void _onStatus(RendererStatus s) {
     connectionLost.value = s.connectionLost;
     if (s.connectionLost) return;
+    if (s.detached && renderer.strategy == QueueStrategy.wiim) {
+      // Drop our observers without stopping the new controller's playback.
+      unawaited(_releaseSession(stop: false));
+      _states.add(OutputState(detachedIndex: s.index, position: s.position));
+      return;
+    }
     _statusAt = DateTime.now();
     final queueLength = _session?.queue.length ?? 0;
     _states.add(OutputState(
@@ -208,15 +214,18 @@ class RendererOutput implements Output {
     final s = await _ensureSession();
     // A plain AVTransport fallback cannot confirm a native queue and
     // must not set the next track during a native selection probe.
-    if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
-      return null;
+    var attached = false;
+    try {
+      if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) return null;
+      attached = s is RendererHeldQueue
+          ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped, handoff: handoff)
+          : await s.attach(saved);
+      if (!attached) return null;
+      _onStatus(s.current);
+      return s.queue;
+    } finally {
+      if (!attached && nativeProbe && identical(_session, s)) await _releaseSession(stop: false);
     }
-    final attached = s is RendererHeldQueue
-        ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped, handoff: handoff)
-        : await s.attach(saved);
-    if (!attached) return null;
-    _onStatus(s.current);
-    return s.queue;
   }
 
   @override
@@ -261,17 +270,25 @@ class RendererOutput implements Output {
   Future<void> stop() async => _session?.stop();
   @override
   Future<void> clear() async {
+    try {
+      await _releaseSession(stop: true);
+    } finally {
+      _states.add(OutputState.idle);
+    }
+  }
+
+  Future<void> _releaseSession({required bool stop}) async {
     final s = _session;
     _session = null;
     _tick?.cancel();
     _tick = null;
-    await _sub?.cancel();
+    final sub = _sub;
     _sub = null;
+    await sub?.cancel();
     try {
-      await s?.stop();
+      if (stop) await s?.stop();
     } finally {
       await s?.dispose();
-      _states.add(OutputState.idle);
     }
   }
   @override
@@ -439,9 +456,7 @@ class RendererOutput implements Output {
   Future<void> dispose() async {
     volumeOff.removeListener(_volumeOffChanged);
     _volumePoll?.cancel();
-    _tick?.cancel();
-    await _sub?.cancel();
-    await _session?.dispose();
+    await _releaseSession(stop: false);
     connectionLost.dispose();
     await _states.close();
   }

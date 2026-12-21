@@ -64,6 +64,16 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   // A phone queue parked on this WiiM until Play, including across relaunch.
   String? _stagedFor;
+  String? _lastPlayedOn;
+
+  /// A frozen Minstrel checkpoint, not a remote control for another app.
+  bool get lastPlayedOnRenderer => _lastPlayedOn == _output.id && hasPendingQueue;
+
+  void _parkRenderer(int index, Duration position) {
+    _pendingIndex = index;
+    _pendingPosition = position;
+    _lastPlayedOn = _stagedFor = _output.id;
+  }
 
   // An explicit choice supersedes an in-flight read of the previous renderer.
   Object? _outputRequest;
@@ -243,7 +253,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> stopAndExit() async {
     final exit = onExit;
     if (exit == null) return;
-    await _output.stop().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((Object _) {});
+    if (!lastPlayedOnRenderer) {
+      await _output.stop().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((Object _) {});
+    }
     await exit();
   }
 
@@ -374,15 +386,20 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   OutputState get outputState => _output.state;
   Stream<OutputState> get outputStates => _output.states;
 
+  static bool _isWiiM(Output out) => out is RendererOutput && out.renderer.strategy == QueueStrategy.wiim;
   bool get _loaded => _output.state.index >= 0;
   bool get localPlaybackActive => _output.isLocal && (_output.state.playing || _output.state.buffering);
   int get _currentIndex => _loaded ? _output.state.index : _pendingIndex;
   String? get restoredOutputId => restoringOutput.value;
 
+  // On startup LAN discovery may still be pending when the app is hidden.
+  String get _snapshotOutput => restoredOutputId ?? (_loaded ? null : _lastPlayedOn) ?? _output.id;
+
   QueueSnapshot snapshot() => QueueSnapshot(
-        outputId: restoredOutputId ?? _output.id,
-        awaitingPlay: _entries.isNotEmpty && _stagedFor == (restoredOutputId ?? _output.id),
+        outputId: _snapshotOutput,
+        awaitingPlay: _entries.isNotEmpty && _stagedFor == _snapshotOutput,
         followingRendererQueue: _followingRendererQueue,
+        lastPlayedOnRenderer: _lastPlayedOn == _snapshotOutput && _lastPlayedOn == _stagedFor,
         entries: _entries,
         index: _currentIndex,
         position: _loaded ? _output.state.position : _pendingPosition,
@@ -442,6 +459,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // keeping a separate home choice should still wait for Play there.
     final fromPhone = snap.outputId == localOutput.id && id != localOutput.id;
     _stagedFor = fromPhone || (snap.awaitingPlay && snap.outputId == id) ? id : null;
+    _lastPlayedOn = snap.lastPlayedOnRenderer && snap.outputId == _stagedFor ? _stagedFor : null;
     _publish(_output.state);
   }
 
@@ -489,15 +507,19 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         return await _confirmHandoff(out as RendererOutput, handoff, request);
       }
       request = _beginOutputRequest();
-      final native = previous is RendererOutput && previous.renderer.strategy == QueueStrategy.wiim;
+      final native = _isWiiM(previous);
       final before = _entries;
       final selecting = userSelected || pending != null;
+      final wiim = _isWiiM(out);
+      // Earlier releases saved lists imported from WiiM Home as well.
+      final external = wiim && _followingRendererQueue;
+      final staged = _entries.isNotEmpty && _stagedFor == out.id;
       final attached = await _prepareOutput(out, follow: !native, userSelected: selecting,
-          probeOnly: _entries.isNotEmpty && _stagedFor == out.id);
+          probeOnly: staged || external);
       if (_outputRequest != request || (previous.isLocal && restoredOutputId != out.id)) return false;
       if (!identical(before, _entries)) return false;
       if (selecting && _deferSwitch(out)) return false;
-      if (native && !selecting && (out is! RendererOutput || out.renderer.strategy != QueueStrategy.wiim)) {
+      if (native && !selecting && !_isWiiM(out)) {
         throw StateError('The native queue on ${previous.name} is unavailable.');
       }
       final position = _loaded ? previous.state.position : _pendingPosition;
@@ -509,7 +531,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       }
       _leftOutSwitch = null;
       skipped = needRelay = const [];
-      _showQueue(out, _entries, index, position, attached: attached);
+      _showQueue(out, external ? const [] : _entries, external ? -1 : index, position, attached: attached,
+          park: wiim && attached == null && !external && !staged && index >= 0);
       return true;
     } catch (error) {
       if (userSelected || (error is! Exception && error is! StateError)) rethrow;
@@ -531,7 +554,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     await out.setRepeat(_repeat);
     final wiim = out.renderer.strategy == QueueStrategy.wiim;
     try {
-      if (probeOnly || (!wiim && !follow)) {
+      if (probeOnly || (wiim ? _entries.isEmpty : !follow)) {
         await out.probe();
         return null;
       }
@@ -540,6 +563,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     } on Exception catch (error) {
       // An input may answer without readable queue metadata. A missing
       // network response instead needs a retry on the selected renderer.
+      // A read failure is not evidence that a different app owns the queue.
+      if (wiim && !userSelected && !probeOnly && _entries.isNotEmpty) rethrow;
       if (isRendererConnectionError(error)) {
         if (!userSelected) rethrow;
         out.connectionLost.value = true;
@@ -573,6 +598,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     if (identical(out, _output) && (identical(entries, _entries) || _loaded)) {
       _stagedFor = null;
       _pendingIndex = -1;
+      if (_lastPlayedOn != null && _loaded) _publish(out.state);
     }
   }
 
@@ -698,6 +724,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _pendingIndex = -1;
     _followingRendererQueue = false;
     _stagedFor = null;
+    _lastPlayedOn = null;
     _setEntries(const []);
     await _output.clear();
     mediaItem.add(null);
@@ -822,13 +849,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     var selected = false;
     try {
       if (prev.id == next.id) {
+        if (next.isLocal) _lastPlayedOn = null;
         _saveSoon();
         return true;
       }
       final wiim = next is RendererOutput && next.renderer.strategy == QueueStrategy.wiim;
       final bringingQueue = wiim && prev.isLocal && _entries.isNotEmpty;
       final attached = await _prepareOutput(next, follow: _entries.isEmpty,
-          userSelected: true, probeOnly: bringingQueue || _stagedFor == next.id);
+          userSelected: true, probeOnly: wiim || _stagedFor == next.id);
       if (_outputRequest != request || _deferSwitch(next)) return false;
 
       final sinks = _entries.isNotEmpty && (attached == null || (wiim && prev.isLocal)) ? await next.sinks() : null;
@@ -1017,7 +1045,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _showQueue(Output out, List<QueueEntry> entries, int pending, Duration position,
-      {List<QueueEntry>? attached}) {
+      {List<QueueEntry>? attached, bool park = false}) {
     final previous = _output;
     final changed = !identical(out, previous);
     if (changed) {
@@ -1031,6 +1059,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     _pendingIndex = attached == null ? pending : -1;
     _pendingPosition = position;
     if (_stagedFor != out.id) _stagedFor = null;
+    if (_lastPlayedOn != out.id) _lastPlayedOn = null;
+    if (park) _parkRenderer(pending, position);
     _setEntries(attached ?? entries);
     _publish(out.state, refreshItem: true);
     if (!changed) return;
@@ -1054,7 +1084,15 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         _publish(out.state, at: index);
       };
     }
-    _sub = _output.states.listen(_publish);
+    _sub = out.states.listen((state) {
+      if (!identical(out, _output)) return;
+      if (state.detachedIndex case final index? when index >= 0 && index < _entries.length) {
+        _parkRenderer(index, state.position);
+        _followVolume();
+        saveNow();
+      }
+      _publish(state);
+    });
     if (out is! RendererOutput) unawaited(out.setRepeat(_repeat).catchError((Object _) {}));
     _followVolume();
   }
@@ -1066,10 +1104,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   void _followVolume() {
     _unfollowVolume?.call();
     _unfollowVolume = null;
+    final target = lastPlayedOnRenderer ? localOutput : _output;
     if (Platform.isIOS) {
-      unawaited(_followVolumeIos(_output));
+      unawaited(_followVolumeIos(target));
     } else if (Platform.isAndroid) {
-      _followVolumeAndroid(_output);
+      _followVolumeAndroid(target);
     }
   }
 
@@ -1110,8 +1149,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       if (v != null) await SystemVolume.set(v);
       return;
     }
-    _phoneVolume ??= await SystemVolume.get();
-    if (_output != out) return;
+    final previous = _phoneVolume ?? await SystemVolume.get();
+    if (_output != out || lastPlayedOnRenderer) return;
+    _phoneVolume ??= previous;
     var fromPhone = false;
     // What Minstrel last set the phone to. iOS reports that back as a
     // change, rounded to its own steps; passing it on would move the
@@ -1149,12 +1189,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> androidSetRemoteVolume(int volumeIndex) async {
-    if (_output case final RendererOutput out) out.setVolume(volumeIndex);
+    if (_output case final RendererOutput out when !lastPlayedOnRenderer) out.setVolume(volumeIndex);
   }
 
   @override
   Future<void> androidAdjustRemoteVolume(AndroidVolumeDirection direction) async {
-    if (_output case final RendererOutput out) out.stepVolume(direction.index);
+    if (_output case final RendererOutput out when !lastPlayedOnRenderer) out.stepVolume(direction.index);
   }
 
   /// [at] publishes a queue position the output hasn't reached yet, for a
@@ -1162,6 +1202,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// counts tracks in the queue before it.
   void _publish(OutputState s, {int? at, bool refreshItem = false}) {
     final out = _output;
+    if (_lastPlayedOn == out.id && (s.index >= 0 || _stagedFor == null)) {
+      _lastPlayedOn = null;
+      _followVolume();
+    }
+    final parked = lastPlayedOnRenderer;
     final active = s.playing || s.buffering;
     final remote = _keepAlive != null && out is RendererOutput && s.error == null && s.index >= 0;
     _keepAlive?.update(active: remote, playing: active);
@@ -1203,7 +1248,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final position = s.index >= 0 ? s.position : _pendingPosition;
     if (positions.valueOrNull != position) positions.add(position);
     final next = PlaybackState(
-      controls: [
+      controls: parked ? const [] : [
         MediaControl.skipToPrevious,
         s.playing ? MediaControl.pause : MediaControl.play,
         MediaControl.skipToNext,
@@ -1216,7 +1261,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
           switch (_repeat) { QueueRepeat.off => _repeatOff, QueueRepeat.all => _repeatAll, QueueRepeat.one => _repeatOne },
         if (!_carConnected && onExit != null) _close,
       ],
-      systemActions: {
+      systemActions: parked ? const {} : {
         // iOS can ask for either command or the headset toggle while it
         // switches from the local audio session to the renderer's state.
         if (remote && hasItem) ...[MediaAction.play, MediaAction.pause, MediaAction.playPause],
@@ -1232,7 +1277,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         QueueRepeat.one => AudioServiceRepeatMode.one,
       },
       shuffleMode: _shuffled ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
-      androidCompactActionIndices: const [0, 1, 2],
+      androidCompactActionIndices: parked ? const [] : const [0, 1, 2],
       processingState: s.error != null
           ? AudioProcessingState.error
           : s.completed
@@ -1307,6 +1352,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (!_loaded && _entries.isNotEmpty) return _loadPending();
+    if (!_loaded && _isWiiM(_output)) return;
     if (_loaded && restoredOutputId != null) {
       _outputRequest = null;
       restoringOutput.value = null;
@@ -1316,12 +1362,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> pause() async {
+    if (lastPlayedOnRenderer) return;
     await _output.pause();
     _saveSoon();
   }
   @override
   Future<void> stop() async {
-    await _output.stop();
+    if (!lastPlayedOnRenderer) await _output.stop();
     await super.stop();
   }
 
@@ -1346,6 +1393,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> seek(Duration position) async {
+    if (lastPlayedOnRenderer) return;
     if (_loaded) {
       await _output.seek(position);
     } else {
@@ -1360,6 +1408,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> skipToQueueItem(int index) {
+    if (lastPlayedOnRenderer) return Future.value();
     _outputRequest = null;
     return _loaded ? _output.skipTo(index) : _loadPending(index);
   }

@@ -1,4 +1,3 @@
-import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 
 import '../app_services.dart';
@@ -61,7 +60,8 @@ class MiniPlayer extends StatelessWidget {
     final recovery = AppServices.instance.rendererRecovery;
     return ValueListenableBuilder<String?>(
       valueListenable: recovery.notice,
-      child: _track(context),
+      // The connection notice can move the player into a different subtree.
+      child: Builder(builder: _track),
       builder: (context, name, child) {
         if (name == null) return child!;
         // A speaker can be selected before the first track is queued.
@@ -93,12 +93,13 @@ class MiniPlayer extends StatelessWidget {
     final player = AppServices.instance.player;
     void push(Widget page) => pushKeepingScrollPosition(context, page);
     final open = onOpen ?? push;
-    return StreamBuilder<MediaItem?>(
-      stream: player.mediaItem,
-      initialData: player.mediaItem.value,
-      builder: (context, snap) {
-        final item = snap.data;
+    return StreamBuilder<void>(
+      stream: playbackTrackChanges(),
+      builder: (context, _) {
+        final item = player.mediaItem.value;
         if (item == null) return const SizedBox.shrink();
+        final lastPlayed = player.lastPlayedOnRenderer;
+        final format = item.extras?['format'] as String?;
         final credits = (item.displaySubtitle ?? item.artist)?.trim();
         final album = item.album?.trim();
         final text = Theme.of(context).textTheme;
@@ -134,7 +135,14 @@ class MiniPlayer extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               ScrollingText(item.title, style: text.bodyMedium),
-                              if (larger) ...[
+                              if (lastPlayed) ...[
+                                const ScrollingText(lastPlayedLabel),
+                                if (!seek || format != null)
+                                  Text([
+                                    if (!seek) formatDuration(player.positions.value, padTo: item.duration),
+                                    ?format,
+                                  ].join(' · ')),
+                              ] else if (larger) ...[
                                 if (credits != null && credits.isNotEmpty) Text(credits),
                                 if (album != null && album.isNotEmpty) Text(album),
                               ] else
@@ -189,7 +197,7 @@ class MiniPlayer extends StatelessWidget {
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 12),
                                         child: PlaybackProgress(
-                                          key: ValueKey(item.id),
+                                          key: ValueKey((item.id, lastPlayed)),
                                           duration: item.duration,
                                           compact: true,
                                         ),
@@ -198,10 +206,11 @@ class MiniPlayer extends StatelessWidget {
                                   if (larger) const SizedBox(width: 132, child: output),
                                   if (shortcuts) ...[
                                     QueueButton(showLabel: true, onOpen: open),
-                                    ListenableBuilder(
-                                      listenable: player.outputListenable,
-                                      builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
-                                    ),
+                                    if (!lastPlayed)
+                                      ListenableBuilder(
+                                        listenable: player.outputListenable,
+                                        builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
+                                      ),
                                   ],
                                 ],
                               ),
