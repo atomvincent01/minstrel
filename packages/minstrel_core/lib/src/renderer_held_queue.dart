@@ -251,6 +251,7 @@ class RendererHeldQueue implements RendererQueue {
         // A stored playlist can outlive a change of input. Only continue
         // a matching slice with an active track. WiiM owns its full list.
         _stopped = batch || base < 0 || at < 0 || !p.trackConfirmed || !p.state.isActive;
+        if (_ownOnly) _lastState = p.state;
         _index = _base + (at >= 0 ? at : 0);
         _unknownPolls = 0;
         _emit(RendererStatus(
@@ -548,6 +549,7 @@ class RendererHeldQueue implements RendererQueue {
   @override
   Future<void> stop() {
     _stopped = true;
+    if (_ownOnly) _lastState = TransportState.stopped;
     return backend.stop();
   }
 
@@ -581,7 +583,8 @@ class RendererHeldQueue implements RendererQueue {
       // We moved playback while asking: what came back may be from before.
       if (moves != _moves) return;
       final at = _observeTrack(p);
-      if (_ownOnly && at < 0) {
+      final ownOnly = _ownOnly;
+      if (ownOnly && at < 0) {
         // Never mix an unrelated clock with our last title, even during
         // the grace polls for a gapless transition or a transient URI.
         if (p.inconclusive) {
@@ -595,17 +598,31 @@ class RendererHeldQueue implements RendererQueue {
       final wasPlaying = _lastState == TransportState.playing;
       _lastState = p.state;
       if (at >= 0) {
-        _index = _base + at;
+        final next = _base + at;
         _unknownPolls = 0;
-        if (_repeat == QueueRepeat.one && before >= 0 && _index != before && wasPlaying && !_stopped) {
-          // Moved on by itself: the renderer has no repeat for one track.
-          unawaited(skipTo(before));
-          return;
+        if (before >= 0 && next != before && wasPlaying) {
+          if (_repeat == QueueRepeat.one && !_stopped) {
+            // Moved on by itself: the renderer has no repeat for one track.
+            _index = next;
+            unawaited(skipTo(before));
+            return;
+          }
+          // WiiM reads transport before the track. A stop or pause can belong
+          // to the old occurrence and suspend the phone before the next poll.
+          // Remember the state above so only one sample is deferred.
+          if (ownOnly && p.trackConfirmed && (p.state == TransportState.stopped || p.state == TransportState.paused)) {
+            return;
+          }
         }
+        _index = next;
       } else if ((p.currentId ?? 0) != 0 || (p.currentUri ?? '').isNotEmpty) {
         _unknownPolls++;
       }
       final detached = _unknownPolls >= 3;
+      // A deferred WiiM stop changed the sampled state, but playback only
+      // ends once we publish the confirmed stop.
+      final ended = p.state == TransportState.stopped && !_stopped &&
+          (ownOnly ? _last.state == TransportState.playing : wasPlaying);
       _emit(RendererStatus(
         state: p.state,
         index: _index,
@@ -613,8 +630,7 @@ class RendererHeldQueue implements RendererQueue {
         duration: p.duration ?? (_index >= 0 ? _queue[_index].item.duration : null),
         detached: detached,
       ));
-      if (!detached && (at >= 0 || backend is! BatchPlaylistBackend) &&
-          p.state == TransportState.stopped && wasPlaying && !_stopped) {
+      if (!detached && (at >= 0 || backend is! BatchPlaylistBackend) && ended) {
         unawaited(_ended());
       }
     } on Object catch (error) {

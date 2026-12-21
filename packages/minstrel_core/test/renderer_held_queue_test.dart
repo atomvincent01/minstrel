@@ -593,6 +593,7 @@ void main() {
     late bool incomplete, missing, mismatch, legacy, offline, losePlayReply, slowUpload;
     late int mode;
     late List<int> original;
+    String? advanceAfterTransport;
     final tracksById = <int, XmlElement>{};
 
     setUp(() {
@@ -602,6 +603,7 @@ void main() {
       incomplete = missing = mismatch = legacy = offline = losePlayReply = slowUpload = false;
       mode = 4;
       original = [];
+      advanceAfterTransport = null;
       tracksById.clear();
       final client = MockClient((req) async {
         if (offline) throw TimeoutException('WiiM did not answer');
@@ -681,8 +683,15 @@ void main() {
             list.repeat = mode == 0 || mode == 2;
           case 'GetQueueLoopMode':
             out = '<LoopMode>$mode</LoopMode>';
+          case 'Stop':
+            list.state = 'Stopped';
           case 'GetTransportInfo':
             out = list.transportInfo;
+            if (advanceAfterTransport != null) {
+              list.finishTrack();
+              list.state = advanceAfterTransport!;
+              advanceAfterTransport = null;
+            }
           case 'GetPositionInfo':
             out = list.positionInfo;
           default:
@@ -1103,10 +1112,63 @@ void main() {
       }
     });
 
-    test('an upload and a slow transition cannot displace the current Minstrel queue', () async {
+    Future<RendererQueue> playOwnedQueue(List<QueueEntry> entries, {int startIndex = 0}) async {
       final q = await connect(followExternal: false, pollInterval: const Duration(milliseconds: 10));
-      await q.playQueue([entry(1)]);
+      await q.playQueue(entries, startIndex: startIndex);
       await q.status.firstWhere((s) => s.state == TransportState.playing);
+      return q;
+    }
+
+    Future<void> advanceBetweenReads(RendererQueue q, String initial, String settled) async {
+      list.calls.clear();
+      list.state = initial;
+      advanceAfterTransport = settled;
+      final next = await q.status.first.timeout(const Duration(seconds: 2));
+      expect(next.index, 1);
+      expect(next.state, transportStates[settled]);
+      expect(next.detached, isFalse);
+      expect(list.calls.where((name) => name == 'GetTransportInfo'), hasLength(2));
+      expect(list.calls.where((name) => name == 'BrowseQueue'), hasLength(settled == 'PLAYING' ? 1 : 0));
+    }
+
+    for (final (initial, settled) in [
+      ('STOPPED', 'PLAYING'),
+      ('PAUSED_PLAYBACK', 'PLAYING'),
+      ('STOPPED', 'PAUSED_PLAYBACK'),
+      ('STOPPED', 'STOPPED'),
+    ]) {
+      test('a WiiM advance between reads confirms $settled after $initial before publishing the next track', () async {
+        final q = await playOwnedQueue([entry(1), entry(1)]);
+        await advanceBetweenReads(q, initial, settled);
+        expect(list.calls, everyElement(isIn(reads)));
+      });
+    }
+
+    test('a confirmed stop after advancing to the last track still repeats if WiiM refused repeat all', () async {
+      final q = await playOwnedQueue([entry(1), entry(2)]);
+      droppedRequests.add('SetQueueLoopMode');
+      await q.setRepeat(QueueRepeat.all);
+      expect(droppedRequests, isEmpty);
+      expect(list.repeat, isFalse);
+      await advanceBetweenReads(q, 'STOPPED', 'STOPPED');
+      final restart = await q.status.firstWhere((s) => s.state == TransportState.playing).timeout(const Duration(seconds: 2));
+      expect(restart.index, 0);
+      expect(list.calls.where((name) => name == 'PlayQueueWithIndex'), hasLength(1));
+    });
+
+    test('an explicit stop during a WiiM advance is reported on the first poll', () async {
+      final q = await playOwnedQueue([entry(1), entry(2)]);
+      list.finishTrack();
+      await q.stop();
+      list.calls.clear();
+      final stopped = await q.status.first.timeout(const Duration(seconds: 2));
+      expect(stopped.index, 1);
+      expect(stopped.state, TransportState.stopped);
+      expect(list.calls.where((name) => name == 'GetTransportInfo'), hasLength(1));
+    });
+
+    test('an upload and a slow transition cannot displace the current Minstrel queue', () async {
+      final q = await playOwnedQueue([entry(1)]);
       final seen = <RendererStatus>[];
       final sub = q.status.listen(seen.add);
       addTearDown(sub.cancel);
@@ -1129,10 +1191,8 @@ void main() {
 
     for (final change in ['different URL', 'missing URL', 'same album in WiiM Home']) {
       test('WiiM takeover with $change keeps the last time and does not restart repeat', () async {
-        final q = await connect(followExternal: false, pollInterval: const Duration(milliseconds: 10));
         final album = [entry(1), entry(2)];
-        await q.playQueue(album, startIndex: 1);
-        await q.status.firstWhere((s) => s.state == TransportState.playing);
+        final q = await playOwnedQueue(album, startIndex: 1);
         await q.setRepeat(QueueRepeat.one);
         final seen = <RendererStatus>[];
         final sub = q.status.listen(seen.add);
