@@ -1,0 +1,3 @@
+A cover already saved on the phone shows on the lock screen the first time.
+WiiM: when WiiM Home or a streaming app takes over, Minstrel keeps its own track and position as "Last played in Minstrel"; Play, Previous or Next brings its queue back.
+Previous and Next while paused now start playing.
