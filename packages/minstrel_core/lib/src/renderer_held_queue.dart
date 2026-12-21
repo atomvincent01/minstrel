@@ -17,6 +17,8 @@ class PlaylistPoll {
 
   const PlaylistPoll(this.state, this.position, this.duration,
       {this.currentId, this.currentUri, this.trackConfirmed = true});
+
+  bool get inconclusive => state == TransportState.transitioning || state == TransportState.unknown;
 }
 
 /// The protocol-specific part of a renderer-side playlist.
@@ -202,6 +204,11 @@ class RendererHeldQueue implements RendererQueue {
           return false;
         }
         if (batch) {
+          // A background reconnect must retry an inconclusive read rather
+          // than park the current session on a transient track change.
+          if (_ownOnly && handoff == null && p.inconclusive && !p.trackConfirmed) {
+            throw const FormatException('WiiM has not reported the current track yet');
+          }
           if (p.state == TransportState.noMediaPresent || (includeStopped == false && p.state == TransportState.stopped)) return false;
           // CurrentQueue can survive a source switch. GetQueueIndex alone
           // can't prove that its track is the one AVTransport is playing.
@@ -274,7 +281,14 @@ class RendererHeldQueue implements RendererQueue {
     _needsOrder = false;
     if (backend case final BatchPlaylistBackend batch) {
       _base = 0;
-      _ids.addAll(await batch.load(_queue, start, onPlayRequested: onPlayRequested));
+      // A previous queue may still have a poll timer. Its empty ID list
+      // during a multi-request upload is not a change of controller.
+      _changingOrder = true;
+      try {
+        _ids.addAll(await batch.load(_queue, start, onPlayRequested: onPlayRequested));
+      } finally {
+        _changingOrder = false;
+      }
     } else {
       _base = start;
       await backend.prepare();
@@ -562,7 +576,11 @@ class RendererHeldQueue implements RendererQueue {
       if (_ownOnly && at < 0) {
         // Never mix an unrelated clock with our last title, even during
         // the grace polls for a gapless transition or a transient URI.
-        _unconfirmedPoll();
+        if (p.inconclusive) {
+          _unknownPolls = 0;
+        } else {
+          _unconfirmedPoll();
+        }
         return;
       }
       final before = _index;

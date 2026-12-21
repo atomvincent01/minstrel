@@ -65,6 +65,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   // A phone queue parked on this WiiM until Play, including across relaunch.
   String? _stagedFor;
   String? _lastPlayedOn;
+  String? _deferredOutput;
 
   /// A frozen Minstrel checkpoint, not a remote control for another app.
   bool get lastPlayedOnRenderer => _lastPlayedOn == _output.id && hasPendingQueue;
@@ -94,6 +95,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Ends the app; set on Android. Called when Minstrel is swiped away from
   /// recent apps while nothing plays.
   Future<void> Function()? onExit;
+  QueueSnapshot? _closingQueue;
 
   /// Receives tracks played from Minstrel's queue on any output for the offline cache.
   void Function(QueueEntry)? onPlayed;
@@ -253,10 +255,16 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> stopAndExit() async {
     final exit = onExit;
     if (exit == null) return;
-    if (!lastPlayedOnRenderer) {
-      await _output.stop().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((Object _) {});
+    // Stop can reset the WiiM clock before Android writes the exit snapshot.
+    if (_isWiiM(_output)) _closingQueue = snapshot();
+    try {
+      if (!lastPlayedOnRenderer) {
+        await _output.stop().timeout(const Duration(seconds: 3), onTimeout: () {}).catchError((Object _) {});
+      }
+      await exit();
+    } finally {
+      _closingQueue = null;
     }
-    await exit();
   }
 
   QueueEntry? get _currentEntry {
@@ -393,9 +401,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   String? get restoredOutputId => restoringOutput.value;
 
   // On startup LAN discovery may still be pending when the app is hidden.
-  String get _snapshotOutput => restoredOutputId ?? (_loaded ? null : _lastPlayedOn) ?? _output.id;
+  String get _snapshotOutput => restoredOutputId ?? (_loaded ? null : _deferredOutput ?? _lastPlayedOn) ?? _output.id;
 
-  QueueSnapshot snapshot() => QueueSnapshot(
+  QueueSnapshot snapshot() => _closingQueue ?? QueueSnapshot(
         outputId: _snapshotOutput,
         awaitingPlay: _entries.isNotEmpty && _stagedFor == _snapshotOutput,
         followingRendererQueue: _followingRendererQueue,
@@ -453,6 +461,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     _followingRendererQueue = snap.followingRendererQueue;
     _setEntries(snap.entries);
+    // Saving before mobile discovery finishes must not turn a WiiM
+    // session into a phone queue waiting for an explicit handoff.
+    _deferredOutput = deferOutput && snap.outputId != localOutput.id ? snap.outputId : null;
     _pendingIndex = snap.index;
     _pendingPosition = snap.position;
     // A drive can end with the app suspended. A phone queue saved while
@@ -558,8 +569,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         await out.probe();
         return null;
       }
-      final keepQueue = _output.id == out.id && hasPendingQueue;
-      return await out.attach(_entries, shuffle: _shuffled, includeStopped: wiim ? !keepQueue : null);
+      final reconnecting = _output.id == out.id && _loaded;
+      // On relaunch a stopped WiiM can still list our tracks at 0:00.
+      // Keep the saved position until Play. A live reconnection can follow a stop.
+      return await out.attach(_entries, shuffle: _shuffled, includeStopped: wiim ? reconnecting : null);
     } on Exception catch (error) {
       // An input may answer without readable queue metadata. A missing
       // network response instead needs a retry on the selected renderer.
@@ -694,13 +707,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // at the moment they least want the queue touched. Dead entries then
     // last until the queue is next restored, which is when this is useful
     // anyway: reopening the app somewhere else.
-    if (_loaded) return 0;
-    // The track to keep is held by identity, not by index: removing an
-    // entry shifts the output's own index, and that index reaches us over a
-    // stream, so it is behind by the time the next removal is decided.
-    final playing = _currentIndex >= 0 && _currentIndex < _entries.length
-        ? _entries[_currentIndex]
-        : null;
+    // A parked WiiM queue belongs to the home network. Losing sight of
+    // its server from the phone must not delete the rest of the album.
+    if (_loaded || _isWiiM(_output) || _snapshotOutput != _output.id) return 0;
+    // Keep the occurrence by identity as preceding rows are removed.
+    final playing = _currentEntry;
     var dropped = 0;
     for (var i = _entries.length - 1; i >= 0; i--) {
       if (identical(_entries[i], playing) || reachable(_entries[i])) continue;
@@ -771,6 +782,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _setEntries(List<QueueEntry> entries, {bool keepPending = false}) {
+    if (!keepPending) _deferredOutput = null;
     final pending = keepPending && hasPendingQueue ? _currentEntry : null;
     _entries = entries;
     // Entries are made anew when moving to another output; the order to
@@ -849,7 +861,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     var selected = false;
     try {
       if (prev.id == next.id) {
-        if (next.isLocal) _lastPlayedOn = null;
+        if (next.isLocal) {
+          _lastPlayedOn = null;
+          _deferredOutput = null;
+        }
         _saveSoon();
         return true;
       }
@@ -1413,27 +1428,40 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     return _loaded ? _output.skipTo(index) : _loadPending(index);
   }
 
+  // Previous and Next are explicit requests to play our queue, even
+  // after another controller took over. Never skip through its list.
+  Future<void> _skipAndPlay(int index) async {
+    if (!_loaded) return _loadPending(index);
+    final out = _output;
+    final paused = !out.state.playing && !out.state.buffering;
+    await skipToQueueItem(index);
+    // WiiM's PlayQueueWithIndex already starts the selected track.
+    if (paused && identical(out, _output) && _loaded && !_isWiiM(out) && !out.state.playing) {
+      await out.play();
+    }
+  }
+
   @override
   Future<void> skipToNext() async {
     final i = _currentIndex;
     if (i + 1 < _entries.length) {
-      await skipToQueueItem(i + 1);
+      await _skipAndPlay(i + 1);
     } else if (_repeat == QueueRepeat.all && _entries.isNotEmpty) {
-      await skipToQueueItem(0);
+      await _skipAndPlay(0);
     }
   }
 
   @override
   Future<void> skipToPrevious() async {
+    if (_entries.isEmpty) return;
     final s = _output.state;
-    if (!_loaded) {
-      if (_pendingIndex > 0) await skipToQueueItem(_pendingIndex - 1);
-    } else if (s.index == 0 && s.position <= const Duration(seconds: 3) && _repeat == QueueRepeat.all) {
-      await _output.skipTo(_entries.length - 1);
-    } else if (s.position > const Duration(seconds: 3) || s.index <= 0) {
+    final i = _currentIndex;
+    if (s.playing && (s.position > const Duration(seconds: 3) || (i <= 0 && _repeat != QueueRepeat.all))) {
       await _output.seek(Duration.zero);
+    } else if (i <= 0 && _repeat == QueueRepeat.all) {
+      await _skipAndPlay(_entries.length - 1);
     } else {
-      await _output.skipTo(s.index - 1);
+      await _skipAndPlay(math.max(0, i - 1));
     }
   }
 }

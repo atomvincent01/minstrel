@@ -1329,8 +1329,12 @@ void main() {
       expect(find.text('0:42'), findsOneWidget);
       expect(tester.widget<Slider>(slider).onChanged, isNull);
       expect(find.byType(PlaybackVolume), findsNothing);
-      expect(find.byTooltip('Previous track'), findsNothing);
-      expect(find.byTooltip('Next track'), findsNothing);
+      expect(find.byTooltip('Previous track'), findsOneWidget);
+      expect(find.byTooltip('Next track'), findsOneWidget);
+      await tester.tap(find.byTooltip('Previous track'));
+      await tester.tap(find.byTooltip('Next track'));
+      expect(player.transport, ['previous', 'next']);
+      player.transport.clear();
       expect(find.byTooltip('Play'), findsOneWidget);
       expect(find.byType(QueueButton), findsOneWidget);
     }

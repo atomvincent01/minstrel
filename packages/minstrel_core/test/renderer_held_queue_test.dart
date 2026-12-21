@@ -590,7 +590,7 @@ void main() {
     late FakeList list;
     late MediaRenderer renderer;
     late String context;
-    late bool incomplete, missing, mismatch, legacy, offline, losePlayReply;
+    late bool incomplete, missing, mismatch, legacy, offline, losePlayReply, slowUpload;
     late int mode;
     late List<int> original;
     final tracksById = <int, XmlElement>{};
@@ -599,7 +599,7 @@ void main() {
       droppedRequests.clear();
       list = FakeList();
       context = '';
-      incomplete = missing = mismatch = legacy = offline = losePlayReply = false;
+      incomplete = missing = mismatch = legacy = offline = losePlayReply = slowUpload = false;
       mode = 4;
       original = [];
       tracksById.clear();
@@ -624,6 +624,7 @@ void main() {
             if (action == 'CreateQueue') {
               context = xml;
               list.ids.clear();
+              if (slowUpload) await settle();
             } else {
               expect([arg('Direction'), arg('StartIndex'), arg('Play')], ['0', '${list.ids.length}', '0']);
             }
@@ -1037,6 +1038,8 @@ void main() {
         ('CurrentQueue', 'Tidal', 'Tidal'),
         ('Album', 'UPnPServer', 'UPnPServer'),
         ('Album', 'Local', 'OnlineMusic'),
+        ('Album', 'Local', 'Local'),
+        ('CurrentQueue', 'OnlineMusic', 'Local'),
         ('CurrentQueue', 'Local', 'UPnPServer'),
       ]) {
         context = own.replaceFirst('CurrentQueue', name).replaceFirst('Local', source);
@@ -1051,6 +1054,76 @@ void main() {
       expect(again.index, 2);
       expect(again.current.position, const Duration(seconds: 10));
       expect(list.calls, everyElement(isIn(reads)));
+    });
+
+    test('an Ultra returning Local tracks keeps Minstrel in control after reconnect, resume and shuffle', () async {
+      final saved = List.generate(23, (i) => entry(i + 1));
+      final first = await connect(followExternal: false);
+      await first.playQueue(saved);
+      for (final track in tracksById.values) {
+        track.getElement('Source')!.innerText = 'Local';
+      }
+      list.calls.clear();
+      final q = await connect(followExternal: false, pollInterval: const Duration(milliseconds: 10)) as RendererHeldQueue;
+      expect(await q.attach(saved.reversed.toList()), isFalse);
+      expect(await q.attach(saved), isTrue);
+      expect(q.queue, saved);
+      expect(q.current.state, TransportState.playing);
+      expect(q.current.position, const Duration(seconds: 10));
+      expect(list.calls, everyElement(isIn(reads)));
+
+      Future<void> pauseAndResume() async {
+        list.calls.clear();
+        list.state = 'Paused';
+        await q.status.firstWhere((s) => s.state == TransportState.paused).timeout(const Duration(seconds: 2));
+        list.state = 'Playing';
+        final resumed = await q.status.firstWhere((s) => s.detached || s.state == TransportState.playing)
+            .timeout(const Duration(seconds: 2));
+        expect(resumed.detached, isFalse);
+        expect(resumed.index, list.ids.indexOf(list.current));
+        expect(list.calls, everyElement(isIn(reads)));
+        expect(list.calls.where((name) => name == 'BrowseQueue'), hasLength(1));
+      }
+
+      await pauseAndResume();
+      await q.setShuffle(true);
+      expect(q.queue.first, same(saved.first));
+      await pauseAndResume();
+      await q.setShuffle(false);
+      expect(q.queue, saved);
+      await q.move(3, 1);
+      await pauseAndResume();
+      for (final (i, track) in [saved[3], saved[1], saved[2]].indexed) {
+        list.finishTrack();
+        final next = await q.status.firstWhere((s) => s.detached || s.index == i + 1).timeout(const Duration(seconds: 2));
+        expect(next.detached, isFalse);
+        expect(next.state, TransportState.playing);
+        expect(q.queue[next.index], same(track));
+      }
+    });
+
+    test('an upload and a slow transition cannot displace the current Minstrel queue', () async {
+      final q = await connect(followExternal: false, pollInterval: const Duration(milliseconds: 10));
+      await q.playQueue([entry(1)]);
+      await q.status.firstWhere((s) => s.state == TransportState.playing);
+      final seen = <RendererStatus>[];
+      final sub = q.status.listen(seen.add);
+      addTearDown(sub.cancel);
+      slowUpload = true;
+      final album = [entry(2), entry(3)];
+      await q.playQueue(album);
+      final uri = list.uris[list.current]!;
+      list.state = 'TRANSITIONING';
+      list.uris[list.current] = '';
+      final retry = await connect(followExternal: false);
+      await expectLater(retry.attach(album), throwsFormatException);
+      await settle();
+      expect(seen.where((s) => s.detached), isEmpty);
+      list.uris[list.current] = uri;
+      list.state = 'Playing';
+      final active = await q.status.firstWhere((s) => s.state == TransportState.playing).timeout(const Duration(seconds: 2));
+      expect(active.position, const Duration(seconds: 10));
+      expect(q.queue, album);
     });
 
     for (final change in ['different URL', 'missing URL', 'same album in WiiM Home']) {
