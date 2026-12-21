@@ -49,6 +49,7 @@ abstract class Output {
 
 class OutputState {
   final bool playing;
+  final bool paused;
   final bool buffering;
   final bool completed;
 
@@ -61,6 +62,7 @@ class OutputState {
 
   const OutputState({
     this.playing = false,
+    this.paused = false,
     this.buffering = false,
     this.completed = false,
     this.detachedIndex,

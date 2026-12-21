@@ -37,6 +37,7 @@ class LocalOutput implements Output {
         }
         return OutputState(
           playing: ps.playing && !completed,
+          paused: !ps.playing && ps.processingState == ProcessingState.ready && !completed,
           buffering: !completed && (ps.processingState == ProcessingState.loading ||
               ps.processingState == ProcessingState.buffering ||
               (ps.processingState == ProcessingState.idle && ps.playing && _canRecover)),

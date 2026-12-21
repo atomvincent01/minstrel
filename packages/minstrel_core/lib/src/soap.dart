@@ -43,16 +43,21 @@ class SoapClient {
 
   /// Fetch an SCPD. Only a transport failure can warrant a fresh connection.
   Future<http.Response> serviceDescription(Uri scpdUrl, {bool retryOnDisconnect = false}) {
+    // A WiiM Ultra can close the socket after serving its description.
+    // Do not reuse it for the first queue write, which cannot be retried.
+    Future<http.Response> read(http.Client client, Duration within) =>
+        client.get(scpdUrl, headers: const {'Connection': 'close'}).timeout(within);
+
     Future<http.Response> retry(Duration remaining) async {
       // A pooled connection can be stale even with a Connection: close header.
       final fresh = http.Client();
       try {
-        return await fresh.get(scpdUrl).timeout(remaining);
+        return await read(fresh, remaining);
       } finally {
         fresh.close();
       }
     }
-    return _request((within) => _http.get(scpdUrl).timeout(within), retryOnDisconnect ? retry : null);
+    return _request((within) => read(_http, within), retryOnDisconnect ? retry : null);
   }
 
   /// Action names from a service description. Argument and state-variable

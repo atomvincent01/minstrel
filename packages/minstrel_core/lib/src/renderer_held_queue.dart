@@ -536,7 +536,15 @@ class RendererHeldQueue implements RendererQueue {
   }
 
   @override
-  Future<void> pause() => backend.pause();
+  Future<void> pause() async {
+    final moves = _moves;
+    await backend.pause();
+    // A skip just after Pause must not start audio before the next poll.
+    if (_moves != moves || _last.detached || _last.state != TransportState.playing) return;
+    _moves++; // Discard a playing poll already in flight.
+    _lastState = TransportState.paused;
+    _emit(_last.copyWith(state: _lastState));
+  }
   @override
   Future<void> stop() {
     _stopped = true;

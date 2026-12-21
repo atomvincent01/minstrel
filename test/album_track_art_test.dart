@@ -82,7 +82,8 @@ class _Player extends LibraryTestPlayer {
   bool failSeek = false;
 
   @override
-  Future<void> seek(Duration position) async {
+  Future<void> seek(Duration position, {bool fromPlayer = false}) async {
+    expect(fromPlayer, isTrue);
     sought = position;
     if (failSeek) throw StateError('Seek unavailable');
   }
@@ -1288,8 +1289,12 @@ void main() {
   testWidgets('both players keep Minstrel’s last track when another app takes over the WiiM', (tester) async {
     reduceMotion(tester);
     final player = services.player;
+    final modes = services.shuffleAndRepeat;
+    final previous = modes.value;
+    await modes.setEnabled(true);
     final speaker = RendererOutput(_Speaker());
     addTearDown(() async {
+      await modes.setEnabled(previous);
       player.lastPlayedOnRenderer = false;
       player.outputListenable.value = player.localOutput;
       player.loadTracks(const []);
@@ -1327,7 +1332,26 @@ void main() {
       expect(tester.widget<CoverArt>(find.byType(CoverArt)).uri, item.artUri);
       expect(find.text('FLAC 24/96'), findsOneWidget);
       expect(find.text('0:42'), findsOneWidget);
-      expect(tester.widget<Slider>(slider).onChanged, isNull);
+      expect(tester.widget<Slider>(slider).onChanged, isNotNull);
+      if (full) {
+        for (final size in const [Size(390, 844), Size(1194, 834)]) {
+          await tester.binding.setSurfaceSize(size);
+          await tester.pumpAndSettle();
+          expect(tester.getCenter(find.byTooltip('Play')).dx, closeTo(size.width / 2, 1));
+          expect(find.byIcon(Icons.shuffle), findsOneWidget);
+          expect(find.byIcon(Icons.repeat), findsOneWidget);
+        }
+        player.sought = null;
+        await tester.tap(slider);
+        await tester.pump();
+        expect(player.sought!.inSeconds, closeTo(210, 1));
+        await reportPosition(tester, player.sought!, elapsed: '3:30');
+        await modes.setEnabled(false);
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.shuffle), findsNothing);
+        expect(find.byIcon(Icons.repeat), findsNothing);
+        expect(tester.getCenter(find.byTooltip('Play')).dx, closeTo(1194 / 2, 1));
+      }
       expect(find.byType(PlaybackVolume), findsNothing);
       expect(find.byTooltip('Previous track'), findsOneWidget);
       expect(find.byTooltip('Next track'), findsOneWidget);

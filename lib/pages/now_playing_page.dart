@@ -250,7 +250,7 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
     // A renderer that ignores Seek must not freeze the display indefinitely.
     final pending = _pending = Timer(const Duration(seconds: 5), _resumeUpdates);
     try {
-      await _player.seek(target);
+      await _player.seek(target, fromPlayer: true);
     } catch (error) {
       if (!mounted || _pending != pending) return;
       _resumeUpdates();
@@ -270,9 +270,7 @@ class _PlaybackProgressState extends State<PlaybackProgress> {
         _clearPending();
         _dragging = true;
       },
-      onChanged: max == 0 || _player.lastPlayedOnRenderer
-          ? null
-          : (v) => setState(() => _position = Duration(milliseconds: v.round())),
+      onChanged: max == 0 ? null : (v) => setState(() => _position = Duration(milliseconds: v.round())),
       onChangeEnd: _seek,
     );
     // Tabular digits stop 1 and 8 from moving the colons or the slider.
@@ -348,9 +346,7 @@ class PlaybackControls extends StatelessWidget {
             onPressed: player.skipToNext,
           ),
         ];
-        if (compact || lastPlayed) {
-          return Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: buttons);
-        }
+        if (compact) return Row(mainAxisSize: MainAxisSize.min, children: buttons);
         return ValueListenableBuilder<bool>(
           valueListenable: AppServices.instance.shuffleAndRepeat,
           builder: (context, offered, _) => Row(

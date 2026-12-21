@@ -23,7 +23,8 @@ import 'library_fixtures.dart';
 class _Output extends Fake implements Output {
   @override
   final String id;
-  _Output(this.id);
+  _Output(this.id, {this.updates});
+  final StreamController<OutputState>? updates;
 
   @override
   bool get isLocal => id == 'local';
@@ -32,7 +33,7 @@ class _Output extends Fake implements Output {
   @override
   OutputState state = OutputState.idle;
   @override
-  Stream<OutputState> get states => const Stream.empty();
+  Stream<OutputState> get states => updates?.stream ?? const Stream.empty();
   @override
   Future<List<ProtocolInfo>> sinks() async => ProtocolInfo.parseList('http-get:*:audio/flac:*');
   @override
@@ -43,7 +44,7 @@ class _Output extends Fake implements Output {
   }
   @override
   Future<void> skipTo(int index) async {
-    state = OutputState(index: index, playing: !isLocal || state.playing);
+    report(OutputState(index: index, playing: !isLocal || state.playing, paused: isLocal && state.paused));
   }
 
   int stops = 0;
@@ -56,11 +57,14 @@ class _Output extends Fake implements Output {
   @override
   Future<void> play() async {
     plays++;
-    state = OutputState(index: state.index, playing: true, position: state.position);
+    report(OutputState(index: state.index, playing: true, position: state.position));
   }
-  void report(OutputState next) => state = next;
+  void report(OutputState next) {
+    state = next;
+    updates?.add(next);
+  }
   @override
-  Future<void> pause() async => report(OutputState(index: state.index, position: state.position));
+  Future<void> pause() async => report(OutputState(index: state.index, paused: true, position: state.position));
 
   @override
   Future<void> stop() async {
@@ -94,23 +98,12 @@ class _Session extends Fake implements KeepAlive {
 }
 
 class _Phone extends _Output implements LocalOutput {
-  _Phone({this.updates}) : super('local');
-
-  final StreamController<OutputState>? updates;
+  _Phone({super.updates}) : super('local');
   bool resumeCancelled = false;
   @override
   void cancelAutoResume() => resumeCancelled = true;
   @override
-  Stream<OutputState> get states => updates?.stream ?? super.states;
-
-  @override
   Future<List<QueueEntry>?> attach(List<QueueEntry> saved) async => null;
-
-  @override
-  void report(OutputState next) {
-    super.report(next);
-    updates?.add(state);
-  }
 }
 
 UpnpDevice _description(String id, String address) => UpnpDevice.parseAll(
@@ -138,6 +131,45 @@ class _Device extends Fake implements MediaRenderer {
   _Device(this.strategy, [this.udn = 'renderer']);
 }
 
+// Exercise the real renderer session, including its initial zero and
+// the interval between accepting a seek and reporting the new position.
+class _PollingWiiM extends _Device implements BatchPlaylistBackend {
+  _PollingWiiM() : super(QueueStrategy.wiim);
+  final seeks = <Duration>[];
+  Duration position = Duration.zero;
+  TransportState transportState = TransportState.playing;
+  final jumps = <int>[];
+  int currentId = 1;
+
+  @override
+  Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1),
+      bool followExternalWiiM = true}) async => RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100));
+  @override
+  bool get followExternal => false;
+  @override
+  Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false}) async {}
+  @override
+  Future<List<int>> load(List<QueueEntry> entries, int startIndex, {void Function(WiiMHandoff)? onPlayRequested}) async {
+    currentId = startIndex + 1;
+    return List.generate(entries.length, (i) => i + 1);
+  }
+  @override
+  Future<PlaylistPoll> poll() async =>
+      PlaylistPoll(transportState, position, const Duration(minutes: 6), currentId: currentId);
+  @override
+  Future<bool> jump(int from, int to, int toId) async {
+    jumps.add(to);
+    currentId = toId;
+    position = Duration.zero;
+    transportState = TransportState.playing;
+    return true;
+  }
+  @override
+  Future<void> seek(Duration position) async => seeks.add(position);
+  @override
+  Future<void> pause() async => transportState = TransportState.paused;
+}
+
 class _Registry extends Fake implements DeviceRegistry {
   final updates = StreamController<void>.broadcast();
   final refreshing = Completer<void>();
@@ -158,9 +190,9 @@ class _Registry extends Fake implements DeviceRegistry {
 }
 
 class _Renderer extends _Output implements RendererOutput {
-  _Renderer({String id = 'renderer', QueueStrategy strategy = QueueStrategy.wiim, this.states = const Stream.empty(),
-      this.unreachable = false, this.stoppedQueue = false})
-      : renderer = _Device(strategy, id), super(id);
+  _Renderer({String id = 'renderer', QueueStrategy strategy = QueueStrategy.wiim, Stream<OutputState>? states,
+      StreamController<OutputState>? updates, this.unreachable = false, this.stoppedQueue = false})
+      : renderer = _Device(strategy, id), states = states ?? updates?.stream ?? const Stream.empty(), super(id, updates: updates);
 
   final bool unreachable;
   final bool stoppedQueue;
@@ -183,6 +215,12 @@ class _Renderer extends _Output implements RendererOutput {
   List<QueueEntry>? Function()? onRecheck;
   final seeks = <Duration>[];
   Exception? seekError;
+
+  @override
+  Future<void> playSelection(int index, Duration position) async {
+    await skipTo(index);
+    if (position > Duration.zero) await seek(position);
+  }
 
   @override
   Future<void> probe() async {
@@ -679,22 +717,63 @@ void main() {
   }
 
   for (final remote in [false, true]) {
-    test('a middle start allows Previous and Next on the ${remote ? 'renderer' : 'phone'}', () async {
-      if (remote) await player.switchOutput(_Renderer()..answer.complete(null));
+    test('paused skips wait for Play on the ${remote ? 'renderer' : 'phone'}', () async {
+      final updates = StreamController<OutputState>.broadcast(sync: true);
+      addTearDown(updates.close);
+      createPlayer(updates: remote ? null : updates);
+      if (remote) await player.switchOutput(_Renderer(updates: updates)..answer.complete(null));
       final tracks = didl([track('1', 'First'), track('2', 'Second'), track('3', 'Third')]).cast<DidlItem>();
       await player.playItems(tracks, 1);
       expect(player.queue.value.map((t) => t.title), ['First', 'Second', 'Third']);
       expect(player.output.state.index, 1);
-      (player.output as _Output).report(const OutputState(index: 1, position: Duration(seconds: 42)));
+      final out = player.output as _Output;
+      void pausedAt(Duration position) {
+        final state = OutputState(index: 1, paused: true, position: position);
+        out.report(state);
+      }
+
+      void expectPaused(int index) {
+        expect(player.snapshot().index, index);
+        expect(player.snapshot().position, Duration.zero);
+        expect(player.mediaItem.value!.title, tracks[index].title);
+        expect(player.playbackState.value.queueIndex, index);
+        expect(player.playbackState.value.playing, isFalse);
+        expect(player.playbackState.value.updatePosition, Duration.zero);
+        expect(player.playbackState.value.controls, contains(MediaControl.play));
+        expect(out.plays, 0);
+        if (remote) expect(out.state.index, 1);
+      }
+
+      pausedAt(const Duration(milliseconds: 3001));
       await player.skipToPrevious();
-      expect(player.output.state.index, 0);
-      expect(player.output.state.playing, isTrue);
-      await player.pause();
+      expectPaused(1);
+      await player.skipToPrevious();
+      expectPaused(0);
       await player.skipToNext();
-      expect(player.output.state.index, 1);
-      expect(player.output.state.playing, isTrue);
+      expectPaused(1);
       await player.skipToNext();
-      expect(player.output.state.index, 2);
+      expectPaused(2);
+      await player.play();
+      expect(out.state.index, 2);
+      expect(out.state.playing, isTrue);
+      pausedAt(const Duration(seconds: 3));
+      await player.skipToPrevious();
+      expect(player.snapshot().index, 0);
+      expect(out.state.playing, isFalse);
+    });
+
+    test('a stopped ${remote ? 'renderer' : 'phone'} still starts on Previous and Next', () async {
+      if (remote) await player.switchOutput(_Renderer()..answer.complete(null));
+      await player.playItems(items, 1);
+      final out = player.output as _Output;
+      await player.stop();
+      await player.skipToPrevious();
+      expect(out.state.index, 0);
+      expect(out.state.playing, isTrue);
+      await player.stop();
+      await player.skipToNext();
+      expect(out.state.index, 1);
+      expect(out.state.playing, isTrue);
     });
   }
 
@@ -943,6 +1022,79 @@ void main() {
     }
   });
 
+  test('only playback of our own queue supersedes a paused selection', () async {
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    const paused = OutputState(index: 0, paused: true, position: Duration(seconds: 42));
+    final wiim = _Renderer(updates: updates)..state = paused..answer.complete(nativeQueue);
+    await restoreWiiM(wiim);
+    await player.skipToNext();
+    wiim.report(paused);
+    expect(player.mediaItem.value!.title, 'Phone');
+    expect(player.positions.value, Duration.zero);
+    expect(player.snapshot().awaitingPlay, isTrue);
+    expectNoTransfer(wiim);
+    wiim.report(const OutputState(index: 0, playing: true, position: Duration(seconds: 43)));
+    expect(player.mediaItem.value!.title, 'WiiM');
+    expect(player.positions.value.inSeconds, 43);
+    expect(player.playbackState.value.playing, isTrue);
+    expect(player.snapshot().awaitingPlay, isFalse);
+    wiim.report(paused);
+    await player.skipToNext();
+    wiim.report(const OutputState(index: 0, paused: true, position: Duration(seconds: 69)));
+    expect(player.mediaItem.value!.title, 'WiiM');
+    expect(player.positions.value.inSeconds, 69);
+    wiim.report(paused);
+    await player.skipToNext();
+    wiim.report(const OutputState(detachedIndex: 0, position: Duration(seconds: 42)));
+    expect(player.lastPlayedOnRenderer, isTrue);
+    expect(player.snapshot().entries, nativeQueue);
+    expect(player.positions.value.inSeconds, 42);
+    expectNoTransfer(wiim);
+  });
+
+  test('resuming a WiiM queue never publishes the temporary start of the track', () async {
+    final device = _PollingWiiM();
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    final states = <OutputState>[];
+    final sub = out.states.where((s) => s.index >= 0).listen(states.add);
+    addTearDown(sub.cancel);
+    const saved = Duration(minutes: 2, seconds: 39, milliseconds: 300);
+    await out.load(nativeQueue, 1, position: saved);
+    expect(device.seeks, [saved]);
+    await out.states.skip(1).first;
+    expect(states.first.buffering, isTrue);
+    expect(states.any((s) => s.playing), isTrue);
+    expect(states.map((s) => s.position), everyElement(saved));
+    device.position = const Duration(seconds: 159);
+    await out.states.skip(1).first;
+    expect(out.state.position, saved);
+    device.position = const Duration(seconds: 160);
+    await out.states.firstWhere((s) => s.position == device.position);
+    await out.pause();
+    expect(out.state.paused, isTrue);
+    await out.playSelection(0, Duration.zero);
+    final next = await out.states.firstWhere((s) => s.playing && s.index == 0);
+    expect(device.jumps, [0]);
+    expect(next.position, Duration.zero);
+  });
+
+  test('a new seek, another track or an ignored WiiM seek releases the saved position', () async {
+    final device = _PollingWiiM();
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    const saved = Duration(minutes: 2);
+    for (final change in ['seek', 'track', 'timeout']) {
+      await out.load(nativeQueue, 0, position: saved);
+      expect(out.state.position, saved);
+      if (change == 'seek') await out.seek(Duration.zero);
+      if (change == 'track') device.currentId = 2;
+      final released = await out.states.firstWhere((s) => s.position == Duration.zero);
+      expect(released.index, change == 'track' ? 1 : 0, reason: change);
+    }
+  });
+
   test('a WiiM takeover freezes the last track, retires system controls and waits for Play after restart', () async {
     final session = _Session();
     createPlayer(keepAlive: session);
@@ -997,11 +1149,25 @@ void main() {
     expect(player.mediaItem.value!.title, original.title);
     expect(player.mediaItem.value!.artUri, original.artUri);
     expect(player.mediaItem.value!.extras!['format'], original.extras!['format']);
+    expect(player.positions.value, position);
+    await player.offerModes(true);
+    await player.toggleShuffle();
+    await player.cycleRepeat();
+    expect(player.shuffled, isTrue);
+    expect(player.repeat, QueueRepeat.all);
+    expect(player.mediaItem.value!.title, original.title);
+    expect(player.positions.value, position);
+    await player.toggleShuffle();
+    const chosen = Duration(minutes: 2, seconds: 39);
+    await player.seek(chosen, fromPlayer: true);
+    expect(player.positions.value, chosen);
+    expect(player.snapshot().position, chosen);
+    expectNoTransfer(next);
     await player.play();
     expect(next.loads, 1);
     expect(next.uploaded!.map((e) => e.item.title), ['WiiM', 'Phone']);
     expect(next.state.index, 1);
-    expect(next.state.position, position);
+    expect(next.state.position, chosen);
     expect(player.lastPlayedOnRenderer, isFalse);
     expect(player.snapshot().awaitingPlay, isFalse);
   });
