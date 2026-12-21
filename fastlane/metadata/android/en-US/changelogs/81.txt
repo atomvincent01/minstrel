@@ -1,0 +1,1 @@
+WiiM: when WiiM Home or a streaming app takes over the player, Minstrel keeps its own track, cover and position as "Last played in Minstrel". Play brings its queue back.
