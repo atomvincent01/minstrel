@@ -999,6 +999,8 @@ class AudioService {
   ///
   /// If supplied, [artworkFile] handles remote artwork instead, including
   /// preloads. Return a local file path or null to show only the metadata.
+  /// [cachedArtworkFile] can supply an existing file for the first update
+  /// while [artworkFile] checks whether the artwork has changed.
   /// [queueArtwork] can provide content URIs for Android Auto's system queue
   /// while the app keeps the original artwork URIs.
   ///
@@ -1010,6 +1012,7 @@ class AudioService {
     AudioServiceConfig? config,
     BaseCacheManager? cacheManager,
     Future<String?> Function(Uri)? artworkFile,
+    Future<String?> Function(Uri)? cachedArtworkFile,
     Uri? Function(Uri?)? queueArtwork,
   }) async {
     assert(_getCacheManager == null);
@@ -1028,7 +1031,7 @@ class AudioService {
     _handler = handler;
     callbacks.setHandler(handler);
 
-    _observeMediaItem();
+    _observeMediaItem(cachedArtworkFile);
     _observeAndroidPlaybackInfo();
     _observeQueue(queueArtwork);
     _observePlaybackState();
@@ -1036,7 +1039,7 @@ class AudioService {
     return handler;
   }
 
-  static Future<void> _observeMediaItem() async {
+  static Future<void> _observeMediaItem(Future<String?> Function(Uri)? cachedArtworkFile) async {
     Object? artFetchOperationId;
     _handler.mediaItem.listen((mediaItem) async {
       if (mediaItem == null) {
@@ -1083,10 +1086,17 @@ class AudioService {
             // If we successfully downloaded the art call to platform.
             sendToPlatform(filePath).catchError(_asyncError.add);
           } else {
-            // We haven't fetched the art yet, so show the metadata now, and again
-            // after we load the art.
+            // Minstrel: don't clear a cached cover on every metadata update,
+            // e.g. when the renderer reports the duration after starting.
+            String? cached;
             try {
-              await sendToPlatform(null);
+              if (cachedArtworkFile != null) cached = await cachedArtworkFile(artUri);
+            } catch (e) {
+              _asyncError.add(e);
+            }
+            if (operationId != artFetchOperationId) return;
+            try {
+              await sendToPlatform(cached);
             } catch (e) {
               _asyncError.add(e);
               return;
@@ -1100,7 +1110,7 @@ class AudioService {
               return;
             }
             // If we successfully downloaded the art, call to platform.
-            if (loadedFilePath != null) {
+            if (loadedFilePath != null && loadedFilePath != cached) {
               sendToPlatform(loadedFilePath).catchError(_asyncError.add);
             }
           }

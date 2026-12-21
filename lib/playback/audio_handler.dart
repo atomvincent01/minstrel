@@ -33,7 +33,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// iOS only: keeps the lock screen controls and the app running while a
   /// renderer plays.
-  final KeepAlive? _keepAlive = Platform.isIOS ? KeepAlive() : null;
+  final KeepAlive? _keepAlive;
 
   List<QueueEntry> _entries = const [];
   QualityPreference preference = QualityPreference.best;
@@ -98,8 +98,21 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   DateTime _savedAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _savedIndex = -1;
 
-  MinstrelAudioHandler({LocalOutput? localOutput}) : localOutput = localOutput ?? LocalOutput() {
+  MinstrelAudioHandler({LocalOutput? localOutput, KeepAlive? keepAlive})
+      : localOutput = localOutput ?? LocalOutput(),
+        _keepAlive = keepAlive ?? (Platform.isIOS ? KeepAlive() : null) {
     _listen();
+  }
+
+  /// iOS can miss artwork published before the audio session became active.
+  /// Offer the current cover again on lock/unlock, without reloading the queue.
+  void refreshNowPlaying() {
+    if (_keepAlive == null || _carConnected || !_loaded) return;
+    if (_output case RendererOutput out) {
+      if (out.connectionLost.value || !_keepAlive.playing) return;
+    }
+    final item = mediaItem.value;
+    if (item?.artUri != null) mediaItem.add(item);
   }
 
   QueueRepeat _repeat = QueueRepeat.off;
@@ -1150,10 +1163,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   void _publish(OutputState s, {int? at, bool refreshItem = false}) {
     final out = _output;
     final active = s.playing || s.buffering;
-    _keepAlive?.update(
-      active: out is RendererOutput && s.error == null && s.index >= 0,
-      playing: active,
-    );
+    final remote = _keepAlive != null && out is RendererOutput && s.error == null && s.index >= 0;
+    _keepAlive?.update(active: remote, playing: active);
     final index = at ?? _shownIndex ?? (s.index >= 0 ? s.index : _pendingIndex);
     final settled = at == null && _shownIndex == null && s.index >= 0;
     if (settled) _reshuffleIfRoundAgain(index);
@@ -1206,6 +1217,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
         if (!_carConnected && onExit != null) _close,
       ],
       systemActions: {
+        // iOS can ask for either command or the headset toggle while it
+        // switches from the local audio session to the renderer's state.
+        if (remote && hasItem) ...[MediaAction.play, MediaAction.pause, MediaAction.playPause],
         MediaAction.seek,
         MediaAction.skipToQueueItem,
         MediaAction.playFromMediaId,
@@ -1243,7 +1257,13 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // the last state while playing. And a head unit redraws its queue on
     // every state it is sent, throwing the driver's scroll back each time,
     // several times a second, so the queue could not be scrolled at all.
-    if (sent == null || !onlyTimePassed(sent, next)) playbackState.add(next);
+    //
+    // A renderer can report Play before iOS starts the silent player.
+    // Keep Now Playing in step once per advancing second, without
+    // polling again or refreshing the car queue on position ticks.
+    final sync = remote && hasItem && !_carConnected && s.playing && _keepAlive.playing &&
+        !out.connectionLost.value && sent != null && position.inSeconds > sent.updatePosition.inSeconds;
+    if (sync || sent == null || !onlyTimePassed(sent, next)) playbackState.add(next);
   }
 
   static final _shuffleOff =

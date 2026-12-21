@@ -279,6 +279,17 @@ class CacheStore extends ChangeNotifier {
   /// The indexed file for native playback controls after the cover is loaded.
   String? artworkPath(Uri uri) => _artwork[artworkKeyFor(uri)]?.pathIn(dir);
 
+  /// For the first Now Playing update, before readArtwork checks the bytes.
+  /// A missing or truncated file can be repaired under the same name.
+  Future<String?> cachedArtworkPath(Uri uri) async {
+    final key = artworkKeyFor(uri);
+    final art = _artwork[key];
+    if (art == null) return null;
+    final path = art.pathIn(dir);
+    final stat = await FileStat.stat(path);
+    return stat.size == art.bytes && _artwork[key] == art ? path : null;
+  }
+
   /// Only link a new URI after verifying the indexed file against its HEAD.
   Future<Uint8List?> reuseArtwork(Uri uri, Digest fingerprint, {required int lifetime,
       String? tag, String? modified, String? digest}) => _edit(() async {

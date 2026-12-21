@@ -264,6 +264,7 @@ class AppServices with AppPreferences {
     await session.configure(const AudioSessionConfiguration.music());
     final player = await AudioService.init(
       builder: () => MinstrelAudioHandler(localOutput: LocalOutput(session: session)),
+      cachedArtworkFile: (uri) async => await artworkCache.store?.cachedArtworkPath(uri),
       artworkFile: artworkFile,
       queueArtwork: Platform.isAndroid ? carArt : null,
       config: const AudioServiceConfig(
@@ -306,6 +307,7 @@ class AppServices with AppPreferences {
     player.relay = instance.relay;
     // Coming back to the app may mean a new network: home Wi-Fi, cellular.
     AppLifecycleListener(onResume: () async {
+      player.refreshNowPlaying();
       // iOS may have taken back the sockets while the app was suspended.
       unawaited(Platform.isIOS ? instance.registry.reopen() : instance.registry.refresh());
       instance.rendererRecovery.resumed();
@@ -658,7 +660,10 @@ class AppServices with AppPreferences {
       };
     }
     // Install the lifecycle hooks after reading, so startup cannot overwrite the saved queue.
-    AppLifecycleListener(onHide: player.saveNow, onDetach: player.saveNow);
+    AppLifecycleListener(onHide: () {
+      player.refreshNowPlaying();
+      player.saveNow();
+    }, onDetach: player.saveNow);
     return snapshot == null ? null : _rehomed(snapshot);
   }
 

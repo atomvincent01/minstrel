@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:audio_service/audio_service.dart' show AudioService, BaseAudioHandler, MediaItem;
+import 'package:audio_service_platform_interface/audio_service_platform_interface.dart' show AudioServicePlatform;
+import 'package:audio_service_platform_interface/method_channel_audio_service.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -269,7 +272,7 @@ void main() {
       expect((await http.get(shortcut)).bodyBytes, response.bodyBytes);
       expect(requests, [uri.path]);
       final file = await images().single;
-      expect(await playing, file.path);
+      expect(await FileSystemEntity.identical((await playing)!, file.path), isTrue);
       expect(methods, ['GET']);
 
       await restart(proxy: proxy);
@@ -277,7 +280,7 @@ void main() {
       final again = artworkCache.carUrl(moved)!;
       replies[uri.path] = [503];
       expect((await http.get(again)).bodyBytes, response.bodyBytes);
-      expect(await AppServices.artworkFile(moved), file.path);
+      expect(await FileSystemEntity.identical((await AppServices.artworkFile(moved))!, file.path), isTrue);
       expect(methods, ['GET']);
       await store.clear();
       expect((await http.get(again)).statusCode, 404);
@@ -287,6 +290,59 @@ void main() {
       expect(fresh, isNot(again));
       replies.remove(uri.path);
       expect((await http.get(fresh)).statusCode, 200);
+      expect(methods, ['GET', 'GET']);
+    });
+
+    test('Now Playing sends a cache hit with the first update and never blanks it for a duration change', () async {
+      // The desktop test host otherwise uses NoOpAudioService.
+      final previous = AudioServicePlatform.instance;
+      final platform = MethodChannelAudioService();
+      AudioServicePlatform.instance = platform;
+      const client = MethodChannel('com.ryanheise.audio_service.client.methods');
+      final handler = platform.handlerChannel;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final sent = <String?>[];
+      messenger.setMockMethodCallHandler(client, (_) async => null);
+      messenger.setMockMethodCallHandler(handler, (call) async {
+        if (call.method == 'setMediaItem') {
+          final item = call.arguments['mediaItem'] as Map;
+          sent.add(item['extras']?['artCacheFile'] as String?);
+        }
+        return null;
+      });
+      addTearDown(() {
+        AudioServicePlatform.instance = previous;
+        handler.setMethodCallHandler(null);
+        messenger.setMockMethodCallHandler(client, null);
+        messenger.setMockMethodCallHandler(handler, null);
+      });
+
+      final uri = url('/track');
+      final path = await AppServices.artworkFile(uri);
+      expect(path, isNotNull);
+      final checked = StreamController<void>.broadcast();
+      addTearDown(checked.close);
+      final player = await AudioService.init(
+        builder: BaseAudioHandler.new,
+        cachedArtworkFile: store.cachedArtworkPath,
+        artworkFile: (uri) => AppServices.artworkFile(uri).whenComplete(() => checked.add(null)),
+      );
+      Future<void> publish(MediaItem item) async {
+        final done = checked.stream.first;
+        player.mediaItem.add(item);
+        await done;
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      final track = MediaItem(id: 'a', title: 'First', artUri: uri);
+      await publish(track);
+      await publish(track.copyWith(duration: const Duration(minutes: 6)));
+      expect(sent, [path, path]);
+      expect(methods, ['GET']);
+      final next = MediaItem(id: 'b', title: 'Second', artUri: url('/other'));
+      await publish(next);
+      expect(store.artworkPath(next.artUri!), isNotNull);
+      expect(sent, [path, path, null, store.artworkPath(next.artUri!)]);
       expect(methods, ['GET', 'GET']);
     });
 
@@ -552,7 +608,9 @@ void main() {
       expect(await file.exists(), isFalse);
       expect(await read(first), _png);
       await file.writeAsBytes([0]);
+      expect(await store.cachedArtworkPath(first), isNull);
       expect(await read(first), _png);
+      expect(await store.cachedArtworkPath(first), store.artworkPath(first));
       expect(requests, ['/first', '/last', '/first', '/first']);
       expect(await images().length, 1);
     });

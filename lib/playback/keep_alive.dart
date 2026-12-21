@@ -25,6 +25,10 @@ class KeepAlive {
 
   bool get running => _player != null;
 
+  /// The renderer can already be playing while the iOS session is starting,
+  /// or keep playing after another app has interrupted the session.
+  bool get playing => _ready && _player!.playing && _player!.processingState == ProcessingState.ready;
+
   /// [active]: a renderer queue is loaded. [playing]: it's playing (or
   /// buffering).
   void update({required bool active, required bool playing}) {
