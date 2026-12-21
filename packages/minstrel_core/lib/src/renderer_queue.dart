@@ -180,9 +180,9 @@ abstract interface class RendererQueue {
 }
 
 extension RendererStatusCopy on RendererStatus {
-  RendererStatus copyWith({int? index, Duration? position, bool? detached, bool? connectionLost}) =>
+  RendererStatus copyWith({TransportState? state, int? index, Duration? position, bool? detached, bool? connectionLost}) =>
       RendererStatus(
-        state: state,
+        state: state ?? this.state,
         index: index ?? this.index,
         position: position ?? this.position,
         duration: duration,

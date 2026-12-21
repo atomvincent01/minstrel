@@ -18,6 +18,17 @@ class RendererOutput implements Output {
   Timer? _tick;
   DateTime _statusAt = DateTime.now();
 
+  // WiiM starts the uploaded track at zero before it accepts Seek. Keep
+  // the saved position visible until the renderer reports it back.
+  ({QueueEntry entry, Duration position})? _resume;
+  Timer? _resumeTimeout;
+
+  void _cancelResume() {
+    _resumeTimeout?.cancel();
+    _resumeTimeout = null;
+    _resume = null;
+  }
+
   RendererOutput(this.renderer) {
     volumeOff.addListener(_volumeOffChanged);
     unawaited(readVolume());
@@ -110,18 +121,26 @@ class RendererOutput implements Output {
     if (s.connectionLost) return;
     if (s.detached && renderer.strategy == QueueStrategy.wiim) {
       // Drop our observers without stopping the new controller's playback.
+      final position = _resume?.position ?? s.position;
       unawaited(_releaseSession(stop: false));
-      _states.add(OutputState(detachedIndex: s.index, position: s.position));
+      _states.add(OutputState(detachedIndex: s.index, position: position));
       return;
     }
     _statusAt = DateTime.now();
-    final queueLength = _session?.queue.length ?? 0;
+    final queue = _session?.queue ?? const <QueueEntry>[];
+    if (_resume case final resume?) {
+      if (s.index < 0 || !identical(queue.elementAtOrNull(s.index), resume.entry) ||
+          s.position > resume.position || (s.state == TransportState.paused && s.position == resume.position)) {
+        _cancelResume();
+      }
+    }
     _states.add(OutputState(
       playing: s.state == TransportState.playing,
+      paused: s.state == TransportState.paused,
       buffering: s.state == TransportState.transitioning,
-      completed: s.state == TransportState.stopped && s.index == queueLength - 1,
+      completed: s.state == TransportState.stopped && s.index == queue.length - 1,
       index: s.detached ? -1 : s.index,
-      position: s.position,
+      position: _resume?.position ?? s.position,
       duration: s.duration,
       error: s.detached ? 'Another app is controlling ${renderer.name}' : null,
     ));
@@ -129,7 +148,7 @@ class RendererOutput implements Output {
 
   void _extrapolate() {
     final s = _states.value;
-    if (!s.playing) return;
+    if (!s.playing || _resume != null) return;
     final elapsed = DateTime.now().difference(_statusAt);
     if (elapsed > const Duration(seconds: 3)) return; // stale; wait for poll
     final p = _session!.current.position + elapsed;
@@ -151,28 +170,53 @@ class RendererOutput implements Output {
     final s = await _ensureSession();
     if (renderer.strategy == QueueStrategy.openHome) await _applyRepeat(s);
     try {
-      if (s is RendererHeldQueue) {
-        await s.playQueue(entries, startIndex: index, shuffle: s.nativeShuffle ? shuffle : null,
+      await _startAt(s, entries, index, position, () {
+        if (s is! RendererHeldQueue) return s.playQueue(entries, startIndex: index);
+        return s.playQueue(entries, startIndex: index, shuffle: s.nativeShuffle ? shuffle : null,
             onPlayRequested: handoffPosition == null ? null : (handoff) {
               handoffPosition();
               _pendingHandoff = handoff;
             });
-      } else {
-        await s.playQueue(entries, startIndex: index);
-      }
+      }, handoffPosition: handoffPosition);
     } on UpnpActionException catch (error) {
       if (error.action == 'PlayQueueWithIndex' && error.code != null) _pendingHandoff = null;
       rethrow;
     }
-    if (position > Duration.zero || handoffPosition != null) {
-      await _seekOncePlaying(s, entries[index], position, handoffPosition);
-    }
     if (!play) await s.pause();
+  }
+
+  /// Play the occurrence selected during pause without uploading the queue again.
+  Future<void> playSelection(int index, Duration position) async {
+    final s = _session;
+    if (s == null) return;
+    await _startAt(s, s.queue, index, position, () async {
+      await s.skipTo(index);
+      // AVTransport and PlayQueueWithIndex already start the requested track.
+      if (s is RendererHeldQueue && renderer.strategy != QueueStrategy.wiim && identical(s, _session)) {
+        await s.play();
+      }
+    });
+  }
+
+  Future<void> _startAt(RendererQueue s, List<QueueEntry> entries, int index, Duration position,
+      Future<void> Function() start, {Duration Function()? handoffPosition}) async {
+    _cancelResume();
+    if (handoffPosition == null && position <= Duration.zero) return start();
+    final entry = entries[index];
+    final resume = _resume = handoffPosition == null ? (entry: entry, position: position) : null;
+    try {
+      await start();
+      if (resume != null && _resume != resume) return;
+      await _seekOncePlaying(s, entry, position, handoffPosition);
+    } finally {
+      if (resume != null && _resume == resume && _resumeTimeout == null) _cancelResume();
+    }
   }
 
   /// Renderers such as the CXNv2 refuse Seek until the track has started,
   /// so a queue moved over mid-track would start from the beginning.
   Future<void> _seekOncePlaying(RendererQueue s, QueueEntry entry, Duration position, Duration Function()? handoffPosition) async {
+    final resume = _resume;
     bool playing(RendererStatus status) => handoffPosition == null
         ? status.state == TransportState.playing
         : s is RendererHeldQueue && s.isPlaying(entry);
@@ -180,8 +224,13 @@ class RendererOutput implements Output {
       if (!playing(s.current)) {
         await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
       }
+      if (resume != null && _resume != resume) return;
       final target = handoffPosition?.call() ?? position;
       if (target > Duration.zero) await s.seek(target);
+      if (resume != null && _resume == resume) {
+        // Give a stale poll time to catch up, but let an ignored seek expire.
+        _resumeTimeout = Timer(const Duration(seconds: 5), _cancelResume);
+      }
     } on TimeoutException {
       if (handoffPosition != null) rethrow;
     } on StateError {
@@ -265,9 +314,20 @@ class RendererOutput implements Output {
   @override
   Future<void> play() async => (await _ensureSession()).play();
   @override
-  Future<void> pause() async => _session?.pause();
+  Future<void> pause() async {
+    final s = _session;
+    if (s == null) return;
+    await s.pause();
+    // The status stream may deliver the acknowledgement after a skip.
+    if (identical(s, _session) && s.current.state == TransportState.paused && !state.paused) {
+      _onStatus(s.current);
+    }
+  }
   @override
-  Future<void> stop() async => _session?.stop();
+  Future<void> stop() async {
+    _cancelResume();
+    await _session?.stop();
+  }
   @override
   Future<void> clear() async {
     try {
@@ -279,6 +339,7 @@ class RendererOutput implements Output {
 
   Future<void> _releaseSession({required bool stop}) async {
     final s = _session;
+    _cancelResume();
     _session = null;
     _tick?.cancel();
     _tick = null;
@@ -292,9 +353,15 @@ class RendererOutput implements Output {
     }
   }
   @override
-  Future<void> seek(Duration position) async => _session?.seek(position);
+  Future<void> seek(Duration position) async {
+    _cancelResume();
+    await _session?.seek(position);
+  }
   @override
-  Future<void> skipTo(int index) async => _session?.skipTo(index);
+  Future<void> skipTo(int index) async {
+    _cancelResume();
+    await _session?.skipTo(index);
+  }
 
   /// Renderers whose volume control the user turned off, by UDN: their
   /// slider is hidden and the phone's buttons leave their volume alone.

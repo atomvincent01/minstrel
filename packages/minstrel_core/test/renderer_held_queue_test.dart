@@ -607,6 +607,7 @@ void main() {
         if (offline) throw TimeoutException('WiiM did not answer');
         if (req.method == 'GET') {
           expect(req.url, svc(service).scpdUrl);
+          expect(req.headers['connection'], 'close');
           if (missing) return http.Response('', 404);
           final names = incomplete ? actions.skip(1) : actions.where((a) => !legacy || a != 'GetQueueLoopMode');
           final xml = names.map((name) => '<action><name>$name</name></action>').join();

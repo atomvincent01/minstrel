@@ -289,7 +289,10 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   @override
   Future<void> play() => transport.play();
   @override
-  Future<void> pause() => transport.pause();
+  Future<void> pause() async {
+    await transport.pause();
+    _checkResume = true;
+  }
   @override
   Future<void> stop() => transport.stop();
   @override
