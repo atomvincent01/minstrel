@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:audio_service/audio_service.dart' show AudioProcessingState, AudioService;
+import 'package:audio_service/audio_service.dart' show AudioProcessingState, AudioService, MediaAction, MediaControl;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +9,7 @@ import 'package:http/http.dart' show ClientException;
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/playback/audio_handler.dart';
+import 'package:minstrel/playback/keep_alive.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/queue_file.dart';
@@ -57,6 +58,10 @@ class _Output extends Fake implements Output {
     plays++;
     state = OutputState(index: state.index, playing: true, position: state.position);
   }
+  void report(OutputState next) => state = next;
+  @override
+  Future<void> pause() async => report(OutputState(index: state.index, position: state.position));
+
   @override
   Future<void> stop() async {
     stops++;
@@ -77,6 +82,16 @@ class _Output extends Fake implements Output {
   }
 }
 
+class _Session extends Fake implements KeepAlive {
+  @override
+  bool playing = false;
+
+  @override
+  void update({required bool active, required bool playing}) {
+    if (!active || !playing) this.playing = false;
+  }
+}
+
 class _Phone extends _Output implements LocalOutput {
   _Phone({this.updates}) : super('local');
 
@@ -90,13 +105,11 @@ class _Phone extends _Output implements LocalOutput {
   @override
   Future<List<QueueEntry>?> attach(List<QueueEntry> saved) async => null;
 
+  @override
   void report(OutputState next) {
-    state = next;
+    super.report(next);
     updates?.add(state);
   }
-
-  @override
-  Future<void> pause() async => report(OutputState(index: state.index, position: state.position));
 }
 
 UpnpDevice _description(String id, String address) => UpnpDevice.parseAll(
@@ -211,9 +224,9 @@ void main() {
   late MinstrelAudioHandler player;
   late SharedPreferences prefs;
 
-  void createPlayer({StreamController<OutputState>? updates}) {
+  void createPlayer({StreamController<OutputState>? updates, KeepAlive? keepAlive}) {
     phone = _Phone(updates: updates);
-    player = MinstrelAudioHandler(localOutput: phone);
+    player = MinstrelAudioHandler(localOutput: phone, keepAlive: keepAlive);
   }
 
   setUp(() async {
@@ -329,6 +342,101 @@ void main() {
     await player.customAction('close');
     expect(wiim.stops, 1);
     expect(exits, 1);
+  });
+
+  testWidgets('iOS catches up after a WiiM starts early and keeps its controls in sync', (tester) async {
+    final session = _Session();
+    createPlayer(keepAlive: session);
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    final wiim = _Renderer(states: updates.stream)
+      ..state = const OutputState(index: 0, buffering: true)
+      ..answer.complete(nativeQueue);
+    await player.switchOutput(wiim);
+    expect(player.playbackState.value.speed, 0);
+    wiim.report(const OutputState(index: 0, playing: true));
+    updates.add(wiim.state);
+    final started = player.playbackState.value;
+    expect(started.controls[1], MediaControl.pause);
+    expect(started.systemActions, containsAll([MediaAction.play, MediaAction.pause, MediaAction.playPause]));
+
+    Future<void> advance([int milliseconds = 1000]) async {
+      final step = Duration(milliseconds: milliseconds);
+      await tester.pump(step);
+      wiim.report(OutputState(index: 0, playing: true, position: wiim.state.position + step));
+      updates.add(wiim.state);
+    }
+
+    await advance();
+    expect(player.playbackState.value, same(started));
+    session.playing = true;
+    await advance();
+    final synced = player.playbackState.value;
+    expect(synced.updatePosition, const Duration(seconds: 2));
+    expect(synced.speed, 1);
+    await advance(250);
+    expect(player.playbackState.value, same(synced));
+    await advance(750);
+    expect(player.playbackState.value.updatePosition, const Duration(seconds: 3));
+    player.refreshNowPlaying();
+    await advance();
+    expect(player.playbackState.value.updatePosition, const Duration(seconds: 4));
+    session.playing = false;
+    player.refreshNowPlaying();
+    await advance();
+    expect(player.playbackState.value.updatePosition, const Duration(seconds: 4));
+    session.playing = true;
+    await advance();
+    expect(player.playbackState.value.updatePosition, const Duration(seconds: 6));
+    expectNoTransfer(wiim);
+    await player.click();
+    expect(wiim.state.playing, isFalse);
+    updates.add(wiim.state);
+    expect(player.playbackState.value.controls[1], MediaControl.play);
+    await player.click();
+    expect(wiim.state.playing, isTrue);
+    expect(wiim.state.position, const Duration(seconds: 6));
+    updates.add(wiim.state);
+    session.playing = true;
+    for (var second = 7; second <= 37; second++) {
+      await advance();
+      expect(player.playbackState.value.updatePosition, Duration(seconds: second));
+      expect(player.playbackState.value.controls[1], MediaControl.pause);
+    }
+    player.carConnected = true;
+    await advance();
+    expect(player.playbackState.value.updatePosition, const Duration(seconds: 37));
+    wiim.report(const OutputState(index: 1, playing: true, duration: Duration(minutes: 4)));
+    updates.add(wiim.state);
+    expect(player.playbackState.value.updatePosition, Duration.zero);
+    expect(player.mediaItem.value?.title, nativeQueue[1].item.title);
+    expect(player.mediaItem.value?.artUri, nativeQueue[1].item.albumArt);
+    player.saveNow();
+  });
+
+  testWidgets('iOS offers the current cover again on lock without ticking the car or local queue', (tester) async {
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    createPlayer(updates: updates, keepAlive: _Session());
+    await player.playItems(items, 0);
+    phone.report(phone.state);
+    final state = player.playbackState.value;
+    expect(state.playing, isTrue);
+    expect(state.systemActions, isNot(contains(MediaAction.playPause)));
+    final covers = <Uri?>[];
+    final sub = player.mediaItem.listen((item) => covers.add(item?.artUri));
+    addTearDown(sub.cancel);
+    await tester.pump();
+    player.refreshNowPlaying();
+    await tester.pump();
+    expect(covers, [items.first.albumArt, items.first.albumArt]);
+    player.carConnected = true;
+    player.refreshNowPlaying();
+    await tester.pump();
+    expect(covers, hasLength(2));
+    expect(player.playbackState.value, same(state));
+    expect(phone.loads, 1);
+    player.saveNow();
   });
 
   test('selecting a queue row in the car brings a paused renderer queue to the phone', () async {

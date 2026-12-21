@@ -186,7 +186,7 @@ static NSMutableDictionary *nowPlayingInfo = nil;
             [self activateCommandCenter];
         }
         [self updateControls];
-        if (playing != oldPlaying ||
+        if (playing || oldPlaying ||
             speed.doubleValue != oldSpeed.doubleValue ||
             position.longLongValue != oldPosition.longLongValue) {
             [self updateNowPlayingInfo];
@@ -296,21 +296,30 @@ static NSMutableDictionary *nowPlayingInfo = nil;
     if (@available(iOS 10.0, macOS 10.12.2, *)) {
         updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyMediaType value:@(MPNowPlayingInfoMediaTypeAudio)];
     }
-    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyPlaybackRate value:(playing ? speed : [NSNumber numberWithDouble: 0.0])];
-    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyDefaultPlaybackRate value:(playing ? speed : [NSNumber numberWithDouble: 0.0])];
-    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyElapsedPlaybackTime value:[NSNumber numberWithDouble:([position doubleValue] / 1000)]];
-    MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-    // Minstrel: on iOS too, or the system infers the state from the audio
-    // session and the car can show paused while the app plays.
-    if (@available(iOS 13.0, macOS 10.12.2, *)) {
-        center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
+    // Minstrel: artwork can arrive well after the last playback state.
+    // Use its timestamp rather than restarting the clock at that position.
+    double rate = playing ? speed.doubleValue : 0;
+    double elapsed = position.doubleValue / 1000;
+    if (rate > 0) {
+        double age = [[NSDate date] timeIntervalSince1970] - updateTime.doubleValue / 1000;
+        elapsed += MAX(0, age) * rate;
+        double duration = [nowPlayingInfo[MPMediaItemPropertyPlaybackDuration] doubleValue];
+        if (duration > 0) elapsed = MIN(elapsed, duration);
     }
+    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyPlaybackRate value:@(rate)];
+    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyDefaultPlaybackRate value:(speed.doubleValue > 0 ? speed : @(1.0))];
+    updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyElapsedPlaybackTime value:@(elapsed)];
     if (@available(iOS 10.0, macOS 10.12.2, *)) {
         updated |= [self updateNowPlayingField:MPNowPlayingInfoPropertyIsLiveStream value:mediaItem[@"isLive"]];
     }
+    MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     if (updated) {
         //NSLog(@"### updating nowPlayingInfo");
         center.nowPlayingInfo = nowPlayingInfo;
+    }
+    // Assert the transport state after installing the matching timeline.
+    if (@available(iOS 13.0, macOS 10.12.2, *)) {
+        center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
     }
   
     // TODO: List of all unused "nowPlayingInfo" keys, we might want to use these at some point:
