@@ -88,12 +88,14 @@ class _Output extends Fake implements Output {
 }
 
 class _Session extends Fake implements KeepAlive {
+  bool requested = false;
   @override
   bool playing = false;
 
   @override
   void update({required bool active, required bool playing}) {
-    if (!active || !playing) this.playing = false;
+    requested = active && playing;
+    if (!requested) this.playing = false;
   }
 }
 
@@ -138,6 +140,7 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   final seeks = <Duration>[];
   Duration position = Duration.zero;
   TransportState transportState = TransportState.playing;
+  final pending = <PlaylistPoll>[];
   final jumps = <int>[];
   int currentId = 1;
 
@@ -154,8 +157,10 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
     return List.generate(entries.length, (i) => i + 1);
   }
   @override
-  Future<PlaylistPoll> poll() async =>
-      PlaylistPoll(transportState, position, const Duration(minutes: 6), currentId: currentId);
+  Future<PlaylistPoll> poll() async {
+    if (pending.isNotEmpty) return pending.removeAt(0);
+    return PlaylistPoll(transportState, position, const Duration(minutes: 6), currentId: currentId);
+  }
   @override
   Future<bool> jump(int from, int to, int toId) async {
     jumps.add(to);
@@ -1051,6 +1056,39 @@ void main() {
     expect(player.snapshot().entries, nativeQueue);
     expect(player.positions.value.inSeconds, 42);
     expectNoTransfer(wiim);
+  });
+
+  test('a WiiM track change keeps the iOS session and lock screen clock running', () async {
+    final session = _Session();
+    createPlayer(keepAlive: session);
+    final device = _PollingWiiM();
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    const limit = Duration(seconds: 2);
+    await out.load(nativeQueue, 0);
+    await out.states.firstWhere((s) => s.playing).timeout(limit);
+    await restoreWiiM(_Renderer(states: out.states)
+      ..state = out.state
+      ..answer.complete(nativeQueue));
+    expect(player.playbackState.value.playing, isTrue);
+    expect(session.requested, isTrue);
+    session.playing = true; // The simulated iOS player is now ready.
+    device.currentId = 2;
+    device.pending.addAll(const [
+      PlaylistPoll(TransportState.transitioning, Duration.zero, null, currentId: -1, trackConfirmed: false),
+      PlaylistPoll(TransportState.stopped, Duration.zero, null, currentId: 2),
+    ]);
+    final next = await player.playbackState.firstWhere((s) => s.queueIndex == 1).timeout(limit);
+    expect(session.playing, isTrue);
+    expect(player.mediaItem.value?.title, nativeQueue.last.item.title);
+    expect(next.controls[1], MediaControl.pause);
+    expect(next.updatePosition, Duration.zero);
+    device.position = const Duration(seconds: 1);
+    await player.playbackState.firstWhere((s) => s.updatePosition == device.position).timeout(limit);
+    device.transportState = TransportState.stopped;
+    final end = await player.playbackState.firstWhere((s) => !s.playing).timeout(limit);
+    expect(session.playing, isFalse);
+    expect(end.processingState, AudioProcessingState.completed);
   });
 
   test('resuming a WiiM queue never publishes the temporary start of the track', () async {
