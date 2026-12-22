@@ -1,6 +1,0 @@
-A cover already saved on the phone shows on the lock screen the first time.
-WiiM: when another app takes over, Minstrel keeps its own track and position as "Last played in Minstrel"; Play brings its queue back.
-Previous and Next while paused stay paused on every player.
-The mini player stays visible in the queue.
-Track info shows every genre a track has.
-New option in Settings: Fast scroll, to jump through long lists by letter.
