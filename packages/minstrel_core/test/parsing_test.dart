@@ -393,6 +393,20 @@ void main() {
       }
     });
 
+    test('genres keep server order and the original metadata survives a round trip', () {
+      final items = parseDidlLite(wrapDidlLite(
+        '<item id="1"><upnp:genre> </upnp:genre><upnp:genre> Trance </upnp:genre>'
+        '<upnp:genre>Drum &amp; Bass</upnp:genre><upnp:genre>Trance</upnp:genre></item>'
+        '<item id="2"><upnp:genre>Jazz</upnp:genre></item>'
+        '<item id="3"><upnp:genre/></item><item id="4"/>',
+      )).cast<DidlItem>();
+      expect(items.map((item) => item.genre), ['Trance, Drum & Bass', 'Jazz', null, null]);
+      expect(items.first.otherTags, isEmpty);
+      final xml = items.first.toDidlLite();
+      expect(XmlDocument.parse(xml).findAllElements('upnp:genre'), hasLength(4));
+      expect(parseDidlLite(xml).single.genre, items.first.genre);
+    });
+
     test('tags without a field of their own are kept for display', () {
       const xml = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
           'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'

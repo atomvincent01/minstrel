@@ -173,17 +173,20 @@ void main() {
         'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
         '<item id="1" parentID="0"><dc:title>Sonata</dc:title><upnp:artist>Shura Cherkassky</upnp:artist>'
         '<upnp:artist role="Composer">Alban Berg</upnp:artist><upnp:album>Recital</upnp:album>'
+        '<upnp:genre>Classical</upnp:genre><upnp:genre>Piano</upnp:genre>'
         '<upnp:originalTrackNumber>6</upnp:originalTrackNumber><upnp:albumArtist>Cherkassky</upnp:albumArtist>'
         '<res duration="0:10:23" size="36223490" bitsPerSample="16" sampleFrequency="44100" nrAudioChannels="2" '
         'protocolInfo="http-get:*:audio/flac:*">http://s/6.flac</res>'
         '<res protocolInfo="http-get:*:audio/mpeg:*" bitrate="40000">http://s/6.mp3</res>'
         '<upnp:class>object.item.audioItem.musicTrack</upnp:class></item></DIDL-Lite>';
     final item = parseDidlLite(xml).single as DidlItem;
-    expect(Map.fromEntries(trackInfoRows(item).map((r) => MapEntry(r.$1, r.$2))), {
+    final rows = trackInfoRows(item);
+    expect(Map.fromEntries(rows.map((r) => MapEntry(r.$1, r.$2))), {
       'Artist': 'Shura Cherkassky',
       'Composer': 'Alban Berg',
       'Album': 'Recital',
       'Track': '6',
+      'Genre': 'Classical, Piano',
       'Duration': '10:23',
       'Format': 'FLAC 16/44.1',
       'Type': 'audio/flac',
@@ -195,9 +198,10 @@ void main() {
       'Also as': 'MP3 320k',
       'Album artist': 'Cherkassky',
     });
+    final labels = rows.map((r) => r.$1).toList();
+    expect(labels.where((label) => label == 'Genre'), hasLength(1));
     // The other format sits just under Format: behind an upsampled stream
     // it's the original file, and people look for it there.
-    final labels = trackInfoRows(item).map((r) => r.$1).toList();
     expect(labels.indexOf('Also as'), labels.indexOf('Format') + 1);
   });
 }
