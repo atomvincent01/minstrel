@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import BackgroundTasks
 import Darwin
 import Flutter
 import MediaPlayer
@@ -12,7 +11,6 @@ import UIKit
   /// One engine for the phone screen and CarPlay. CarPlay may start the app
   /// with no phone screen at all, so the engine can't belong to either.
   lazy var engine = FlutterEngine(name: "minstrel")
-  private let rendererRefresh = RendererRefresh()
 
   override func application(
     _ application: UIApplication,
@@ -23,7 +21,6 @@ import UIKit
     engine.registrar(forPlugin: "AirPlayPicker")?.register(
       AirPlayPickerFactory(), withId: "org.minstrelplayer/airPlay")
     CarPlayBridge.shared.attach(engine.binaryMessenger)
-    rendererRefresh.attach(engine.binaryMessenger)
     SystemVolume.shared.attach(engine.binaryMessenger)
     FlutterEventChannel(name: "org.minstrelplayer/preloadNetwork", binaryMessenger: engine.binaryMessenger)
       .setStreamHandler(PreloadNetwork())
@@ -66,76 +63,6 @@ import UIKit
       prefixes[String(cString: host)] = prefix
     }
     return prefixes
-  }
-}
-
-/// Give an existing network player session a chance to refresh Now Playing.
-/// A cold launch has no confirmed session and must never start playback.
-private final class RendererRefresh: NSObject {
-  private let identifier = "org.minstrelplayer.minstrel.rendererRefresh"
-  private var running: BGTask?
-  private var active = false
-  private var channel: FlutterMethodChannel?
-
-  private var allowed: Bool {
-    active && UIApplication.shared.backgroundRefreshStatus == .available
-  }
-
-  func attach(_ messenger: FlutterBinaryMessenger) {
-    let channel = FlutterMethodChannel(name: "org.minstrelplayer/rendererRefresh", binaryMessenger: messenger)
-    self.channel = channel
-    NotificationCenter.default.addObserver(self, selector: #selector(update(_:)),
-      name: UIApplication.backgroundRefreshStatusDidChangeNotification, object: nil)
-    let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) {
-      [weak self] task in
-      guard let self, self.allowed, self.running == nil else {
-        task.setTaskCompleted(success: true)
-        return
-      }
-      self.running = task
-      self.update()
-      task.expirationHandler = { [weak self, weak task] in
-        DispatchQueue.main.async {
-          guard let self, let task, self.running === task else { return }
-          self.finish(task, success: false, cancel: true)
-        }
-      }
-      channel.invokeMethod("refresh", arguments: nil) { [weak self, weak task] reply in
-        guard let task else { return }
-        self?.finish(task, success: reply as? Bool == true)
-      }
-    }
-    channel.setMethodCallHandler { [weak self] call, result in
-      guard let self, call.method == "setActive", let active = call.arguments as? Bool else {
-        result(FlutterMethodNotImplemented)
-        return
-      }
-      self.active = registered && active
-      self.update()
-      result(nil)
-    }
-  }
-
-  @objc private func update(_ notification: Notification? = nil) {
-    guard allowed else {
-      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
-      if let task = running { finish(task, success: true, cancel: true) }
-      return
-    }
-    // iOS chooses the time. Re-submitting the same identifier replaces a pending request.
-    do {
-      try BGTaskScheduler.shared.submit(BGAppRefreshTaskRequest(identifier: identifier))
-    } catch {
-      NSLog("Could not schedule renderer refresh: %@", error.localizedDescription)
-    }
-  }
-
-  private func finish(_ task: BGTask, success: Bool, cancel: Bool = false) {
-    guard running === task else { return }
-    running = nil
-    task.expirationHandler = nil
-    if cancel { channel?.invokeMethod("expire", arguments: nil) }
-    task.setTaskCompleted(success: success)
   }
 }
 

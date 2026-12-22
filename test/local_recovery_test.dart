@@ -224,6 +224,15 @@ void main() {
 
     const began = AVAudioSessionInterruptionType.began;
     const ended = AVAudioSessionInterruptionType.ended;
+    final routeLoss = AVAudioSessionRouteChange(reason: AVAudioSessionRouteChangeReason.oldDeviceUnavailable);
+
+    test('losing headphones or Bluetooth leaves the network player session running', () async {
+      session.routeChangeStream.add(routeLoss);
+      await pumpEventQueue();
+      expect(keepAlive.playing, isTrue);
+      expect(loop.plays, 1);
+      expect(session.checks, 0);
+    });
 
     test('a delayed suspension restarts a stale playing loop once', () async {
       session.interrupt(began, suspended: true);
@@ -276,21 +285,9 @@ void main() {
       });
     }
 
-    test('an expired refresh cannot start audio after a delayed session check', () async {
-      final pending = Completer<bool>();
-      session.otherAudio = pending.future;
-      await loop.pause();
-      var active = true;
-      final recovery = keepAlive.recover(stillNeeded: () => active);
-      expect(session.checks, 1);
-      active = false;
-      pending.complete(false);
-      await recovery;
-      expect(loop.plays, 1);
-    });
-
     for (final change in ['pause', 'disconnect', 'release', 'interruption', 'unplug']) {
-      test('$change during an audio check cancels recovery', () async {
+      final continues = change == 'unplug';
+      test('$change during an audio check ${continues ? 'allows' : 'cancels'} recovery', () async {
         final pending = Completer<bool>();
         session.otherAudio = pending.future;
         session.interrupt(began, suspended: true);
@@ -310,13 +307,12 @@ void main() {
           case 'interruption':
             session.interrupt(began);
           case 'unplug':
-            session.routeChangeStream.add(AVAudioSessionRouteChange(
-                reason: AVAudioSessionRouteChangeReason.oldDeviceUnavailable));
+            session.routeChangeStream.add(routeLoss);
         }
         await pumpEventQueue();
         pending.complete(false);
         await pumpEventQueue();
-        expect(loop.plays, 1);
+        expect(loop.plays, continues ? 2 : 1);
       });
     }
   });

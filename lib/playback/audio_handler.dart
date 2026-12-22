@@ -14,7 +14,6 @@ import 'local_output.dart';
 import 'output.dart';
 import 'relay.dart';
 import 'renderer_output.dart';
-import 'renderer_refresh.dart';
 import 'system_volume.dart';
 
 /// The single place playback is controlled from: the app UI, the lock
@@ -35,7 +34,6 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// iOS only: keeps the lock screen controls and the app running while a
   /// renderer plays.
   late final KeepAlive? _keepAlive;
-  final RendererRefresh? _rendererRefresh;
   bool _sessionReady = false;
 
   List<QueueEntry> _entries = const [];
@@ -117,9 +115,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   DateTime _savedAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _savedIndex = -1;
 
-  MinstrelAudioHandler({LocalOutput? localOutput, KeepAlive? keepAlive, RendererRefresh? rendererRefresh})
-      : localOutput = localOutput ?? LocalOutput(),
-        _rendererRefresh = rendererRefresh ?? (Platform.isIOS ? RendererRefresh() : null) {
+  MinstrelAudioHandler({LocalOutput? localOutput, KeepAlive? keepAlive})
+      : localOutput = localOutput ?? LocalOutput() {
     _keepAlive = keepAlive ?? (Platform.isIOS ? KeepAlive(_canRecoverSession) : null);
     _listen();
   }
@@ -1269,16 +1266,9 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // once on that edge, never repeatedly while another app has the audio.
     final live = remote && hasItem && !_carConnected && s.playing && !out.connectionLost.value;
     final sync = live && _keepAlive.playing;
-    final refresh = _rendererRefresh?.update(
-      live && settled && !_followingRendererQueue && !_reordering && !connectingRenderer &&
-          pendingRenderer.value == null ? out : null,
-      s, ready: sync,
-    ) ?? false;
-    if (live && (_sessionReady || refresh) && !sync) {
-      unawaited(_keepAlive.recover(stillNeeded: _sessionReady ? null : _rendererRefresh?.stillPending));
-    }
+    if (live && _sessionReady && !sync) unawaited(_keepAlive.recover());
     // Send the item and controls together when the session is ready again.
-    final resumed = sync && (!_sessionReady || refresh);
+    final resumed = sync && !_sessionReady;
     _sessionReady = sync;
     // Players learn a track's length only after it starts, and may report
     // zero until then (ExoPlayer at a gapless switch, renderers before the

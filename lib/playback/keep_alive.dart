@@ -29,7 +29,6 @@ class KeepAlive {
 
   AudioPlayer? _player;
   StreamSubscription<AVAudioSessionInterruptionNotification>? _interruptions;
-  StreamSubscription<AVAudioSessionRouteChange>? _routes;
   int _command = 0;
   bool _checking = false;
   _Hold? _hold;
@@ -100,7 +99,7 @@ class KeepAlive {
 
   /// Only restart the local silent player. A genuine suspension invalidates
   /// even a loop that still claims to be playing.
-  Future<void> recover({bool suspended = false, bool Function()? stillNeeded}) async {
+  Future<void> recover({bool suspended = false}) async {
     final p = _player;
     if (p == null || !_ready || !_playing || _hold != null || _checking || (!suspended && p.playing)) return;
     final command = ++_command;
@@ -109,7 +108,7 @@ class KeepAlive {
       if (p.playing) await p.pause();
       if (command != _command || !_canRecover()) return;
       if (await _session.isOtherAudioPlaying) return;
-      if (command == _command && _canRecover() && (stillNeeded == null || stillNeeded())) _setPlaying(true);
+      if (command == _command && _canRecover()) _setPlaying(true);
     } on Exception catch (error) {
       debugPrint('Could not restore the iOS renderer session: $error');
     } finally {
@@ -119,13 +118,9 @@ class KeepAlive {
 
   Future<void> _start() async {
     final p = _player = _createPlayer();
+    // Unplugging headphones or losing Bluetooth leaves the network player
+    // running. Only an audio interruption should hold the silent loop.
     _interruptions = _session.interruptionNotificationStream.listen(_interrupt);
-    _routes = _session.routeChangeStream.listen((change) {
-      if (change.reason == AVAudioSessionRouteChangeReason.oldDeviceUnavailable) {
-        _hold = _Hold.untilPlay;
-        _setPlaying(false);
-      }
-    });
     try {
       await p.setLoopMode(LoopMode.one);
       await p.setAudioSource(AudioSource.asset('assets/silence.wav'));
@@ -142,7 +137,6 @@ class KeepAlive {
     final p = _player;
     if (p == null) return;
     unawaited(_interruptions?.cancel());
-    unawaited(_routes?.cancel());
     _command++;
     _checking = false;
     _hold = null;
