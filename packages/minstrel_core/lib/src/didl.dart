@@ -156,6 +156,12 @@ class DidlResource {
   }
 }
 
+/// One display line for repeated values, in the order the server sent them.
+String? _tagLine(Iterable<String> values) {
+  final distinct = values.toSet();
+  return distinct.isEmpty ? null : distinct.join(', ');
+}
+
 /// A container or item from a ContentDirectory Browse or Search result.
 sealed class DidlObject {
   final String id;
@@ -213,22 +219,12 @@ sealed class DidlObject {
 
   /// The main performer line: artists without a role, falling back to
   /// dc:creator. Composers and album artists are reported separately.
-  String? get performer {
-    final plain = artists.where((a) => a.role == null).map((a) => a.name);
-    if (plain.isNotEmpty) return plain.toSet().join(', ');
-    final creator = creators.map((c) => c.name);
-    return creator.isEmpty ? null : creator.toSet().join(', ');
-  }
+  String? get performer => _tagLine(artists.where((a) => a.role == null).map((a) => a.name)) ??
+      _tagLine(creators.map((c) => c.name));
 
-  String? get composer {
-    final c = withRole('Composer').toSet();
-    return c.isEmpty ? null : c.join(', ');
-  }
+  String? get composer => _tagLine(withRole('Composer'));
 
-  String? get conductor {
-    final c = withRole('Conductor').toSet();
-    return c.isEmpty ? null : c.join(', ');
-  }
+  String? get conductor => _tagLine(withRole('Conductor'));
 
   /// Tags in [rawXml] that have no field of their own, such as
   /// upnp:albumArtist, dc:description or a server's own extras, in the
@@ -476,7 +472,7 @@ List<DidlObject> parseDidlLite(String xml, {Uri? base, String? serverUdn}) {
       title: e.childText('title') ?? '',
       upnpClass: e.childText('class') ?? '',
       album: e.childText('album'),
-      genre: e.childText('genre'),
+      genre: _tagLine(e.children$('genre').map((g) => g.innerText.trim()).where((g) => g.isNotEmpty)),
       date: e.childText('date'),
       albumArt: artwork.firstOrNull,
     );
