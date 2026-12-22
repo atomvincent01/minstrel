@@ -100,7 +100,7 @@ class KeepAlive {
 
   /// Only restart the local silent player. A genuine suspension invalidates
   /// even a loop that still claims to be playing.
-  Future<void> recover({bool suspended = false}) async {
+  Future<void> recover({bool suspended = false, bool Function()? stillNeeded}) async {
     final p = _player;
     if (p == null || !_ready || !_playing || _hold != null || _checking || (!suspended && p.playing)) return;
     final command = ++_command;
@@ -109,7 +109,7 @@ class KeepAlive {
       if (p.playing) await p.pause();
       if (command != _command || !_canRecover()) return;
       if (await _session.isOtherAudioPlaying) return;
-      if (command == _command && _canRecover()) _setPlaying(true);
+      if (command == _command && _canRecover() && (stillNeeded == null || stillNeeded())) _setPlaying(true);
     } on Exception catch (error) {
       debugPrint('Could not restore the iOS renderer session: $error');
     } finally {

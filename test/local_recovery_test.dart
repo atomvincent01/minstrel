@@ -276,6 +276,19 @@ void main() {
       });
     }
 
+    test('an expired refresh cannot start audio after a delayed session check', () async {
+      final pending = Completer<bool>();
+      session.otherAudio = pending.future;
+      await loop.pause();
+      var active = true;
+      final recovery = keepAlive.recover(stillNeeded: () => active);
+      expect(session.checks, 1);
+      active = false;
+      pending.complete(false);
+      await recovery;
+      expect(loop.plays, 1);
+    });
+
     for (final change in ['pause', 'disconnect', 'release', 'interruption', 'unplug']) {
       test('$change during an audio check cancels recovery', () async {
         final pending = Completer<bool>();

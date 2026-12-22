@@ -15,6 +15,7 @@ import 'package:minstrel/playback/output.dart';
 import 'package:minstrel/playback/queue_file.dart';
 import 'package:minstrel/playback/renderer_output.dart';
 import 'package:minstrel/playback/renderer_recovery.dart';
+import 'package:minstrel/playback/renderer_refresh.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -94,7 +95,7 @@ class _Session extends Fake implements KeepAlive {
   bool playing = false;
 
   @override
-  Future<void> recover({bool suspended = false}) async {
+  Future<void> recover({bool suspended = false, bool Function()? stillNeeded}) async {
     recoveries++;
   }
 
@@ -210,6 +211,9 @@ class _Renderer extends _Output implements RendererOutput {
   @override
   bool importedQueue = false;
   @override
+  OutputState get lastReport => state;
+
+  @override
   final Stream<OutputState> states;
   @override
   final MediaRenderer renderer;
@@ -274,9 +278,9 @@ void main() {
   late MinstrelAudioHandler player;
   late SharedPreferences prefs;
 
-  void createPlayer({StreamController<OutputState>? updates, KeepAlive? keepAlive}) {
+  void createPlayer({StreamController<OutputState>? updates, KeepAlive? keepAlive, RendererRefresh? refresh}) {
     phone = _Phone(updates: updates);
-    player = MinstrelAudioHandler(localOutput: phone, keepAlive: keepAlive);
+    player = MinstrelAudioHandler(localOutput: phone, keepAlive: keepAlive, rendererRefresh: refresh);
   }
 
   setUp(() async {
@@ -477,6 +481,125 @@ void main() {
     expect(player.mediaItem.value?.title, nativeQueue[1].item.title);
     expect(player.mediaItem.value?.artUri, nativeQueue[1].item.albumArt);
     player.saveNow();
+  });
+
+  group('iOS Background App Refresh', () {
+    const channel = MethodChannel('org.minstrelplayer/rendererRefresh');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late _Session session;
+    late _Renderer wiim;
+    late List<bool> requests;
+
+    Future<bool> fromIOS(String method) async {
+      final data = channel.codec.encodeMethodCall(MethodCall(method));
+      final reply = await messenger.handlePlatformMessage(channel.name, data, null);
+      return channel.codec.decodeEnvelope(reply!) as bool;
+    }
+
+    Future<void> start({bool ready = true}) async {
+      requests = [];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'setActive');
+        requests.add(call.arguments as bool);
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        channel.setMethodCallHandler(null);
+      });
+      session = _Session();
+      createPlayer(keepAlive: session, refresh: RendererRefresh());
+      expect(await fromIOS('refresh'), isFalse, reason: 'No confirmed renderer on a cold launch');
+      final updates = StreamController<OutputState>.broadcast(sync: true);
+      addTearDown(updates.close);
+      wiim = _Renderer(updates: updates)
+        ..state = const OutputState(index: 0, playing: true)
+        ..answer.complete(nativeQueue);
+      await restoreWiiM(wiim);
+      session.playing = ready;
+      wiim.report(wiim.state);
+      expect(requests, [true]);
+    }
+
+    testWidgets('only a new speaker report refreshes the same item and controls once', (tester) async {
+      await start();
+      final item = player.mediaItem.value;
+      final state = player.playbackState.value;
+      final check = fromIOS('refresh');
+      await tester.pump();
+      expect(await fromIOS('refresh'), isFalse);
+      wiim.report(wiim.state);
+      wiim.updates!.add(const OutputState(index: 0, playing: true, position: Duration(milliseconds: 250)));
+      expect(player.mediaItem.value, same(item));
+      expect(player.playbackState.value, same(state));
+      wiim.report(const OutputState(index: 0, playing: true, position: Duration(milliseconds: 500)));
+      expect(await check, isTrue);
+      final refreshed = player.mediaItem.value;
+      expect(refreshed, isNot(same(item)));
+      expect(player.playbackState.value.updatePosition, wiim.state.position);
+      expect(player.playbackState.value.controls[1], MediaControl.pause);
+      wiim.report(wiim.state);
+      expect(player.mediaItem.value, same(refreshed));
+      expect(requests, [true]);
+      expect(session.recoveries, 0);
+      expectNoTransfer(wiim);
+      player.saveNow();
+    });
+
+    testWidgets('a missed track change retries the session once and waits for readiness', (tester) async {
+      await start(ready: false);
+      final check = fromIOS('refresh');
+      await tester.pump();
+      wiim.report(const OutputState(index: 1, playing: true, position: Duration(seconds: 9)));
+      wiim.report(const OutputState(index: 1, playing: true, position: Duration(seconds: 10)));
+      expect(session.recoveries, 1);
+      session.playing = true;
+      wiim.report(const OutputState(index: 1, playing: true, position: Duration(seconds: 11)));
+      expect(await check, isTrue);
+      expect(player.mediaItem.value?.title, nativeQueue.last.item.title);
+      expect(player.playbackState.value.updatePosition, wiim.state.position);
+      expect(player.playbackState.value.controls[1], MediaControl.pause);
+      expectNoTransfer(wiim);
+      player.saveNow();
+    });
+
+    testWidgets('expiry, no response and a lost connection cannot revive playback', (tester) async {
+      await start(ready: false);
+      final expired = fromIOS('refresh');
+      await tester.pump();
+      await fromIOS('expire');
+      expect(await expired, isFalse);
+      final timeout = fromIOS('refresh');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 8));
+      expect(await timeout, isFalse);
+      wiim.connectionLost.value = true;
+      expect(await fromIOS('refresh'), isFalse);
+      wiim.report(const OutputState(index: 1, playing: true));
+      expect(session.recoveries, 0);
+      expectNoTransfer(wiim);
+      player.saveNow();
+    });
+
+    testWidgets('pause, CarPlay and another controller cancel the check', (tester) async {
+      await start();
+      final check = fromIOS('refresh');
+      await tester.pump();
+      wiim.report(const OutputState(index: 0, paused: true));
+      expect(await check, isTrue);
+      expect(await fromIOS('refresh'), isFalse);
+      wiim.report(const OutputState(index: 0, playing: true));
+      player.carConnected = true;
+      expect(await fromIOS('refresh'), isFalse);
+      player.carConnected = false;
+      wiim.report(const OutputState(detachedIndex: 0, position: Duration(seconds: 17)));
+      expect(await fromIOS('refresh'), isFalse);
+      expect(requests, [true, false, true, false, true, false]);
+      expect(player.lastPlayedOnRenderer, isTrue);
+      expect(player.snapshot().entries, nativeQueue);
+      expectNoTransfer(wiim);
+      player.saveNow();
+    });
   });
 
   testWidgets('returning to a playing WiiM restores iOS controls without a speaker command', (tester) async {
@@ -1150,6 +1273,7 @@ void main() {
     await out.states.skip(1).first;
     expect(states.first.buffering, isTrue);
     expect(states.any((s) => s.playing), isTrue);
+    expect(out.lastReport, same(states.last));
     expect(states.map((s) => s.position), everyElement(saved));
     device.position = const Duration(seconds: 159);
     await out.states.skip(1).first;
