@@ -45,11 +45,11 @@ class OutputButton extends StatelessWidget {
   }
 }
 
-/// Keep the output, queue and volume captions aligned in the mini player.
+/// Keep the output, volume and queue captions aligned in the mini player.
 class PlayerShortcut extends StatelessWidget {
   final Icon icon;
   final Widget label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   const PlayerShortcut({super.key, required this.icon, required this.label, required this.onPressed});
 
@@ -60,7 +60,15 @@ class PlayerShortcut extends StatelessWidget {
     onPressed: onPressed,
     child: Column(
       mainAxisSize: MainAxisSize.min,
-      children: [icon, DefaultTextStyle(style: Theme.of(context).textTheme.labelSmall!, child: label)],
+      children: [
+        icon,
+        DefaultTextStyle(
+          style: Theme.of(context).textTheme.labelSmall!.copyWith(
+            color: onPressed == null ? Theme.of(context).disabledColor : null,
+          ),
+          child: label,
+        ),
+      ],
     ),
   );
 }
