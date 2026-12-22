@@ -154,6 +154,11 @@ class _SettingsPageState extends State<SettingsPage> {
             subtitle: 'Show thumbnails in albums, folders, search results, the queue and the playlist editor',
           ),
           PreferenceSwitch(
+            preference: _app.fastScroll,
+            title: 'Fast scroll',
+            subtitle: 'Drag the bar on the right of long lists to jump by letter.',
+          ),
+          PreferenceSwitch(
             preference: _app.serverShortcuts,
             title: 'Folder shortcuts',
             subtitle: 'Pin folders at the top of each server and choose which folders appear in the car.',

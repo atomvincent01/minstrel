@@ -10,6 +10,7 @@ import '../playback/audio_handler.dart';
 import '../playback/output.dart';
 import '../playback/tap_queue.dart';
 import '../widgets/cover_art.dart';
+import '../widgets/fast_scroll.dart';
 import '../widgets/menu_sheet.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
@@ -126,8 +127,12 @@ class _BrowsePageState extends State<BrowsePage> {
     if (text != null && text.isNotEmpty) unawaited(_loadPages());
   }
 
-  Future<void> _loadPages() async {
-    while (mounted && (_loading != null || (!_done && _error == null))) {
+  /// Rows loaded for fast scrolling. Beyond this, the thumb covers the rows
+  /// loaded so far.
+  static const _fastScrollRows = 5000;
+
+  Future<void> _loadPages({int? upTo}) async {
+    while (mounted && (_loading != null || (!_done && _error == null)) && (upTo == null || _objects.length < upTo)) {
       await _loadMore();
     }
   }
@@ -290,7 +295,7 @@ class _BrowsePageState extends State<BrowsePage> {
       builder: (context, enabled, _) {
         final shortcuts = enabled && _atRoot ? app.folderShortcuts(widget.server) : null;
         return ListenableBuilder(
-          listenable: Listenable.merge([app.trackArtwork, shortcuts]),
+          listenable: Listenable.merge([app.trackArtwork, app.fastScroll, shortcuts]),
           builder: (context, _) => _buildPage(context, app.trackArtwork.value, shortcuts),
         );
       },
@@ -432,7 +437,13 @@ class _BrowsePageState extends State<BrowsePage> {
               key: PageStorageKey(listId),
               server: widget.server,
               tracks: rows,
-              builder: (choice, playingIndex) => NotificationListener<ScrollNotification>(
+              builder: (choice, playingIndex) => FastScroll(
+                // A full first page means a long list.
+                enabled: AppServices.instance.fastScroll.value && _objects.length >= _pageSize,
+                itemCount: rows.length,
+                labelAt: (i) => fastScrollLetter(rows[i].title),
+                onDragStart: () => unawaited(_loadPages(upTo: _fastScrollRows)),
+                child: NotificationListener<ScrollNotification>(
                 onNotification: (n) {
                   if (n.metrics.extentAfter < 800) _loadMore();
                   return false;
@@ -525,6 +536,7 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                   };
                 }),
+              ),
               ),
             ),
       bottomNavigationBar: MiniPlayer(onOpen: open),

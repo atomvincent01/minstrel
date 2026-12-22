@@ -810,6 +810,8 @@ void main() {
     addTearDown(() => services.serverShortcuts.setEnabled(false));
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.scrollUntilVisible(find.text('Folder shortcuts'), 250, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.text('Folder shortcuts'));
+    await tester.pumpAndSettle();
     expect(services.serverShortcuts.value, isFalse);
     await tap(tester, 'Folder shortcuts');
     expect(services.prefs.getBool('serverShortcuts'), isTrue);
