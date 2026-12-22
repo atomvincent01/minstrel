@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
+import 'package:minstrel/playback/keep_alive.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -28,6 +30,34 @@ class _Session extends Fake implements AudioSession {
 
   void interrupt(bool begin, AudioInterruptionType type) =>
       interruptionEventStream.add(AudioInterruptionEvent(begin, type));
+}
+
+class _IOSSession extends Fake implements AVAudioSession {
+  @override
+  final PublishSubject<AVAudioSessionInterruptionNotification> interruptionNotificationStream = PublishSubject();
+  @override
+  final PublishSubject<AVAudioSessionRouteChange> routeChangeStream = PublishSubject();
+  Future<bool> otherAudio = Future.value(false);
+  int checks = 0;
+
+  _IOSSession() {
+    addTearDown(interruptionNotificationStream.close);
+    addTearDown(routeChangeStream.close);
+  }
+
+  @override
+  Future<bool> get isOtherAudioPlaying {
+    checks++;
+    return otherAudio;
+  }
+
+  void interrupt(AVAudioSessionInterruptionType type, {bool suspended = false, bool resume = false}) {
+    interruptionNotificationStream.add(AVAudioSessionInterruptionNotification(
+      type: type,
+      wasSuspended: suspended,
+      options: resume ? AVAudioSessionInterruptionOptions.shouldResume : AVAudioSessionInterruptionOptions.none,
+    ));
+  }
 }
 
 class _Reserve extends Fake implements CacheFetcher {
@@ -95,6 +125,13 @@ class _Player extends Fake implements AudioPlayer {
     position = at ?? position;
     _events.add(PlayerState(active ?? playing, state));
   }
+
+  @override
+  Future<void> setLoopMode(LoopMode mode) async {}
+  @override
+  Future<Duration?> setAudioSource(AudioSource source, {bool preload = true, int? initialIndex,
+      Duration? initialPosition}) => setAudioSources([source], preload: preload, initialIndex: initialIndex,
+          initialPosition: initialPosition);
 
   @override
   Future<Duration?> setAudioSources(List<AudioSource> sources, {bool preload = true, int? initialIndex,
@@ -166,6 +203,110 @@ void main() {
     player.loads.clear();
     return (player, output);
   }
+
+  group('iOS renderer session', () {
+    late _IOSSession session;
+    late _Player loop;
+    late KeepAlive keepAlive;
+    late bool connected;
+
+    setUp(() async {
+      session = _IOSSession();
+      loop = _Player();
+      connected = true;
+      keepAlive = KeepAlive(() => connected, session: session, createPlayer: () => loop);
+      keepAlive.update(active: true, playing: true);
+      addTearDown(() => keepAlive.update(active: false, playing: false));
+      await pumpEventQueue();
+      loop.report(ProcessingState.ready);
+      expect(keepAlive.playing, isTrue);
+    });
+
+    const began = AVAudioSessionInterruptionType.began;
+    const ended = AVAudioSessionInterruptionType.ended;
+
+    test('a delayed suspension restarts a stale playing loop once', () async {
+      session.interrupt(began, suspended: true);
+      await pumpEventQueue();
+      loop.report(ProcessingState.ready);
+      await keepAlive.recover();
+      keepAlive.update(active: true, playing: true);
+      expect(keepAlive.playing, isTrue);
+      expect(loop.plays, 2);
+      expect(session.checks, 1);
+    });
+
+    test('a suspension during a network loss waits for the renderer to return', () async {
+      connected = false;
+      session.interrupt(began, suspended: true);
+      await pumpEventQueue();
+      expect(loop.playing, isFalse);
+      expect(session.checks, 0);
+      connected = true;
+      await keepAlive.recover();
+      expect(loop.plays, 2);
+    });
+
+    for (final failed in [false, true]) {
+      test('recovery waits if other audio is ${failed ? 'unknown' : 'playing'}', () async {
+        await loop.pause();
+        session.otherAudio = failed ? Future.error(PlatformException(code: 'unavailable')) : Future.value(true);
+        await keepAlive.recover();
+        expect(loop.plays, 1);
+        session.otherAudio = Future.value(false);
+        await keepAlive.recover();
+        expect(loop.plays, 2);
+      });
+    }
+
+    for (final resume in [false, true]) {
+      test('an ordinary interruption respects shouldResume=$resume', () async {
+        session.interrupt(began);
+        await pumpEventQueue();
+        await keepAlive.recover();
+        expect(loop.playing, isFalse);
+        keepAlive.update(active: true, playing: false);
+        keepAlive.update(active: true, playing: true);
+        expect(session.checks, 0, reason: 'The renderer cannot end an iOS interruption');
+        session.interrupt(ended, resume: resume);
+        await pumpEventQueue();
+        await keepAlive.recover();
+        expect(loop.playing, resume);
+        expect(session.checks, resume ? 1 : 0);
+      });
+    }
+
+    for (final change in ['pause', 'disconnect', 'release', 'interruption', 'unplug']) {
+      test('$change during an audio check cancels recovery', () async {
+        final pending = Completer<bool>();
+        session.otherAudio = pending.future;
+        session.interrupt(began, suspended: true);
+        await pumpEventQueue();
+        await keepAlive.recover();
+        expect(loop.playing, isFalse);
+        expect(session.checks, 1);
+        switch (change) {
+          case 'pause':
+            keepAlive.update(active: true, playing: false);
+          case 'disconnect':
+            connected = false;
+          case 'release':
+            keepAlive.update(active: false, playing: false);
+            expect(session.interruptionNotificationStream.hasListener, isFalse);
+            expect(session.routeChangeStream.hasListener, isFalse);
+          case 'interruption':
+            session.interrupt(began);
+          case 'unplug':
+            session.routeChangeStream.add(AVAudioSessionRouteChange(
+                reason: AVAudioSessionRouteChangeReason.oldDeviceUnavailable));
+        }
+        await pumpEventQueue();
+        pending.complete(false);
+        await pumpEventQueue();
+        expect(loop.plays, 1);
+      });
+    }
+  });
 
   const mobile = TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android});
   for (final preload in [false, true]) {
