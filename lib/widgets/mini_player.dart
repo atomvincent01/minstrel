@@ -52,8 +52,9 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
 /// Compact player shown under every page while something is queued.
 class MiniPlayer extends StatelessWidget {
   final ValueChanged<Widget>? onOpen;
+  final bool inQueue;
 
-  const MiniPlayer({super.key, this.onOpen});
+  const MiniPlayer({super.key, this.onOpen, this.inQueue = false});
 
   @override
   Widget build(BuildContext context) {
@@ -112,7 +113,7 @@ class MiniPlayer extends StatelessWidget {
               // A drag on the seek bar initially looks like a tap here.
               splashFactory: NoSplash.splashFactory,
               highlightColor: Colors.transparent,
-              onTap: () => open(const NowPlayingPage()),
+              onTap: () => open(NowPlayingPage(fromQueue: inQueue)),
               child: ValueListenableBuilder<bool>(
                 valueListenable: AppServices.instance.largerMiniPlayer(context),
                 builder: (context, larger, _) => LayoutBuilder(builder: (context, constraints) {
@@ -205,12 +206,12 @@ class MiniPlayer extends StatelessWidget {
                                     ),
                                   if (larger) const SizedBox(width: 132, child: output),
                                   if (shortcuts) ...[
-                                    QueueButton(showLabel: true, onOpen: open),
                                     if (!lastPlayed)
                                       ListenableBuilder(
                                         listenable: player.outputListenable,
                                         builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
                                       ),
+                                    QueueButton(showLabel: true, onOpen: open, enabled: !inQueue),
                                   ],
                                 ],
                               ),

@@ -928,7 +928,8 @@ void main() {
       expect(list.position.pixels, lessThan(offset));
       services.player.pauseAt(1);
       await tester.pumpAndSettle();
-      expect(find.text('Second'), findsOneWidget);
+      expect(find.descendant(of: find.byType(queue ? MiniPlayer : NowPlayingPage), matching: find.text('Second')),
+          findsOneWidget);
       if (queue) {
         expect(find.descendant(of: find.widgetWithText(TrackTile, 'Second'), matching: find.byType(PlayingBars)),
             findsOneWidget);
@@ -1034,7 +1035,7 @@ void main() {
     final height = tester.getSize(lastTile).height;
     await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('Song 1')));
     await tester.pumpAndSettle();
-    final controls = find.byType(PlaybackControls);
+    final controls = find.descendant(of: find.byType(NowPlayingPage), matching: find.byType(PlaybackControls));
     final bounds = tester.getRect(controls);
     await tester.tap(find.byTooltip('Queue'));
     await tester.pumpAndSettle();
@@ -1231,11 +1232,32 @@ void main() {
     await reportPosition(tester, const Duration(minutes: 3, seconds: 31), elapsed: '3:31');
     await reportPosition(tester, const Duration(minutes: 8));
     expect(find.text('-0:00'), findsOneWidget);
-    await tester.tap(find.text('Queue'));
+    final queue = find.byType(QueueButton);
+    final button = find.descendant(of: queue, matching: find.byType(TextButton));
+    final icon = find.descendant(of: queue, matching: find.byIcon(Icons.queue_music));
+    final activeColor = IconTheme.of(tester.element(icon)).color!;
+    final bounds = tester.getRect(queue);
+    await tester.tap(queue);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Clear queue'), findsOneWidget);
+    expect(tester.getRect(queue), bounds);
+    expect(tester.widget<TextButton>(button).enabled, isFalse);
+    expect(IconTheme.of(tester.element(icon)).color!.a, lessThan(activeColor.a));
+    await tester.tap(icon);
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingPage), findsNothing);
+    expect(find.descendant(of: find.byType(MiniPlayer), matching: slider), findsOneWidget);
+    await tap(tester, 'First');
+    expect(find.byType(NowPlayingPage), findsOneWidget);
+    await tester.tap(find.byTooltip('Queue'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Clear queue'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
+    expect(find.byTooltip('Clear queue'), findsNothing);
+    expect(find.byType(NowPlayingPage), findsNothing);
+    expect(tester.widget<TextButton>(button).enabled, isTrue);
+    expect(IconTheme.of(tester.element(icon)).color, activeColor);
     await tester.binding.setSurfaceSize(const Size(720, 480));
     await tester.pumpAndSettle();
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
@@ -1611,6 +1633,9 @@ void main() {
     final center = tester.getCenter(find.byKey(const ValueKey('mini-player'))).dy;
     expect(tester.getCenter(find.byType(PlaybackVolume)).dy, center);
     expect(tester.getCenter(find.byTooltip('Play on: ${speaker.name}')).dy, center);
+    final volume = tester.getRect(find.byType(PlaybackVolume));
+    expect(tester.getTopRight(find.byTooltip('Play on: ${speaker.name}')).dx, lessThanOrEqualTo(volume.left));
+    expect(volume.right, lessThanOrEqualTo(tester.getTopLeft(find.byType(QueueButton)).dx));
     final name = find.text(speaker.name);
     final start = tester.getTopLeft(name);
     await tester.pump(const Duration(seconds: 6));
@@ -1699,27 +1724,42 @@ void main() {
     }
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
-  testWidgets('the last queue row scrolls clear of the navigation bar', (tester) async {
+  testWidgets('the last queue row clears the mini player and the system navigation bar', (tester) async {
     final view = tester.view;
     addTearDown(view.reset);
+    view.physicalSize = const Size(390, 844) * view.devicePixelRatio;
     view.padding = view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
     final player = services.player;
-    player.loadTracks([
+    queueTracks([
       for (var i = 1; i <= 30; i++) didl([track('t$i', 'Track $i')]).single as DidlItem,
     ]);
-    player.report(0, playing: false);
-    addTearDown(() => player.loadTracks(const []));
     await tester.pumpWidget(const MaterialApp(home: NowPlayingPage()));
     await tester.tap(find.byTooltip('Queue'));
     await tester.pumpAndSettle();
 
+    final bar = find.byType(MiniPlayer);
+    expect(bar, findsOneWidget);
+    await tester.tap(find.byTooltip('Next track'));
+    expect(player.transport, ['next']);
     final last = find.widgetWithText(ListTile, 'Track 30');
-    await tester.scrollUntilVisible(last, 400, scrollable: find.byType(Scrollable).last);
-    await tester.drag(find.byType(Scrollable).last, const Offset(0, -2000));
+    final scroll = find.descendant(of: find.byType(ReorderableListView), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(last, 400, scrollable: scroll);
+    await tester.drag(scroll, const Offset(0, -2000));
     await tester.pumpAndSettle();
     final screen = view.physicalSize / view.devicePixelRatio;
+    expect(tester.getRect(last).bottom, closeTo(tester.getTopLeft(bar).dy, 0.1));
+    player.mediaItem.add(null);
+    await tester.pumpAndSettle();
     expect(tester.getRect(last).bottom, lessThanOrEqualTo(screen.height - 48 / view.devicePixelRatio));
-  });
+    player.pauseAt(1);
+    await tester.pumpAndSettle();
+    final current = find.descendant(of: bar, matching: find.text('Track 2'));
+    expect(current, findsOneWidget);
+    await tester.tap(current);
+    await tester.pumpAndSettle();
+    expect(find.byType(NowPlayingPage), findsOneWidget);
+    expect(tester.state<NavigatorState>(find.byType(Navigator)).canPop(), isFalse);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
     final player = services.player;

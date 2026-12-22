@@ -13,6 +13,7 @@ import '../playback/system_volume.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/format_chip.dart';
 import '../widgets/library_page_route.dart';
+import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
 import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
@@ -31,7 +32,9 @@ Stream<void> playbackTrackChanges() {
 }
 
 class NowPlayingPage extends StatelessWidget {
-  const NowPlayingPage({super.key});
+  final bool fromQueue;
+
+  const NowPlayingPage({super.key, this.fromQueue = false});
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +75,8 @@ class NowPlayingPage extends StatelessWidget {
               );
             },
           ),
-          const QueueButton(),
+          // Return to the same queue and its scroll position.
+          QueueButton(onOpen: fromQueue ? (_) => Navigator.pop(context) : null),
         ],
       ),
       body: StreamBuilder<void>(
@@ -178,16 +182,32 @@ class NowPlayingPage extends StatelessWidget {
 class QueueButton extends StatelessWidget {
   final bool showLabel;
   final ValueChanged<Widget>? onOpen;
+  final bool enabled;
 
-  const QueueButton({super.key, this.showLabel = false, this.onOpen});
+  const QueueButton({super.key, this.showLabel = false, this.onOpen, this.enabled = true});
 
   @override
   Widget build(BuildContext context) {
-    void push(Widget page) => Navigator.push(context, LibraryPageRoute<void>(builder: (_) => page));
-    void open() => (onOpen ?? push)(const _QueuePage());
+    void open() {
+      if (onOpen case final openPage?) {
+        openPage(const _QueuePage());
+      } else {
+        Navigator.push(context, LibraryPageRoute<void>(builder: (_) => const _QueuePage(fromPlayer: true)));
+      }
+    }
+
     const icon = Icon(Icons.queue_music);
-    if (!showLabel) return IconButton(tooltip: 'Queue', icon: icon, onPressed: open);
-    return PlayerShortcut(onPressed: open, icon: icon, label: const Text('Queue'));
+    final action = enabled ? open : null;
+    if (!showLabel) return IconButton(tooltip: 'Queue', icon: icon, onPressed: action);
+    final button = PlayerShortcut(onPressed: action, icon: icon, label: const Text('Queue'));
+    // A disabled shortcut must not pass its tap to the mini player underneath.
+    if (enabled) return button;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: () {},
+      child: button,
+    );
   }
 }
 
@@ -652,7 +672,9 @@ class _PhoneVolumeState extends State<_PhoneVolume> {
 }
 
 class _QueuePage extends StatelessWidget {
-  const _QueuePage();
+  final bool fromPlayer;
+
+  const _QueuePage({this.fromPlayer = false});
 
   @override
   Widget build(BuildContext context) {
@@ -671,6 +693,11 @@ class _QueuePage extends StatelessWidget {
           ),
         ],
       ),
+      bottomNavigationBar: ConstrainedBox(
+        // Keep the last track clear of the system bar even between media items.
+        constraints: BoxConstraints(minHeight: MediaQuery.paddingOf(context).bottom),
+        child: MiniPlayer(inQueue: true, onOpen: fromPlayer ? (_) => Navigator.pop(context) : null),
+      ),
       body: ListenableBuilder(
         listenable: AppServices.instance.trackListChanges,
         builder: (_, _) => StreamBuilder<PlaybackState>(
@@ -685,10 +712,6 @@ class _QueuePage extends StatelessWidget {
                 final items = player.queue.value;
                 final entries = player.entries;
                 return ReorderableListView.builder(
-                  // Unlike ListView, this doesn't add the system bars' inset
-                  // itself; without it the last row ends up behind Android's
-                  // navigation bar.
-                  padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
                   buildDefaultDragHandles: false,
                   itemCount: items.length,
                   onReorderItem: player.moveQueueItem,
