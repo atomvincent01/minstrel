@@ -62,7 +62,6 @@ mixin AppPreferences {
   /// phone a tap plays one track unless the option covers the phone too.
   bool get playFromHereOnPhone => playFromHereOnTap.value && playFromHereEverywhere.value;
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
-  late final fastScroll = BoolPreference(prefs, 'fastScroll');
   late final preloadCellular = BoolPreference(prefs, _cellularKey);
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
 

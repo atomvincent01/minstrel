@@ -295,7 +295,7 @@ class _BrowsePageState extends State<BrowsePage> {
       builder: (context, enabled, _) {
         final shortcuts = enabled && _atRoot ? app.folderShortcuts(widget.server) : null;
         return ListenableBuilder(
-          listenable: Listenable.merge([app.trackArtwork, app.fastScroll, shortcuts]),
+          listenable: Listenable.merge([app.trackArtwork, shortcuts]),
           builder: (context, _) => _buildPage(context, app.trackArtwork.value, shortcuts),
         );
       },
@@ -439,7 +439,7 @@ class _BrowsePageState extends State<BrowsePage> {
               tracks: rows,
               builder: (choice, playingIndex) => FastScroll(
                 // A full first page means a long list.
-                enabled: AppServices.instance.fastScroll.value && _objects.length >= _pageSize,
+                enabled: _objects.length >= _pageSize,
                 itemCount: rows.length,
                 labelAt: (i) => fastScrollLetter(rows[i].title),
                 onDragStart: () => unawaited(_loadPages(upTo: _fastScrollRows)),
