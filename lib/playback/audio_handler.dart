@@ -33,7 +33,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// iOS only: keeps the lock screen controls and the app running while a
   /// renderer plays.
-  final KeepAlive? _keepAlive;
+  late final KeepAlive? _keepAlive;
+  bool _sessionReady = false;
 
   List<QueueEntry> _entries = const [];
   QualityPreference preference = QualityPreference.best;
@@ -115,9 +116,15 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   int _savedIndex = -1;
 
   MinstrelAudioHandler({LocalOutput? localOutput, KeepAlive? keepAlive})
-      : localOutput = localOutput ?? LocalOutput(),
-        _keepAlive = keepAlive ?? (Platform.isIOS ? KeepAlive() : null) {
+      : localOutput = localOutput ?? LocalOutput() {
+    _keepAlive = keepAlive ?? (Platform.isIOS ? KeepAlive(_canRecoverSession) : null);
     _listen();
+  }
+
+  bool _canRecoverSession() {
+    final out = _output;
+    return out is RendererOutput && !_carConnected && !out.connectionLost.value &&
+        _loaded && out.state.playing && out.state.error == null;
   }
 
   /// iOS can miss artwork published before the audio session became active.
@@ -552,6 +559,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       skipped = needRelay = const [];
       _showQueue(out, external ? const [] : _entries, external ? -1 : index, position, attached: attached,
           park: wiim && attached == null && !external && !staged && index >= 0);
+      // On foreground re-entry, wait for the speaker to confirm our queue
+      // before repairing an interrupted lock screen session.
+      if (_keepAlive != null && attached != null && previous.id == out.id && _canRecoverSession()) {
+        unawaited(_keepAlive.recover());
+      }
       return true;
     } catch (error) {
       if (userSelected || (error is! Exception && error is! StateError)) rethrow;
@@ -1250,13 +1262,22 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final settled = !selected && at == null && _shownIndex == null && s.index >= 0;
     if (settled) _reshuffleIfRoundAgain(index);
     final hasItem = index >= 0 && index < _entries.length;
+    // A silent player can stop without an interruption notification. Try
+    // once on that edge, never repeatedly while another app has the audio.
+    final live = remote && hasItem && !_carConnected && s.playing && !out.connectionLost.value;
+    final sync = live && _keepAlive.playing;
+    if (live && _sessionReady && !sync) unawaited(_keepAlive.recover());
+    // Send the item and controls together when the session is ready again.
+    final resumed = sync && !_sessionReady;
+    _sessionReady = sync;
     // Players learn a track's length only after it starts, and may report
     // zero until then (ExoPlayer at a gapless switch, renderers before the
     // next track's first poll): zero means not known yet.
     final reported = settled ? _known(s.duration) : null;
     final sent = playbackState.valueOrNull;
     if (hasItem &&
-        (refreshItem || sent?.queueIndex != index || mediaItem.value?.id != _entries[index].resource.uri.toString())) {
+        (refreshItem || resumed || sent?.queueIndex != index ||
+            mediaItem.value?.id != _entries[index].resource.uri.toString())) {
       mediaItem.add(_mediaItem(_entries[index], reported));
     } else if (hasItem && reported != null && mediaItem.value?.duration != reported) {
       mediaItem.add(mediaItem.value!.copyWith(duration: reported));
@@ -1342,9 +1363,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     // A renderer can report Play before iOS starts the silent player.
     // Keep Now Playing in step once per advancing second, without
     // polling again or refreshing the car queue on position ticks.
-    final sync = remote && hasItem && !_carConnected && s.playing && _keepAlive.playing &&
-        !out.connectionLost.value && sent != null && position.inSeconds > sent.updatePosition.inSeconds;
-    if (sync || sent == null || !onlyTimePassed(sent, next)) playbackState.add(next);
+    if (sent == null || resumed || (sync && position.inSeconds > sent.updatePosition.inSeconds) ||
+        !onlyTimePassed(sent, next)) {
+      playbackState.add(next);
+    }
   }
 
   static final _shuffleOff =

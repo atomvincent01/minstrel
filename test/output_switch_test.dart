@@ -89,8 +89,14 @@ class _Output extends Fake implements Output {
 
 class _Session extends Fake implements KeepAlive {
   bool requested = false;
+  int recoveries = 0;
   @override
   bool playing = false;
+
+  @override
+  Future<void> recover({bool suspended = false}) async {
+    recoveries++;
+  }
 
   @override
   void update({required bool active, required bool playing}) {
@@ -435,13 +441,17 @@ void main() {
     player.refreshNowPlaying();
     await advance();
     expect(player.playbackState.value.updatePosition, const Duration(seconds: 4));
+    expect(session.recoveries, 0);
     session.playing = false;
     player.refreshNowPlaying();
-    await advance();
+    await advance(500);
+    await advance(500);
+    expect(session.recoveries, 1);
     expect(player.playbackState.value.updatePosition, const Duration(seconds: 4));
     session.playing = true;
     await advance();
     expect(player.playbackState.value.updatePosition, const Duration(seconds: 6));
+    expect(session.recoveries, 1);
     expectNoTransfer(wiim);
     await player.click();
     expect(wiim.state.playing, isFalse);
@@ -460,11 +470,47 @@ void main() {
     player.carConnected = true;
     await advance();
     expect(player.playbackState.value.updatePosition, const Duration(seconds: 37));
+    expect(session.recoveries, 1);
     wiim.report(const OutputState(index: 1, playing: true, duration: Duration(minutes: 4)));
     updates.add(wiim.state);
     expect(player.playbackState.value.updatePosition, Duration.zero);
     expect(player.mediaItem.value?.title, nativeQueue[1].item.title);
     expect(player.mediaItem.value?.artUri, nativeQueue[1].item.albumArt);
+    player.saveNow();
+  });
+
+  testWidgets('returning to a playing WiiM restores iOS controls without a speaker command', (tester) async {
+    final session = _Session();
+    createPlayer(keepAlive: session);
+    final original = _Renderer()
+      ..state = const OutputState(index: 0, playing: true)
+      ..answer.complete(nativeQueue);
+    await restoreWiiM(original);
+    final updates = StreamController<OutputState>.broadcast(sync: true);
+    addTearDown(updates.close);
+    final fresh = _Renderer(states: updates.stream)
+      ..state = const OutputState(index: 1, playing: true, position: Duration(seconds: 39));
+    final reconnected = player.adopt(fresh);
+    await tester.pump();
+    expect(session.recoveries, 0);
+    fresh.answer.complete(nativeQueue);
+    expect(await reconnected, isTrue);
+    expect(session.recoveries, 1);
+    expect(player.mediaItem.value?.title, nativeQueue.last.item.title);
+    final before = player.playbackState.value;
+    final item = player.mediaItem.value;
+    session.playing = true;
+    updates.add(fresh.state);
+    final restored = player.playbackState.value;
+    expect(restored, isNot(same(before)));
+    expect(player.mediaItem.value, isNot(same(item)));
+    expect(restored.updatePosition, fresh.state.position);
+    expect(restored.controls[1], MediaControl.pause);
+    updates.add(fresh.state);
+    expect(player.playbackState.value, same(restored));
+    expect(session.recoveries, 1);
+    expectNoTransfer(original);
+    expectNoTransfer(fresh);
     player.saveNow();
   });
 
