@@ -3,12 +3,17 @@ import 'package:flutter/services.dart';
 
 import '../cache/artwork_cache.dart';
 import '../playback/audio_handler.dart';
+import '../widgets/fast_scroll.dart';
 import 'car_library.dart';
 
 /// CarPlay's screens are native templates (ios/Runner/CarPlay*.swift); they
 /// read the same [CarLibrary] as Android Auto over this channel.
 class CarPlayBridge {
   static const _channel = MethodChannel('org.minstrelplayer/carplay');
+
+  // The thumbnail proxy only keeps a bounded number of registrations.
+  // Keep the sources in Dart until CarPlay selects a range to display.
+  final _artwork = <String, Map<String, CarNode>>{};
 
   final CarLibrary car;
   final MinstrelAudioHandler player;
@@ -37,9 +42,23 @@ class CarPlayBridge {
       case 'children':
         final id = args['id'] as String;
         final limit = id == CarLibrary.queue ? args['limit'] as int? : null;
-        return [for (final n in await car.children(id, pageSize: limit)) _encode(n)];
+        final rows = await car.children(id, pageSize: limit, complete: true);
+        final folder = args['folder'] as String?;
+        if (folder != null) {
+          _artwork[folder] = {for (final n in rows) if (n.art != null || n.placeholder != null) n.id: n};
+        }
+        return [for (final n in rows) _encode(n, deferArt: folder != null)];
+      case 'artwork':
+        final sources = _artwork[args['folder']];
+        return {
+          for (final id in args['ids'] as List)
+            if (sources?[id] case final node?) id: ?_artUrl(node),
+        };
+      case 'closeFolder':
+        _artwork.remove(args['folder']);
+        return null;
       case 'play':
-        await car.play(args['id'] as String);
+        await car.play(args['id'] as String, complete: true);
         return null;
       case 'repeat':
         await player.cycleRepeat();
@@ -51,11 +70,15 @@ class CarPlayBridge {
     throw MissingPluginException(call.method);
   }
 
-  static Map<String, Object?> _encode(CarNode n) => {
+  static String? _artUrl(CarNode n) => artworkCache.carUrl(n.art, placeholder: n.placeholder)?.toString();
+
+  static Map<String, Object?> _encode(CarNode n, {bool deferArt = false}) => {
         'id': n.id,
         'title': n.title,
+        // Preserve the server menu's promoted shortcuts and track order.
+        if (n.browsable && n.placeholder == null) 'indexKey': fastScrollKey(n.title),
         'subtitle': n.subtitle,
-        'art': artworkCache.carUrl(n.art, placeholder: n.placeholder)?.toString(),
+        if (!deferArt) 'art': _artUrl(n),
         'current': n.current,
         'browsable': n.browsable,
         'playable': n.playable,

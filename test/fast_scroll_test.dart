@@ -13,6 +13,13 @@ void main() {
     expect(fastScrollLetter('Чайковский'), 'Ч');
   });
 
+  test('CarPlay prefixes use the same folded initials as the phone', () {
+    expect(fastScrollKey('  "Scóoter'), 'SCOOTER');
+    expect(fastScrollKey('10cc'), '#10CC');
+    expect(fastScrollKey('Čajkovskij'), 'CAJKOVSKIJ');
+    expect(fastScrollKey(''), '#');
+  });
+
   Widget app({required bool enabled, VoidCallback? onDragStart}) {
     final names = [for (var i = 0; i < 260; i++) '${String.fromCharCode(65 + i ~/ 10)}name $i'];
     return MaterialApp(

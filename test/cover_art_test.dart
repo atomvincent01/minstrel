@@ -20,14 +20,13 @@ import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
-import 'package:minstrel/car/carplay.dart';
 import 'package:minstrel/folder_shortcuts.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'http_binding.dart';
-import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, container, didl, track;
+import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, carPlayRequests, container, didl, track;
 
 // A 50-pixel blue square. Rendering a frame exercises the real image decoder.
 final _png = base64Decode(
@@ -230,24 +229,25 @@ void main() {
       final folders = FolderShortcuts(await SharedPreferences.getInstance(), 'shortcuts');
       addTearDown(folders.dispose);
       menus.folderShortcuts = (udn) => (folders: folders, directory: registry.server(udn)!.contentDirectory);
-      final modes = ValueNotifier(false);
-      addTearDown(modes.dispose);
-      const channel = MethodChannel('org.minstrelplayer/carplay');
-      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (_) async => null);
-      addTearDown(() {
-        channel.setMethodCallHandler(null);
-        messenger.setMockMethodCallHandler(channel, null);
-      });
-      await CarPlayBridge(menus, player, modes).start();
+      final invoke = await carPlayRequests(menus, player);
 
-      Future<Uri> carImage(String id, String title) async {
-        final call = MethodCall('children', {'id': id, 'limit': 1});
-        final result = await messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(call), null);
-        final row = (channel.codec.decodeEnvelope(result!) as List).single as Map;
+      Future<Uri> carImage(String id, String title, {bool folder = false}) async {
+        final rows = await invoke('children', {'id': id, 'limit': 1, if (folder) 'folder': 'snapshot'}) as List;
+        final row = rows.single as Map;
         expect(row['title'], title);
         expect(row['current'], id == CarLibrary.queue);
-        final car = Uri.parse(row['art'] as String);
+        var art = row['art'];
+        if (folder) {
+          expect(art, isNull);
+          expect(row['indexKey'], isNull, reason: 'shortcuts retain their promoted position');
+          final selection = {'folder': 'snapshot', 'ids': [row['id'], 'other']};
+          final urls = await invoke('artwork', selection) as Map;
+          expect(urls.keys, [row['id']]);
+          art = urls[row['id']];
+          await invoke('closeFolder', {'folder': 'snapshot'});
+          expect(await invoke('artwork', selection), isEmpty);
+        }
+        final car = Uri.parse(art as String);
         final android = carMediaItem((await menus.children(id)).last).artUri!;
         expect(android.scheme, 'content');
         expect(android.queryParameters['u'], car.toString());
@@ -257,7 +257,7 @@ void main() {
       }
 
       final icon = await carImage(CarLibrary.library, 'Music');
-      final shortcut = await carImage((await menus.children(CarLibrary.library)).single.id, 'Albums');
+      final shortcut = await carImage((await menus.children(CarLibrary.library)).single.id, 'Albums', folder: true);
       final car = await carImage(CarLibrary.queue, 'Second');
       expect(requests, isEmpty);
       final serverImage = http.get(icon);

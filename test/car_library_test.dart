@@ -5,9 +5,13 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
+import 'package:minstrel/folder_shortcuts.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library_fixtures.dart';
+
+class _Directory extends Fake implements ContentDirectory {}
 
 class FakeSource implements CarSource {
   final Map<String, List<DidlObject>> tree;
@@ -29,11 +33,12 @@ class FakeSource implements CarSource {
 
   /// Set to make every browse fail, as patchy coverage does.
   Object? failWith;
+  BrowseResult Function(List<DidlObject>, int, int) page = browsePage;
 
   @override
   Future<BrowseResult> browse(String udn, String objectId, {int start = 0, int count = 200}) async {
     if (failWith != null) throw failWith!;
-    return browsePage(tree[objectId] ?? const [], start, count);
+    return page(tree[objectId] ?? const [], start, count);
   }
 
   @override
@@ -259,6 +264,88 @@ void main() {
     expect(player.start, 12);
     await car.play('t|uuid%3Aminim|big|x11');
     expect(player.start, 11, reason: 'older menus only saved the item ID');
+  });
+
+  test('CarPlay follows short pages after a retry and plays a repeated track beyond the Android Auto limit', () async {
+    const id = 'c|uuid%3Aminim|big';
+    final [first, video, second, last] = source.tree['pastorale']!;
+    source.tree['big'] = [first, video, ...List.filled(CarLibrary.maxItems, second), first, last];
+    expect(await car.children(id), hasLength(CarLibrary.maxItems - 1));
+    final starts = <int>[];
+    var offline = true;
+    source.page = (objects, start, count) {
+      starts.add(start);
+      if (offline && start > 0) throw const SocketException('No network');
+      final page = browsePage(objects, start, count.clamp(1, 150));
+      return BrowseResult(page.objects, 0, page.updateId);
+    };
+    final trouble = (await car.children(id, complete: true)).single;
+    expect(trouble.title, 'Try again');
+    offline = false;
+    starts.clear();
+    final rows = await car.children(trouble.id, complete: true);
+    final length = source.tree['big']!.length;
+    expect(starts, [for (var start = 0; start < length; start += 150) start, length]);
+    expect(rows, hasLength(CarLibrary.maxItems + 3));
+    expect(rows.last.title, last.title);
+    final repeated = rows[rows.length - 2];
+    expect(repeated.id, 't|uuid%3Aminim|big|t1|${CarLibrary.maxItems + 2}');
+    wholeList.value = true;
+    await car.play(repeated.id, complete: true);
+    expect(player.played, rows.map((row) => row.title));
+    expect(player.start, CarLibrary.maxItems + 1);
+    await car.retryFailed();
+  });
+
+  test('CarPlay registers only the selected album covers in a folder larger than the thumbnail registry', () async {
+    source.tree['albums'] = didl([
+      for (var i = 0; i < 4100; i++)
+        container('a$i', 'Édition $i', tags: '<upnp:albumArtURI>http://server/$i.png</upnp:albumArtURI>'),
+    ]);
+    final invoke = await carPlayRequests(car, player);
+    const folder = 'large';
+    final rows = await invoke('children', {'id': 'c|uuid%3Aminim|albums', 'folder': folder}) as List;
+    expect(rows, hasLength(4100));
+    expect(rows.last['indexKey'], 'EDITION 4099');
+    expect(rows.every((row) => row['art'] == null), isTrue);
+    final ids = [rows.first['id'], rows.last['id']];
+    final artwork = await invoke('artwork', {'folder': folder, 'ids': ids}) as Map;
+    expect(artwork.keys, ids);
+    await invoke('closeFolder', {'folder': folder});
+  });
+
+  test('CarPlay reads past a thousand one-row pages even without a total', () async {
+    final objects = didl([for (var i = 0; i < 1100; i++) container('a$i', 'Artist $i')]);
+    source.page = (_, start, _) => BrowseResult(objects.skip(start).take(1).toList(), 0, 1);
+    final rows = await car.children('c|uuid%3Aminim|artists', complete: true);
+    expect(rows.map((row) => row.title), objects.map((item) => item.title));
+  });
+
+  test('CarPlay offers a retry if a server never ends an unknown-length listing', () async {
+    const id = 'c|uuid%3Aminim|pastorale';
+    // Keep the fake finite even if the guard regresses.
+    source.page = (objects, start, count) => BrowseResult(start < 2048 ? [objects.first] : const [], 0, 1);
+    final trouble = (await car.children(id, complete: true)).single;
+    expect(trouble.title, 'Try again');
+    source.page = browsePage;
+    await car.retryFailed();
+  });
+
+  test('CarPlay promotes a late root shortcut once and keeps the raw track position', () async {
+    final server = (await car.children(CarLibrary.library)).single.id;
+    final [albums, photos] = source.tree['0']!;
+    final track = source.tree['pastorale']!.first;
+    source.tree['0'] = [...List.filled(CarLibrary.maxItems, track), photos, albums, track];
+    SharedPreferences.setMockInitialValues({'shortcuts': <String>['albums', 'p', 'Albums']});
+    final folders = FolderShortcuts(await SharedPreferences.getInstance(), 'shortcuts');
+    addTearDown(folders.dispose);
+    car.folderShortcuts = (_) => (folders: folders, directory: _Directory());
+    final rows = await car.children(server, complete: true);
+    expect(rows, hasLength(CarLibrary.maxItems + 2));
+    expect(rows.first.title, albums.title);
+    expect(rows.first.placeholder, isNotNull);
+    expect(rows.skip(1).every((row) => row.playable), isTrue);
+    expect(rows.last.id, 't|uuid%3Aminim|0|t1|${CarLibrary.maxItems + 2}');
   });
 
   test('search lists artists, albums, then tracks', () async {

@@ -1,8 +1,10 @@
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Icons;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:minstrel/car/car_library.dart';
+import 'package:minstrel/car/carplay.dart';
 import 'package:minstrel/playback/audio_handler.dart';
 import 'package:minstrel/playback/local_output.dart';
 import 'package:minstrel/playback/output.dart';
@@ -22,6 +24,29 @@ void expectTrackArtwork(WidgetTester tester, Finder row, double side) {
 
 CarServer carServer({String udn = 'uuid:minim', String name = 'MinimServer', String? via = 'Home', Uri? icon}) =>
     (udn: udn, name: name, via: via, icon: icon, placeholder: Icons.dns);
+
+/// Exercise the same channel and codec as the CarPlay scene.
+Future<Future<Object?> Function(String, Map<String, Object>)> carPlayRequests(CarLibrary menus, CarTestPlayer player) async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final modes = ValueNotifier(false);
+  addTearDown(modes.dispose);
+  const channel = MethodChannel('org.minstrelplayer/carplay');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) async => null);
+  addTearDown(() {
+    channel.setMethodCallHandler(null);
+    messenger.setMockMethodCallHandler(channel, null);
+  });
+  await CarPlayBridge(menus, player, modes).start();
+
+  Future<Object?> invoke(String method, Map<String, Object> args) async {
+    final call = MethodCall(method, args);
+    final result = await messenger.handlePlatformMessage(channel.name, channel.codec.encodeMethodCall(call), null);
+    return channel.codec.decodeEnvelope(result!);
+  }
+
+  return invoke;
+}
 
 class _Output extends Fake implements LocalOutput {
   @override

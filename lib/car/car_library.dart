@@ -88,11 +88,10 @@ class CarLibrary {
   static const library = 'library';
   static const queue = 'queue';
 
-  /// Lists longer than this are cut short; the phone app and search are
-  /// there for the rest. Android Auto asks for a whole list at once, so
-  /// this is what it can reach, A–Z jump included.
+  /// Android Auto's browsing limit and the maximum live queue window.
   static const maxItems = 1000;
   static const _maxHistory = 12;
+  static const _maxRepeatedPages = 32;
 
   final CarSource source;
   final CarPlayer player;
@@ -181,10 +180,9 @@ class CarLibrary {
   static const _maxRetries = 30;
   int _retries = 0;
 
-  Future<List<CarNode>> children(String id, {int? page, int? pageSize}) =>
-      _children(id, shownAs: id, page: page, pageSize: pageSize);
-
-  Future<List<CarNode>> _children(String id, {required String shownAs, int? page, int? pageSize}) async {
+  /// CarPlay groups a [complete] folder after filtering and promotion.
+  /// Queue windows and the other tabs are independent of folder paging.
+  Future<List<CarNode>> children(String id, {int? page, int? pageSize, bool complete = false}) async {
     if (id == history) return _history();
     if (id == queue) return _queue(page, pageSize);
     if (id == library) {
@@ -194,14 +192,18 @@ class CarLibrary {
               subtitle: s.via == null ? null : 'via ${s.via}', art: s.icon, placeholder: s.placeholder, browsable: true),
       ];
     }
-    final parts = _parts(id);
-    // Pressed after it failed: ask for the node it stands for, afresh.
-    if (parts case ['r', final target, ...]) return _children(target, shownAs: id, page: page, pageSize: pageSize);
+    // A retry row still shows the original folder, including its paging mode.
+    var target = id;
+    var parts = _parts(id);
+    if (parts case ['r', final folder, ...]) {
+      target = folder;
+      parts = _parts(folder);
+    }
     if (parts.length != 3 || parts[0] != 'c') return const [];
     final udn = parts[1], containerId = parts[2];
-    final start = page != null && pageSize != null ? page * pageSize : 0;
-    final count = pageSize ?? maxItems;
-    if (start < 0 || count <= 0 || start >= maxItems) return const [];
+    final start = !complete && page != null && pageSize != null ? page * pageSize : 0;
+    final count = complete ? null : pageSize ?? maxItems;
+    if (start < 0 || start >= maxItems || (count != null && count <= 0)) return const [];
     try {
       final saved = folderShortcuts?.call(udn);
       if (containerId == '0' && saved != null) {
@@ -214,19 +216,19 @@ class CarLibrary {
       // behind these menus time out quietly. An empty list is read as a
       // folder with nothing in it, so say what happened and give the driver
       // one thing to press.
-      _failed[shownAs] = id;
+      _failed[id] = target;
       _retries = 0;
       _retrying ??= Timer.periodic(retryEvery, (_) => retryFailed());
-      return [_trouble(id, udn)];
+      return [_trouble(target, udn)];
     }
   }
 
   /// Both cars open a shortcut as the original folder, so Back returns
   /// straight to the server. Only folders gain shortcuts, never video playback.
   Future<List<CarNode>> _serverMenu(
-    String udn, FolderShortcuts folders, ContentDirectory directory, int start, int count,
+    String udn, FolderShortcuts folders, ContentDirectory directory, int start, int? count,
   ) async {
-    final root = await _listing(udn, '0');
+    final root = await _listing(udn, '0', count: count == null ? null : maxItems);
     final links = folders.inCar;
     final excluded = {
       if (links.isNotEmpty)
@@ -247,7 +249,7 @@ class CarLibrary {
       }
     }
 
-    final end = min(start + count, maxItems);
+    final end = count == null ? links.length + root.length : min(start + count, maxItems);
     final rows = <CarNode>[];
     // Avoid flooding the server with metadata requests for long collections.
     const batch = 4;
@@ -333,23 +335,25 @@ class CarLibrary {
     return out;
   }
 
-  /// Plays what a node stands for.
-  Future<void> play(String id) async {
+  /// Plays what a node stands for, using the same [complete] folder as [children].
+  Future<void> play(String id, {bool complete = false}) async {
     final parts = _parts(id);
     switch (parts) {
       case ['q', _]:
         final at = player.queue.entries.indexWhere((e) => _queueIds[e] == id);
         if (at >= 0) await player.resume(index: at);
       case ['t', final udn, final parent, final item, ...final row]:
-        final objects = await _listing(udn, parent);
-        final tracks = objects.whereType<DidlItem>().where((i) => i.isAudio).toList();
+        final objects = await _listing(udn, parent, count: complete ? null : maxItems);
         // The raw row distinguishes repeated IDs. Older car menus only
         // supplied the ID, and a server may have moved a track since.
         final index = int.tryParse(row.firstOrNull ?? '');
-        final selected = index == null || index < 0 ? null : objects.elementAtOrNull(index);
-        final at = selected is DidlItem && selected.id == item
-            ? tracks.indexOf(selected)
-            : tracks.indexWhere((t) => t.id == item);
+        final tracks = <DidlItem>[];
+        var at = -1;
+        for (final (i, object) in objects.indexed) {
+          if (object is! DidlItem || !object.isAudio) continue;
+          if (object.id == item && (at < 0 || i == index)) at = tracks.length;
+          tracks.add(object);
+        }
         if (at < 0) return;
         if (playFromHereOnTap?.value == true) {
           final (queue, start) = tapQueue(tracks, at, wrap: playFromHereWraps?.value == true);
@@ -424,13 +428,30 @@ class CarLibrary {
     }
   }
 
-  Future<List<DidlObject>> _listing(String udn, String containerId, {int start = 0, int count = maxItems}) async {
+  /// A null [count] follows every page, even on servers that return short pages.
+  Future<List<DidlObject>> _listing(String udn, String containerId, {int start = 0, required int? count}) async {
     final items = <DidlObject>[];
-    while (items.length < count) {
+    var limit = count;
+    var repeats = 0;
+    List<String>? previous;
+    while (limit == null || items.length < limit) {
       final offset = start + items.length;
-      final r = await source.browse(udn, containerId, start: offset, count: count - items.length);
+      final r = count == null
+          ? await source.browse(udn, containerId, start: offset)
+          : await source.browse(udn, containerId, start: offset, count: count - items.length);
       items.addAll(r.objects);
       if (r.nextStart(offset) == null) break;
+      if (limit != null) continue;
+      if (r.totalMatches > 0) {
+        limit = r.totalMatches;
+        continue;
+      }
+      // No page budget for an unknown total. Guard only a server that
+      // repeatedly sends the very same page regardless of the offset.
+      final ids = [for (final object in r.objects) object.id];
+      repeats = listEquals(ids, previous) ? repeats + 1 : 0;
+      if (repeats >= _maxRepeatedPages) throw const FormatException('Server repeats the same page');
+      previous = ids;
     }
     return items;
   }
