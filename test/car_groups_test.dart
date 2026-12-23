@@ -44,6 +44,18 @@ void main() {
     expect(groups.map((g) => g.label), ['Bach 1', 'Bach 2', 'Bach 3–Be']);
   });
 
+  test('never merges across alphabets', () {
+    final titles = [
+      for (var i = 0; i < 30; i++) 'Tango $i',
+      for (var i = 0; i < 5; i++) 'Zappa $i',
+      for (final name in ['Агата', 'Бах', 'Сплин', 'Яблоко']) name,
+      'Ωmega',
+    ];
+    final groups = carGroups(titles);
+    expectPartition(groups, titles.length);
+    expect(groups.map((g) => g.label), ['T–Z', 'Ω', 'А–Я']);
+  });
+
   test('a smaller size gives finer groups', () {
     final titles = [for (var i = 0; i < 40; i++) 'S${String.fromCharCode(97 + i % 26)}${i ~/ 26}'];
     final groups = carGroups(titles, size: 10);
