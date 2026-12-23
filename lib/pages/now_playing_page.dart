@@ -467,13 +467,13 @@ class _VolumeControl extends StatelessWidget {
     if (compact) {
       return MenuAnchor(
         onOpen: onOpen,
-        menuChildren: [
-          SizedBox(
-            width: 48,
-            height: math.min(360.0, MediaQuery.sizeOf(context).height * 0.65),
-            child: RotatedBox(quarterTurns: 3, child: slider),
-          ),
-        ],
+        style: const MenuStyle(
+          alignment: AlignmentDirectional.bottomCenter,
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+        ),
+        // The menu starts at the anchor, so shift it back by half its width.
+        alignmentOffset: const Offset(-kMinInteractiveDimension / 2, 4),
+        menuChildren: [_VolumePopup(value: value, slider: slider)],
         builder: (context, controller, _) => PlayerShortcut(
           onPressed: controller.isOpen ? controller.close : controller.open,
           icon: Icon(value == 0 ? Icons.volume_off : Icons.volume_up, semanticLabel: 'Volume'),
@@ -490,6 +490,65 @@ class _VolumeControl extends StatelessWidget {
       ],
     );
   }
+}
+
+/// The timer lives only as long as the mini player's open volume menu.
+class _VolumePopup extends StatefulWidget {
+  final double value;
+  final Widget slider;
+
+  const _VolumePopup({required this.value, required this.slider});
+
+  @override
+  State<_VolumePopup> createState() => _VolumePopupState();
+}
+
+class _VolumePopupState extends State<_VolumePopup> {
+  Timer? _hide;
+  int _touches = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _hideSoon();
+  }
+
+  @override
+  void didUpdateWidget(_VolumePopup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Side buttons can also adjust the volume while the menu is open.
+    if (_touches == 0 && widget.value != oldWidget.value) _hideSoon();
+  }
+
+  void _hideSoon() {
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 3), () => MenuController.maybeOf(context)?.close());
+  }
+
+  void _release(PointerEvent event) {
+    if (--_touches == 0) _hideSoon();
+  }
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: (_) {
+          _touches++;
+          _hide?.cancel();
+        },
+        onPointerUp: _release,
+        onPointerCancel: _release,
+        child: SizedBox(
+          width: kMinInteractiveDimension,
+          height: math.min(360.0, MediaQuery.sizeOf(context).height * 0.65),
+          child: RotatedBox(quarterTurns: 3, child: widget.slider),
+        ),
+      );
 }
 
 /// The usual track with a tick where the renderer applies no gain (0 dB),
