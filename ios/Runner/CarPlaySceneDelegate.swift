@@ -140,23 +140,20 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     if let label = state.group {
       let members = nodes.filter { $0.groupLabel == label }
       if !members.isEmpty {
-        let name = members.first?.groupScript.map { "\($0) \(label)" } ?? label
-        let header = "\(name) · \(members.count) of \(nodes.count)"
+        let header = "\(label) · \(members.count) of \(nodes.count)"
         list.updateSections([CPListSection(items: members.prefix(limit).map(item), header: header, sectionIndexTitle: nil)])
         return
       }
       state.group = nil
     }
-    var groups: [Int: (label: String, script: String?, count: Int)] = [:]
+    var groups: [Int: (label: String, count: Int)] = [:]
     for node in nodes {
       guard let index = node.group, let label = node.groupLabel else { continue }
-      groups[index, default: (label, node.groupScript, 0)].count += 1
+      groups[index, default: (label, 0)].count += 1
     }
     let rows = groups.keys.sorted().prefix(limit).compactMap { index -> CPListItem? in
       guard let group = groups[index] else { return nil }
-      // Cyrillic А–С looks like Latin A–C; say which alphabet it is.
-      let detail = group.script.map { "\($0) · \(group.count)" } ?? "\(group.count)"
-      let row = CPListItem(text: group.label, detailText: detail)
+      let row = CPListItem(text: group.label, detailText: "\(group.count)")
       row.accessoryType = .disclosureIndicator
       row.handler = { [weak self, weak list] _, completion in
         guard let self, let list else { return completion() }

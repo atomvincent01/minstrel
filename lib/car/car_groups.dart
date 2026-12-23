@@ -9,9 +9,7 @@ import '../widgets/fast_scroll.dart';
 /// of it and is still quick to scroll.
 const carGroupSize = 100;
 
-/// [script] names the alphabet of a non-Latin group, such as Cyrillic,
-/// whose letters (А–С) can look Latin.
-typedef CarGroup = ({String label, List<int> members, String? script});
+typedef CarGroup = ({String label, List<int> members});
 
 /// The fewest runs of neighbouring letters, A–C or S, with at most [size]
 /// titles each. A run never crosses from one alphabet into another, so
@@ -39,11 +37,7 @@ List<CarGroup> carGroups(List<String> titles, {int size = carGroupSize}) {
   void close() {
     if (run.isEmpty) return;
     final label = run.length == 1 ? run.first.label : '${run.first.label}–${run.last.label}';
-    groups.add((
-      label: label,
-      members: [for (final unit in run) ...unit.members]..sort(),
-      script: _scriptNames[script],
-    ));
+    groups.add((label: label, members: [for (final unit in run) ...unit.members]..sort()));
     run = [];
     count = 0;
   }
@@ -61,7 +55,7 @@ List<CarGroup> carGroups(List<String> titles, {int size = carGroupSize}) {
 
 void _split(List<int> members, List<String> keys, int depth, String label, int size, List<CarGroup> out) {
   if (members.length <= size) {
-    out.add((label: label, members: members, script: null));
+    out.add((label: label, members: members));
     return;
   }
   final buckets = SplayTreeMap<String, List<int>>();
@@ -72,8 +66,7 @@ void _split(List<int> members, List<String> keys, int depth, String label, int s
   if (buckets.length == 1 && buckets.containsKey('')) {
     // The same title many times over: nothing left to split by.
     for (var start = 0, n = 1; start < members.length; start += size, n++) {
-      final end = (start + size).clamp(0, members.length);
-      out.add((label: '$label $n', members: members.sublist(start, end), script: null));
+      out.add((label: '$label $n', members: members.sublist(start, (start + size).clamp(0, members.length))));
     }
     return;
   }
@@ -89,14 +82,12 @@ int _script(String label) {
   final c = label.isEmpty ? '#' : label[0].toUpperCase();
   if (c.toLowerCase() == c || RegExp('[A-Z]').hasMatch(c)) return 0;
   final code = c.runes.first;
-  for (final (i, (start, end)) in _scriptRanges.indexed) {
+  const ranges = [(0x370, 0x3ff), (0x400, 0x52f), (0x530, 0x58f), (0x590, 0x5ff), (0x600, 0x6ff)];
+  for (final (i, (start, end)) in ranges.indexed) {
     if (code >= start && code <= end) return i + 1;
   }
   return 0x10000 + (code >> 8);
 }
-
-const _scriptRanges = [(0x370, 0x3ff), (0x400, 0x52f), (0x530, 0x58f), (0x590, 0x5ff), (0x600, 0x6ff)];
-const _scriptNames = {1: 'Greek', 2: 'Cyrillic', 3: 'Armenian', 4: 'Hebrew', 5: 'Arabic'};
 
 /// The folded title from its first letter or digit, as [fastScrollLetter]
 /// reads it.
