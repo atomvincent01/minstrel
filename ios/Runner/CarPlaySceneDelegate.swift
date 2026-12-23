@@ -4,7 +4,8 @@ import UIKit
 /// The CarPlay screen: Recent, Library and Queue over the Dart car library,
 /// which keeps it to audio. Playback itself is the app's usual Now Playing.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate,
-  CPNowPlayingTemplateObserver, CPTabBarTemplateDelegate {
+  CPNowPlayingTemplateObserver, CPTabBarTemplateDelegate,
+  CPInterfaceControllerDelegate, CPSessionConfigurationDelegate {
   private let bridge = CarPlayBridge.shared
   private var interface: CPInterfaceController?
   private var tabBar: CPTabBarTemplate?
@@ -14,11 +15,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
   private let images = NSCache<NSURL, UIImage>()
   private var pending: [URL: [CPListItem]] = [:]
   private var session: URLSession?
+  private var configuration: CPSessionConfiguration?
 
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController
   ) {
     interface = interfaceController
+    interfaceController.delegate = self
+    configuration = CPSessionConfiguration(delegate: self)
     session = URLSession(configuration: .ephemeral)
     images.countLimit = 120
     let playing = CPNowPlayingTemplate.shared
@@ -29,7 +33,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     bridge.onChanged = { [weak self] id in self?.changed(id) }
     bridge.onModes = { [weak self] in self?.showModes() }
     showModes()
-    let tabBar = CPTabBarTemplate(templates: [loadingList()])
+    let tabBar = CPTabBarTemplate(templates: [loadingList("Minstrel")])
     tabBar.delegate = self
     self.tabBar = tabBar
     interfaceController.setRootTemplate(tabBar, animated: false, completion: nil)
@@ -49,6 +53,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     bridge.connected = false
     bridge.onChanged = nil
     bridge.onModes = nil
+    configuration = nil
+    interfaceController.delegate = nil
     interface = nil
     tabBar = nil
     tabs = [:]
@@ -66,10 +72,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     } else {
       if let list = tabs[id], id != "queue" || tabBar?.selectedTemplate === list { fill(list, id) }
       if id == "queue", let queueList { fill(queueList, id) }
-      if id.hasPrefix("c|"), let interface {
-        for case let list as CPListTemplate in interface.templates where (list.userInfo as? String) == id {
-          fill(list, id)
+      if let interface, id.hasPrefix("c|") || id.hasPrefix("r|") {
+        for template in interface.templates {
+          var current = template.userInfo as? FolderScreen
+          while let screen = current {
+            if screen.directory.node.id == id { screen.stale = true }
+            current = screen.displaced?.userInfo as? FolderScreen
+          }
         }
+        if let top = interface.topTemplate { refreshFolder(top) }
       }
     }
   }
@@ -79,7 +90,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       guard let self, let tabBar, self.tabBar === tabBar, !roots.isEmpty else { return }
       var tabs: [String: CPListTemplate] = [:]
       let templates = roots.map { root -> CPListTemplate in
-        let list = self.tabs[root.id] ?? self.list(for: root)
+        let list = self.tabs[root.id] ?? self.loadingList(root.title)
         list.tabTitle = root.title
         let icon = ["history": "clock", "queue": "list.bullet"][root.id] ?? "music.note.list"
         list.tabImage = UIImage(systemName: icon)
@@ -103,29 +114,19 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
   }
 
-  private func loadingList() -> CPListTemplate {
-    let list = CPListTemplate(title: "Minstrel", sections: [])
+  private func loadingList(_ title: String) -> CPListTemplate {
+    let list = CPListTemplate(title: title, sections: [])
     list.emptyViewTitleVariants = ["Loading…"]
     return list
   }
 
-  private func list(for node: CarNode) -> CPListTemplate {
-    let list = CPListTemplate(title: node.title, sections: [])
-    list.userInfo = node.id
-    list.emptyViewTitleVariants = ["Loading…"]
-    return list
-  }
-
-  private func fill(
-    _ list: CPListTemplate, _ id: String, ready: @escaping (ArraySlice<CarNode>?) -> Void = { _ in }
-  ) {
+  private func fill(_ list: CPListTemplate, _ id: String) {
     bridge.nodes("children", id: id, limit: CPListTemplate.maximumItemCount) {
       [weak self, weak interface, weak list] nodes in
-      guard let self, let list, let interface, self.interface === interface else { return ready(nil) }
+      guard let self, let list, let interface, self.interface === interface else { return }
       let shown = nodes.prefix(CPListTemplate.maximumItemCount)
       list.emptyViewTitleVariants = [id == "library" ? "No music servers found" : "Nothing here"]
       list.updateSections([CPListSection(items: shown.map(self.item))])
-      ready(shown)
     }
   }
 
@@ -144,27 +145,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     guard let interface else { return completion() }
     if node.browsable {
       guard let parent = interface.topTemplate else { return completion() }
-      let list = list(for: node)
-      if interface.templates.count < Self.folderDepth {
-        fill(list, node.id)
-        push(list, from: parent, limit: Self.folderDepth, completion)
-        return
-      }
-      // At the last folder level, keep CarPlay's row spinner until we know
-      // whether this is another folder list or a list of tracks.
-      fill(list, node.id) { [weak self, weak parent] shown in
-        guard let self, let parent, let shown else { return completion() }
-        let hasFolders = shown.contains(where: \.browsable)
-        if hasFolders {
-          // Keep the displaced list, including its own Back action. A track
-          // list uses native Back so the album list stays exactly in place.
-          list.backButton = CPBarButton(title: "Back") { [weak self, weak list] _ in
-            guard let list else { return }
-            self?.push(parent, from: list, limit: Self.folderDepth)
-          }
-        }
-        self.push(list, from: parent, limit: hasFolders ? Self.folderDepth : Self.listDepth, completion)
-      }
+      open(node, from: parent, completion)
     } else if node.playable {
       bridge.call("play", ["id": node.id]) { [weak self, weak interface] _ in
         completion()
@@ -173,6 +154,206 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       }
     } else {
       completion()
+    }
+  }
+
+  /// All views of one folder share a single set of artwork sources in Dart.
+  private final class FolderArtwork {
+    let key = UUID().uuidString
+
+    deinit {
+      DispatchQueue.main.async { [key] in
+        CarPlayBridge.shared.call("closeFolder", ["folder": key]) { _ in }
+      }
+    }
+  }
+
+  /// Filters replace one stack entry. Only keep a parent template if
+  /// opening another folder displaced it at CarPlay's depth limit.
+  private final class FolderScreen {
+    let directory: CarPlayDirectory
+    let limits: CarPlayLimits
+    let artwork: FolderArtwork
+    let displaced: CPTemplate?
+    var stale = false
+
+    init(_ directory: CarPlayDirectory, _ limits: CarPlayLimits, _ displaced: CPTemplate?, _ artwork: FolderArtwork) {
+      self.artwork = artwork
+      self.directory = directory
+      self.limits = limits
+      self.displaced = displaced
+    }
+  }
+
+  private var limits: CarPlayLimits { CarPlayLimits(maximum: CPListTemplate.maximumItemCount) }
+
+  private func open(
+    _ node: CarNode, from source: CPTemplate, replacing: FolderScreen? = nil,
+    _ completion: @escaping () -> Void = {}
+  ) {
+    let artwork = FolderArtwork()
+    bridge.nodes("children", id: node.id, folder: artwork.key) { [weak self, weak source] rows in
+      guard let self, let source, let interface = self.interface,
+            interface.topTemplate === source else { return completion() }
+      let directory = CarPlayDirectory(node: node, rows: rows)
+      let depth = directory.hasFolders ? Self.folderDepth : Self.listDepth
+      let displaced = replacing == nil && interface.templates.count >= depth ? source : replacing?.displaced
+      let template = self.folderTemplate(directory, displaced: displaced, artwork: artwork)
+      let limit = replacing == nil ? depth : interface.templates.count
+      self.push(template, from: source, limit: limit, completion)
+    }
+  }
+
+  private func replace(_ screen: FolderScreen, with directory: CarPlayDirectory) {
+    guard let interface, let source = interface.topTemplate, !screen.stale,
+          source.userInfo as? FolderScreen === screen else { return }
+    let template = folderTemplate(directory, displaced: screen.displaced, artwork: screen.artwork)
+    push(template, from: source, limit: interface.templates.count)
+  }
+
+  private func folderTemplate(
+    _ directory: CarPlayDirectory, displaced: CPTemplate?, artwork: FolderArtwork
+  ) -> CPTemplate {
+    let limits = self.limits
+    let screen = FolderScreen(directory, limits, displaced, artwork)
+    let change: (CarPlayDirectory.Action) -> Void = { [weak self] action in
+      self?.replace(screen, with: directory.applying(action))
+    }
+    let groups = directory.groups(limits, slots: CPGridTemplateMaximumItems)
+    let template: CPTemplate & CPBarButtonProviding
+    if groups.isEmpty {
+      let title = directory.offersFilter(limits) || directory.filtered ? directory.title : directory.node.title
+      let items = directory.rows.map(item)
+      let list = CPListTemplate(title: title, sections: [CPListSection(items: items)])
+      let ids = directory.rows.map(\.id)
+      bridge.call("artwork", ["folder": artwork.key, "ids": ids]) { [weak self, weak list, weak interface] result in
+        guard let self, list != nil, let interface, self.interface === interface,
+              let urls = result as? [String: String] else { return }
+        for (id, item) in zip(ids, items) {
+          if let url = urls[id].flatMap(URL.init(string:)) { self.loadImage(url, into: item) }
+        }
+      }
+      list.emptyViewTitleVariants = ["Nothing here"]
+      if directory.showingList {
+        list.leadingNavigationBarButtons = [CPBarButton(title: "A–Z") { _ in change(.back) }]
+      }
+      template = list
+    } else {
+      let buttons = groups.map { group in
+        let button = CPGridButton(titleVariants: ["\(group.rows.count)"], image: tile(group.label)) { _ in
+          change(.select(group))
+        }
+        button.accessibilityLabel = "\(group.label), \(group.rows.count)"
+        return button
+      }
+      let grid = CPGridTemplate(title: directory.title, gridButtons: buttons)
+      let show = CPBarButton(title: "Show list (\(directory.rows.count))") { _ in change(.list) }
+      show.isEnabled = directory.rows.count <= limits.maximum
+      grid.leadingNavigationBarButtons = [show]
+      template = grid
+    }
+
+    var buttons: [CPBarButton] = []
+    if directory.offersFilter(limits) {
+      let limit = CPBarButton(title: "Limit \(limits.selected)") { [weak self] _ in self?.chooseLimit(screen) }
+      limit.isEnabled = limits.options.count > 1
+      buttons.append(limit)
+    }
+    if directory.filtered || directory.showingList {
+      buttons.append(CPBarButton(title: "Reset") { _ in change(.reset) })
+      template.backButton = CPBarButton(title: "Back") { _ in change(.back) }
+    } else if let displaced {
+      template.backButton = CPBarButton(title: "Back") { [weak self, weak template] _ in
+        guard let template else { return }
+        self?.push(displaced, from: template, limit: Self.folderDepth)
+      }
+    }
+    template.trailingNavigationBarButtons = buttons
+    template.userInfo = screen
+    return template
+  }
+
+  private func chooseLimit(_ screen: FolderScreen) {
+    guard let interface, let source = interface.topTemplate, interface.presentedTemplate == nil,
+          source.userInfo as? FolderScreen === screen else { return }
+    let limits = self.limits
+    let title = "List limit · Max \(limits.options.last!)"
+    let choose: (Int) -> Void = { [weak self, weak interface, weak source] choice in
+      guard let self, let interface, let source, self.interface === interface,
+            interface.topTemplate === source else { return }
+      self.limits.save(choice)
+      self.refreshFolder(source)
+    }
+    if #available(iOS 17.0, *) {
+      var actions = limits.options.map { value in
+        let label = value == limits.selected ? "✓ \(value)" : "\(value)"
+        return CPAlertAction(title: label, style: .default) { _ in choose(value) }
+      }
+      actions.append(CPAlertAction(title: "Cancel", style: .cancel) { _ in })
+      let sheet = CPActionSheetTemplate(title: title, message: nil, actions: actions)
+      interface.presentTemplate(sheet, animated: true, completion: nil)
+    } else {
+      // Audio apps can only present action sheets from iOS 17 onwards.
+      let picker = CPGridTemplate(title: title, gridButtons: [])
+      let buttons = limits.options.map { value in
+        let label = value == limits.selected ? "Selected" : "\(value)"
+        return CPGridButton(titleVariants: [label], image: tile("\(value)")) { [weak self, weak picker] _ in
+          self?.navigate { [weak interface] done in
+            guard let interface, let picker, interface.topTemplate === picker else { return done() }
+            interface.popTemplate(animated: true) { success, _ in
+              done()
+              if success { choose(value) }
+            }
+          }
+        }
+      }
+      picker.updateGridButtons(buttons)
+      push(picker, from: source, limit: Self.listDepth)
+    }
+  }
+
+  private func tile(_ label: String) -> UIImage {
+    let size = CGSize(width: 96, height: 96)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = interface?.carTraitCollection.displayScale ?? 2
+    return UIGraphicsImageRenderer(size: size, format: format).image { context in
+      // Keep the distinguishing letters large for long shared prefixes.
+      let lines = label.components(separatedBy: "–").map { part in
+        part.count > 6 && Int(part) == nil ? "…\(part.suffix(4))" : part
+      }
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = .center
+      let text = NSAttributedString(string: lines.joined(separator: label.count > 5 ? "–\n" : "–"), attributes: [
+        .font: UIFont.boldSystemFont(ofSize: 36), .foregroundColor: UIColor.white, .paragraphStyle: paragraph,
+      ])
+      UIColor.systemIndigo.setFill()
+      UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 18).fill()
+      let bounds = text.size()
+      let scale = min(1, 90 / max(1, bounds.width, bounds.height))
+      context.cgContext.translateBy(x: size.width / 2, y: size.height / 2)
+      context.cgContext.scaleBy(x: scale, y: scale)
+      text.draw(at: CGPoint(x: -bounds.width / 2, y: -bounds.height / 2))
+    }.withRenderingMode(.alwaysOriginal)
+  }
+
+  func sessionConfiguration(
+    _ sessionConfiguration: CPSessionConfiguration, limitedUserInterfacesChanged interfaces: CPLimitableUserInterface
+  ) {
+    guard sessionConfiguration === configuration, let top = interface?.topTemplate else { return }
+    refreshFolder(top)
+  }
+
+  func templateDidAppear(_ aTemplate: CPTemplate, animated: Bool) {
+    if !navigating { refreshFolder(aTemplate) }
+  }
+
+  private func refreshFolder(_ template: CPTemplate) {
+    guard interface?.topTemplate === template, let screen = template.userInfo as? FolderScreen else { return }
+    if screen.stale {
+      open(screen.directory.node, from: template, replacing: screen)
+    } else if screen.limits != limits {
+      let directory = screen.directory
+      replace(screen, with: directory.showingList ? directory.applying(.back) : directory)
     }
   }
 
@@ -237,7 +418,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     guard let interface else { return done() }
     let pushIt = { [weak self] in
       guard self?.interface === interface, interface.templates.count < limit else { return done() }
-      interface.pushTemplate(template, animated: true) { _, _ in done() }
+      interface.pushTemplate(template, animated: true) { [weak self] success, _ in
+        done()
+        if success { self?.refreshFolder(template) }
+      }
     }
     let templates = interface.templates
     if templates.count >= limit {

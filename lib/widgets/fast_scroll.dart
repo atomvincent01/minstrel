@@ -5,16 +5,20 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 /// The letter shown while dragging: the first letter or digit, without
 /// accents, or `#` for anything else.
-String fastScrollLetter(String title) {
+String fastScrollLetter(String title) => String.fromCharCode(fastScrollKey(title).runes.first);
+
+/// The complete key also lets CarPlay split a large letter by its next letters.
+String fastScrollKey(String title) {
   final folded = foldForSearch(title.trim());
+  var start = 0;
   for (final r in folded.runes) {
     final c = String.fromCharCode(r);
-    if (RegExp(r'[a-z]').hasMatch(c)) return c.toUpperCase();
-    if (RegExp(r'[0-9]').hasMatch(c)) return '#';
-    if (c.trim().isEmpty || '"\'([{¿¡.'.contains(c)) continue;
-    // A letter outside the Latin alphabet stands for itself.
-    if (c.toUpperCase() != c.toLowerCase()) return c.toUpperCase();
-    return '#';
+    if (c.trim().isEmpty || '"\'([{¿¡.'.contains(c)) {
+      start += c.length;
+      continue;
+    }
+    final key = folded.substring(start).toUpperCase();
+    return c.toUpperCase() == c.toLowerCase() ? '#$key' : key;
   }
   return '#';
 }

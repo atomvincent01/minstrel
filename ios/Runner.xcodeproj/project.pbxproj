@@ -19,6 +19,7 @@
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		9C3275EB8A0C641779660708 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AC79B481824B555D8B65E39E /* Pods_Runner.framework */; };
 		CE6A7CCD10FF05939E9635C0 /* CarPlayBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF059316F70ADE947B4A8240 /* CarPlayBridge.swift */; };
+		AC67304076A2412B815DD3D1 /* CarPlayDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36DB0934F5534DE1BF418D61 /* CarPlayDirectory.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -70,6 +71,7 @@
 		B99B27D7F3331EE63EED9829 /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		BA3D99D0EE422E7240396CCD /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
 		BF059316F70ADE947B4A8240 /* CarPlayBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayBridge.swift; sourceTree = "<group>"; };
+		36DB0934F5534DE1BF418D61 /* CarPlayDirectory.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CarPlayDirectory.swift; sourceTree = "<group>"; };
 		C5A8E10576701C20AD032FAA /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
 		E3422BDE81306E2E57D49200 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -156,6 +158,7 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				BF059316F70ADE947B4A8240 /* CarPlayBridge.swift */,
+				36DB0934F5534DE1BF418D61 /* CarPlayDirectory.swift */,
 				3A9395EC4F544C8D0B581F51 /* CarPlaySceneDelegate.swift */,
 				40AF183F108B7936B745A272 /* CarPlay.entitlements */,
 			);
@@ -392,6 +395,7 @@
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				CE6A7CCD10FF05939E9635C0 /* CarPlayBridge.swift in Sources */,
+				AC67304076A2412B815DD3D1 /* CarPlayDirectory.swift in Sources */,
 				401EBCB6B0E16AA1A27E1E29 /* CarPlaySceneDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

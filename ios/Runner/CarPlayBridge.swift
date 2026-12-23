@@ -1,28 +1,6 @@
 import Flutter
 import Foundation
 
-/// One entry in CarPlay's lists, as the Dart car library describes it.
-struct CarNode {
-  let id: String
-  let title: String
-  let subtitle: String?
-  let art: URL?
-  let browsable: Bool
-  let playable: Bool
-  let current: Bool
-
-  init?(_ map: [String: Any]) {
-    guard let id = map["id"] as? String, let title = map["title"] as? String else { return nil }
-    self.id = id
-    self.title = title
-    subtitle = map["subtitle"] as? String
-    art = (map["art"] as? String).flatMap(URL.init(string:))
-    browsable = map["browsable"] as? Bool ?? false
-    playable = map["playable"] as? Bool ?? false
-    current = map["current"] as? Bool ?? false
-  }
-}
-
 /// The channel to the Dart car library (lib/car/carplay.dart).
 final class CarPlayBridge: NSObject, FlutterStreamHandler {
   static let shared = CarPlayBridge()
@@ -94,10 +72,14 @@ final class CarPlayBridge: NSObject, FlutterStreamHandler {
     if ready { send() } else { waiting.append(send) }
   }
 
-  func nodes(_ method: String, id: String? = nil, limit: Int? = nil, done: @escaping ([CarNode]) -> Void) {
+  func nodes(
+    _ method: String, id: String? = nil, limit: Int? = nil, folder: String? = nil,
+    done: @escaping ([CarNode]) -> Void
+  ) {
     var args: [String: Any] = [:]
     if let id { args["id"] = id }
     if let limit { args["limit"] = limit }
+    if let folder { args["folder"] = folder }
     call(method, args) { result in
       done((result as? [[String: Any]] ?? []).compactMap(CarNode.init))
     }
