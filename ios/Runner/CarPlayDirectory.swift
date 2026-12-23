@@ -28,7 +28,8 @@ struct CarNode {
 /// for this connection, without changing the saved choice.
 struct CarPlayLimits: Equatable {
   static let standard = 100
-  private static let choices = [standard, 200, 300, 400, 500, 750, 1000]
+  /// Even 100 rows is several screens in a small car display.
+  static let choices = [50, standard, 200, 300]
   private static let key = "carPlayListLimit"
   let maximum: Int
   let options: [Int]
@@ -42,8 +43,14 @@ struct CarPlayLimits: Equatable {
     }
     self.options = options
     let saved = defaults.integer(forKey: Self.key)
-    let preferred = saved > 0 ? saved : Self.standard
-    selected = options.last(where: { $0 <= preferred }) ?? options[0]
+    if saved > 0 {
+      selected = options.last(where: { $0 <= saved }) ?? options[0]
+    } else {
+      // Until one is chosen: the option nearest half of what this car
+      // shows, the smaller on a tie. 500 gives 200; 150 gives 50.
+      let half = Double(self.maximum) / 2
+      selected = options.min { abs(Double($0) - half) < abs(Double($1) - half) } ?? options[0]
+    }
   }
 
   func save(_ choice: Int, defaults: UserDefaults = .standard) {
@@ -57,6 +64,14 @@ struct CarPlayDirectory {
   struct Group {
     let label: String
     let rows: ArraySlice<CarNode>
+
+    /// The alphabet of a non-Latin letter range, such as Cyrillic, whose
+    /// letters (А–С) can look Latin. Set only on ranges in one alphabet;
+    /// numbered pages and More stay neutral.
+    var script: String? = nil
+
+    /// The label with its alphabet, as titles show it: "Cyrillic А–С".
+    var name: String { script.map { "\($0) \(label)" } ?? label }
   }
 
   let node: CarNode
@@ -75,13 +90,14 @@ struct CarPlayDirectory {
 
   var rows: ArraySlice<CarNode> { path.last?.rows ?? all[...] }
   func offersFilter(_ limits: CarPlayLimits) -> Bool {
-    alphabetical && all.count > min(CarPlayLimits.standard, limits.maximum)
+    // From the smallest choice, so the Limit button is there to lower it.
+    alphabetical && all.count > min(CarPlayLimits.choices[0], limits.maximum)
   }
   var filtered: Bool { !path.isEmpty }
 
   var title: String {
     if let group = path.last {
-      return "\(node.title) · \(group.label) · \(rows.count) of \(all.count)"
+      return "\(node.title) · \(group.name) · \(rows.count) of \(all.count)"
     }
     return "\(node.title) · \(all.count)"
   }
@@ -124,7 +140,7 @@ struct CarPlayDirectory {
       let prefix = sorted[start].indexKey!.prefix(length)
       var end = start + 1
       while end < sorted.endIndex, sorted[end].indexKey!.prefix(length) == prefix { end += 1 }
-      letters.append(Group(label: String(prefix), rows: sorted[start..<end]))
+      letters.append(Group(label: String(prefix), rows: sorted[start..<end], script: Self.scriptName(String(prefix))))
       start = end
     }
 
@@ -136,12 +152,80 @@ struct CarPlayDirectory {
       if ranges.count > slots { ranges = pack(letters, in: sorted, limit: limit) }
     }
     guard ranges.count > slots else { return ranges }
-    return (0..<slots).map { i in
-      let start = i * ranges.count / slots
-      let end = (i + 1) * ranges.count / slots
+    // Fewer tiles than ranges: merge neighbours, but within one alphabet,
+    // giving each alphabet tiles in proportion to its ranges.
+    let segments = Self.segments(ranges)
+    if segments.count > slots {
+      // More alphabets than tiles: one tile each for the first, and the
+      // last tile holds the rest, which opens the same way.
+      let own = segments.prefix(slots - 1).map { merged($0, in: sorted) }
+      let rest = segments[slots - 1].first!.rows.startIndex
+      return own + [Group(label: "More", rows: sorted[rest..<sorted.endIndex])]
+    }
+    var shares = Array(repeating: 1, count: segments.count)
+    for _ in segments.count..<slots {
+      let candidates = segments.indices.filter { shares[$0] < segments[$0].count }
+      guard let next = candidates.max(by: {
+        Double(segments[$0].count) / Double(shares[$0]) < Double(segments[$1].count) / Double(shares[$1])
+      }) else { break }
+      shares[next] += 1
+    }
+    return zip(segments, shares).flatMap { segment, share in evenly(segment, slots: share, in: sorted) }
+  }
+
+  private func evenly(_ ranges: ArraySlice<Group>, slots: Int, in sorted: ArraySlice<CarNode>) -> [Group] {
+    let count = ranges.count
+    return (0..<min(slots, count)).map { i in
+      let start = ranges.startIndex + i * count / min(slots, count)
+      let end = ranges.startIndex + (i + 1) * count / min(slots, count)
       return merged(ranges[start..<end], in: sorted)
     }
   }
+
+  /// Runs of neighbouring groups in the same alphabet.
+  private static func segments(_ groups: [Group]) -> [ArraySlice<Group>] {
+    guard !groups.isEmpty else { return [] }
+    var result: [ArraySlice<Group>] = []
+    var start = 0
+    for i in 1...groups.count where i == groups.count || script(groups[i]) != script(groups[start]) {
+      result.append(groups[start..<i])
+      start = i
+    }
+    return result
+  }
+
+  private static func script(_ group: Group) -> Int { group.rows.first?.indexKey.map(scriptID) ?? 0 }
+
+  /// 0 for Latin letters, digits and symbols (keys starting with #),
+  /// otherwise one number per alphabet.
+  static func scriptID(_ key: String) -> Int {
+    guard let scalar = key.unicodeScalars.first else { return 0 }
+    let value = Int(scalar.value)
+    if value < 0x370 { return 0 }
+    for (i, script) in scripts.enumerated() where script.ranges.contains(where: { $0.contains(value) }) {
+      return i + 1
+    }
+    return 0x10000 + (value >> 8)
+  }
+
+  static func scriptName(_ key: String) -> String? {
+    let id = scriptID(key)
+    return id > 0 && id <= scripts.count ? scripts[id - 1].name : nil
+  }
+
+  /// Han spans several Unicode blocks; listing it keeps it one alphabet.
+  private static let scripts: [(name: String, ranges: [ClosedRange<Int>])] = [
+    ("Greek", [0x370...0x3FF, 0x1F00...0x1FFF]),
+    ("Cyrillic", [0x400...0x52F]),
+    ("Armenian", [0x530...0x58F]),
+    ("Hebrew", [0x590...0x5FF]),
+    ("Arabic", [0x600...0x6FF, 0x750...0x77F]),
+    ("Devanagari", [0x900...0x97F]),
+    ("Thai", [0xE00...0xE7F]),
+    ("Hangul", [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF]),
+    ("Kana", [0x3040...0x30FF]),
+    ("Han", [0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FFFF]),
+  ]
 
   /// Combine adjacent letters without splitting one that already fits.
   private func pack(_ groups: [Group], in sorted: ArraySlice<CarNode>, limit: Int) -> [Group] {
@@ -150,9 +234,12 @@ struct CarPlayDirectory {
     while start < groups.count {
       var end = start + 1
       let lower = groups[start].rows.startIndex
-      while end < groups.count, groups[end].rows.endIndex - lower <= limit { end += 1 }
+      let script = Self.script(groups[start])
+      while end < groups.count, groups[end].rows.endIndex - lower <= limit, Self.script(groups[end]) == script {
+        end += 1
+      }
       // Avoid a tiny final group when its neighbour can give up a letter.
-      if end > start + 1, end < groups.count {
+      if end > start + 1, end < groups.count, Self.script(groups[end]) == script {
         let boundary = groups[end - 1].rows.startIndex
         let tail = sorted.endIndex - boundary
         if tail <= limit, sorted.endIndex - groups[end].rows.startIndex < boundary - lower {
@@ -170,8 +257,9 @@ struct CarPlayDirectory {
     if groups.count == 1 { return first }
     let left = first.rows.first!.indexKey!, right = last.rows.last!.indexKey!
     let width = left.commonPrefix(with: right).count + 1
+    let script = groups.allSatisfy { $0.script == first.script } ? first.script : nil
     return Group(label: "\(left.prefix(width))–\(right.prefix(width))",
-                 rows: sorted[first.rows.startIndex..<last.rows.endIndex])
+                 rows: sorted[first.rows.startIndex..<last.rows.endIndex], script: script)
   }
 
   private func numbered(_ rows: ArraySlice<CarNode>, limit: Int, slots: Int) -> [Group] {

@@ -240,10 +240,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       template = list
     } else {
       let buttons = groups.map { group in
-        let button = CPGridButton(titleVariants: ["\(group.rows.count)"], image: tile(group.label)) { _ in
+        // Cyrillic А–С looks like Latin A–C; say which alphabet it is.
+        let count = "\(group.rows.count)"
+        let titles = group.script.map { ["\($0) · \(count)", count] } ?? [count]
+        let button = CPGridButton(titleVariants: titles, image: tile(group.label)) { _ in
           change(.select(group))
         }
-        button.accessibilityLabel = "\(group.label), \(group.rows.count)"
+        button.accessibilityLabel = "\(group.name), \(group.rows.count)"
         return button
       }
       let grid = CPGridTemplate(title: directory.title, gridButtons: buttons)
@@ -351,7 +354,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     guard interface?.topTemplate === template, let screen = template.userInfo as? FolderScreen else { return }
     if screen.stale {
       open(screen.directory.node, from: template, replacing: screen)
-    } else if screen.limits != limits {
+    } else if screen.limits != limits, screen.limits.maximum != limits.maximum
+                || screen.directory.offersFilter(screen.limits) || screen.directory.offersFilter(limits) {
+      // The car's own cap can hide rows, so a change to it always rebuilds.
+      // A short menu, such as a server's top level, looks the same at any
+      // chosen limit: rebuilding it for that would only cost a pop and a push.
       let directory = screen.directory
       replace(screen, with: directory.showingList ? directory.applying(.back) : directory)
     }
@@ -425,8 +432,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
     let templates = interface.templates
     if templates.count >= limit {
-      interface.pop(to: templates[limit - 2], animated: false) { success, _ in
+      // CarPlay refuses popToTemplate: for the root (the tab bar), which is
+      // where replacing a folder right above it has to go.
+      let popped: (Bool, Error?) -> Void = { success, _ in
         if success { pushIt() } else { done() }
+      }
+      if limit - 2 <= 0 {
+        interface.popToRootTemplate(animated: false, completion: popped)
+      } else {
+        interface.pop(to: templates[limit - 2], animated: false, completion: popped)
       }
     } else {
       pushIt()
