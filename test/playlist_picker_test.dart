@@ -537,11 +537,24 @@ void main() {
     return shortcuts;
   }
 
-  Future<(CarLibrary, String, fixtures.CarTestPlayer)> openCar() async {
+  _Services restartServices() {
+    final services = _Services(app.prefs, registry);
+    addTearDown(services.player.dispose);
+    return services;
+  }
+
+  List<String> watchCarChanges(CarLibrary car) {
+    final refreshed = <String>[];
+    final changes = car.changed.listen(refreshed.add);
+    addTearDown(changes.cancel);
+    return refreshed;
+  }
+
+  Future<(CarLibrary, String, fixtures.CarTestPlayer)> openCar([_Services? services]) async {
     final player = fixtures.CarTestPlayer();
     addTearDown(player.dispose);
     final car = CarLibrary(RegistrySource(registry), PhonePlayer(player), fixtures.MemoryHistory());
-    app.connectCarShortcuts(car, registry);
+    (services ?? app).connectCarShortcuts(car, registry);
     final root = (await car.children(CarLibrary.library)).single.id;
     return (car, root, player);
   }
@@ -602,8 +615,7 @@ void main() {
     expect(top('Playlists'), lessThan(top('Albums')));
     await shortcutAction(tester, 'Playlists', 'Move shortcut down');
     expect(top('Albums'), lessThan(top('Playlists')));
-    final restarted = _Services(app.prefs, registry);
-    addTearDown(restarted.player.dispose);
+    final restarted = restartServices();
     expect(restarted.folderShortcuts(makeServer(gerbera: true)).value.map((s) => s.id), ['albums', 'p']);
     expect(app.folderShortcuts(makeServer(gerbera: true, udn: 'uuid:other')).value, isEmpty);
     expect(app.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).value, isEmpty);
@@ -685,6 +697,42 @@ void main() {
     expect(shortcuts.value.single.id, 'recital');
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  testWidgets('a car opening a launchpad server inherits LAN pins until that home has its own list', (tester) async {
+    final lan = await enableShortcuts();
+    const albums = (id: 'albums', parent: 'a', title: 'Albums', phoneOnly: false);
+    const artists = (id: 'artists', parent: 'a', title: 'Artists', phoneOnly: false);
+    const video = (id: 'clips', parent: 'other', title: 'Clips', phoneOnly: true);
+    await lan.save([artists, video, albums]);
+    await lan.setVisible('artists', 'a', false);
+    await usePairedGerbera();
+    directory.folderContents['0'] = directory._folderXml('a', '0', 'Audio');
+    directory.folderContents['a'] = directory._folderXml('artists', 'a', 'Artists') +
+        directory._folderXml('albums', 'a', 'Albums over Launchpad');
+    directory.folderContents['other'] = directory._folderXml('clips', 'other', 'Clips');
+    final restarted = restartServices();
+    final (car, root, _) = await openCar(restarted);
+    expect((await car.children(root)).map((n) => n.title), ['Albums over Launchpad', 'Audio']);
+    final home = restarted.folderShortcuts(server);
+    await home.setVisible('artists', 'a', true);
+    expect((await car.children(root)).map((n) => n.title), ['Artists', 'Albums over Launchpad', 'Audio']);
+    final direct = restarted.folderShortcuts(makeServer(gerbera: true));
+    expect(direct.showInCar('artists'), isFalse);
+    final refreshed = watchCarChanges(car);
+    await direct.save([albums, artists]);
+    await tester.pump();
+    expect(refreshed, [root]);
+    expect((await car.children(root, pageSize: 1)).single.title, 'Albums over Launchpad');
+    await direct.setVisible('albums', 'a', false);
+    expect((await car.children(root)).map((n) => n.title), ['Artists', 'Audio']);
+    await home.save([albums]);
+    expect(restartServices().folderShortcuts(server).inCar, [albums]);
+    await home.save([]);
+    await direct.save([artists, albums]);
+    expect((await car.children(root)).single.title, 'Audio');
+    expect(restartServices().folderShortcuts(server).value, isEmpty);
+    expect(direct.value, [artists, albums]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('folder menus hide audio folders independently and pinned video stays on the phone', (tester) async {
     registry.source = server = makeServer(gerbera: true, udn: 'uuid:car-$defaultTargetPlatform');
     final shortcuts = await enableShortcuts();
@@ -721,9 +769,7 @@ void main() {
     await car.play(page.last.id);
     expect(player.played, ['Second'], reason: 'The track ID still points to its original server row');
     await openRoot(tester);
-    final refreshed = <String>[];
-    final changes = car.changed.listen(refreshed.add);
-    addTearDown(changes.cancel);
+    final refreshed = watchCarChanges(car);
     expect(find.byIcon(Icons.directions_car_outlined), findsNothing);
     await folderMenu(tester, 'All Video');
     expect(find.text('Remove shortcut'), findsOneWidget);
@@ -737,8 +783,7 @@ void main() {
     refreshed.clear();
     await move(tester, 'albums', 'all');
     expect(refreshed, [root]);
-    final restarted = _Services(app.prefs, registry);
-    addTearDown(restarted.player.dispose);
+    final restarted = restartServices();
     expect(restarted.folderShortcuts(server).value.map((s) => s.id), ['p', 'albums', 'all', 'missing']);
     expect(restarted.folderShortcuts(server).showInCar('albums'), isFalse);
     expect(restarted.folderShortcuts(MediaServer(server.device, directory, homeId: 'other')).showInCar('albums'), isTrue);
@@ -779,8 +824,7 @@ void main() {
     await tap(tester, 'Video');
     await tap(tester, 'Directories');
     await shortcutAction(tester, 'Concerts', 'Add shortcut');
-    final restarted = _Services(app.prefs, registry);
-    addTearDown(restarted.player.dispose);
+    final restarted = restartServices();
     expect(restarted.folderShortcuts(server).value.single.title, 'Concerts');
     expect(restarted.folderShortcuts(server).inCar, isEmpty);
     final (car, root, _) = await openCar();

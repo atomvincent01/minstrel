@@ -322,6 +322,20 @@ void main() {
     expect(after.art, icon);
   });
 
+  test('refreshes an open server menu when the same server switches routes', () async {
+    final server = (await car.children(CarLibrary.library)).single.id;
+    final seen = <String>[];
+    final changes = car.changed.listen(seen.add);
+    addTearDown(changes.cancel);
+    for (final next in [[carServer(via: null)], <CarServer>[], [carServer()]]) {
+      source.list = next;
+      source.changesController.add(null);
+      await pumpEventQueue();
+      expect(seen, [CarLibrary.library, if (next.isNotEmpty) server]);
+      seen.clear();
+    }
+  });
+
   test('tells the car when servers come and go, and when Recent appears', () async {
     final seen = <String>[];
     car.changed.listen(seen.add);
