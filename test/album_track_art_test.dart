@@ -742,9 +742,15 @@ void main() {
     queueItem(player.queue.value.first);
   }
 
-  Future<void> showMiniPlayer(WidgetTester tester, MediaItem item) async {
+  Future<void> showMiniPlayer(WidgetTester tester, MediaItem item, {bool? larger}) async {
     queueItem(item);
     await tester.pumpWidget(const MaterialApp(home: Scaffold(bottomNavigationBar: MiniPlayer())));
+    if (larger != null) {
+      final size = services.largerMiniPlayer(tester.element(find.byType(MiniPlayer)));
+      final previous = size.value;
+      addTearDown(() => size.setEnabled(previous));
+      await size.setEnabled(larger);
+    }
     // The position stream is subscribed after the media item arrives.
     // A scrolling line keeps animating, so do not wait for it to settle.
     await tester.pump();
@@ -1414,11 +1420,7 @@ void main() {
     testWidgets('only the long title scrolls after a pause at width $width (larger: $larger)', (tester) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.binding.setSurfaceSize(Size(width, 834));
-      await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
-      final size = services.largerMiniPlayer(tester.element(find.byType(MiniPlayer)));
-      final previous = size.value;
-      addTearDown(() => size.setEnabled(previous));
-      await size.setEnabled(larger);
+      await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'), larger: larger);
       await tester.pump();
       final first = tester.getTopLeft(find.text('First'));
       await tester.pump(const Duration(seconds: 9));
@@ -1511,10 +1513,20 @@ void main() {
     expect(streaming, findsNothing);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
-  Future<void> dragVolume(WidgetTester tester, List<int> writes) async {
-    await tester.tap(find.byIcon(Icons.volume_up));
+  Future<Finder> openVolume(WidgetTester tester) async {
+    final icon = find.byIcon(Icons.volume_up);
+    await tester.tap(icon);
     await tester.pumpAndSettle();
-    final slider = find.byType(Slider);
+    final slider = find.descendant(of: find.byType(RotatedBox), matching: find.byType(Slider));
+    final panel = tester.getRect(find.ancestor(of: slider, matching: find.byType(Material)).first);
+    expect(tester.getCenter(slider).dx, closeTo(tester.getCenter(icon).dx, 0.1));
+    expect(panel.bottom, lessThan(tester.getTopLeft(icon).dy));
+    expect(panel.height, closeTo(tester.getSize(slider).width, 0.1));
+    return slider;
+  }
+
+  Future<void> dragVolume(WidgetTester tester, List<int> writes) async {
+    final slider = await openVolume(tester);
     final length = tester.getSize(slider).width; // Rotated a quarter turn.
     expect(length, greaterThan(240));
     final center = tester.getCenter(slider);
@@ -1526,7 +1538,8 @@ void main() {
     // Grab just above the thumb and hold. Only a drag may change the level.
     final nearThumb = center + Offset(0, (length - 48) * 0.35 - 8);
     final touch = await tester.startGesture(nearThumb);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 4));
+    expect(slider, findsOneWidget);
     expect(writes, isEmpty);
     await touch.moveBy(const Offset(0, -24));
     await tester.pump();
@@ -1535,9 +1548,47 @@ void main() {
     expect(writes, isNotEmpty);
     expect(writes, everyElement(inInclusiveRange(16, 33)));
     await touch.up();
+    await tester.pump(const Duration(milliseconds: 2999));
+    expect(slider, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
     await tester.pumpAndSettle();
+    expect(slider, findsNothing);
     expect(writes.last, inInclusiveRange(16, 33));
   }
+
+  testWidgets('the wide mini player closes only the idle volume popup', (tester) async {
+    reduceMotion(tester);
+    final player = services.player;
+    final phone = player.output;
+    final speaker = RendererOutput(_Speaker());
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(1194, 834) * tester.view.devicePixelRatio;
+    addTearDown(() async {
+      player.outputListenable.value = phone;
+      await speaker.dispose();
+    });
+    player.outputListenable.value = speaker;
+    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7)));
+    final sliders = find.byType(Slider);
+    await openVolume(tester);
+    expect(sliders, findsNWidgets(2));
+    await tester.pump(const Duration(seconds: 3));
+    expect(sliders, findsOneWidget);
+
+    final popup = await openVolume(tester);
+    await tester.pump(const Duration(seconds: 2));
+    speaker.stepVolume(1);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(sliders, findsNWidgets(2));
+    final touch = await tester.startGesture(tester.getCenter(popup));
+    await tester.pump(const Duration(seconds: 4));
+    expect(popup, findsOneWidget);
+    await touch.cancel();
+    await tester.pump(const Duration(seconds: 3));
+    expect(popup, findsNothing);
+    expect(sliders, findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('phone volume in the mini player ignores taps and drags from the current level', (tester) async {
     const channel = MethodChannel('org.minstrelplayer/volume');
@@ -1554,9 +1605,9 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
       messenger.setMockMethodCallHandler(changes, null);
     });
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.binding.setSurfaceSize(const Size(844, 390));
-    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'));
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(844, 390) * tester.view.devicePixelRatio;
+    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First'), larger: true);
     await tester.pumpAndSettle();
     await dragVolume(tester, writes);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1636,8 +1687,9 @@ void main() {
     expect(tester.getCenter(find.byType(PlaybackVolume)).dy, center);
     expect(tester.getCenter(find.byTooltip('Play on: ${speaker.name}')).dy, center);
     final volume = tester.getRect(find.byType(PlaybackVolume));
-    expect(tester.getTopRight(find.byTooltip('Play on: ${speaker.name}')).dx, lessThanOrEqualTo(volume.left));
-    expect(volume.right, lessThanOrEqualTo(tester.getTopLeft(find.byType(QueueButton)).dx));
+    final device = tester.getRect(find.byTooltip('Play on: ${speaker.name}'));
+    expect(volume.right, lessThanOrEqualTo(device.left));
+    expect(device.right, lessThanOrEqualTo(tester.getTopLeft(find.byType(QueueButton)).dx));
     final name = find.text(speaker.name);
     final start = tester.getTopLeft(name);
     await tester.pump(const Duration(seconds: 6));
@@ -1652,6 +1704,8 @@ void main() {
     expect(speaker.level, speaker.writes.last);
     expect(find.text('${speaker.level}'), findsOneWidget);
     expect(find.byType(NowPlayingPage), findsNothing);
+    await openVolume(tester);
+    expect(find.byType(Slider), findsOneWidget);
     player.outputListenable.value = phone;
     await tester.pumpAndSettle();
     expect(find.text('This device'), findsOneWidget);

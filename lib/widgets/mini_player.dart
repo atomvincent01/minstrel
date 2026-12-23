@@ -204,15 +204,13 @@ class MiniPlayer extends StatelessWidget {
                                         ),
                                       ),
                                     ),
+                                  if (shortcuts && !lastPlayed)
+                                    ListenableBuilder(
+                                      listenable: player.outputListenable,
+                                      builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
+                                    ),
                                   if (larger) const SizedBox(width: 132, child: output),
-                                  if (shortcuts) ...[
-                                    if (!lastPlayed)
-                                      ListenableBuilder(
-                                        listenable: player.outputListenable,
-                                        builder: (context, _) => PlaybackVolume(output: player.output, compact: true),
-                                      ),
-                                    QueueButton(showLabel: true, onOpen: open, enabled: !inQueue),
-                                  ],
+                                  if (shortcuts) QueueButton(showLabel: true, onOpen: open, enabled: !inQueue),
                                 ],
                               ),
                       ),
