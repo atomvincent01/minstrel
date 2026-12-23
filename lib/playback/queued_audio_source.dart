@@ -14,10 +14,10 @@ import '../cache/progressive_download.dart';
 /// Let the native gapless playlist prepare the track when it needs it.
 /// A copy may have arrived (or been evicted) since the queue was loaded.
 /// Never splice another encoding into the middle of a range request.
-class QueuedAudioSource extends StreamAudioSource {
+class QueuedAudioSource extends ProgressiveAudioSource {
   final QueueEntry entry;
   final DidlResource Function(QueueEntry) resolve;
-  final http.Client client;
+  final http.Client? client;
   final CacheFetcher? cache;
   DidlResource? _playing;
   Future<ProgressiveDownload?>? _transfer;
@@ -34,9 +34,10 @@ class QueuedAudioSource extends StreamAudioSource {
     _playing = null;
     _report(null);
   }
-  bool get missing => cache?.isMissing(entry) ?? false;
+  bool get missing => !completeFile && (cache?.isMissing(entry) ?? false);
   int _failures = 0;
-  bool get blocked => missing || _failures >= ProgressiveDownload.failureLimit || (cache?.blocked(entry) ?? false);
+  bool get blocked => _failures >= ProgressiveDownload.failureLimit ||
+      missing || (!completeFile && (cache?.blocked(entry) ?? false));
   bool? get playingFromCache => blocked ? null : _cached;
   bool get completeFile => _playing?.uri.isScheme('file') == true;
 
@@ -50,11 +51,21 @@ class QueuedAudioSource extends StreamAudioSource {
     cache?.retry(entry);
     _failures = 0;
     _needsRestart = false;
-    _playing = null;
+    if (uri.isScheme('file')) {
+      _cached = true;
+    } else {
+      _playing = null;
+    }
     _transfer = null;
   }
 
-  QueuedAudioSource(this.entry, this.resolve, this.client, {this.cache, this.onSourceChanged});
+  // The decoder can open a known file itself. A future item that is still
+  // downloading uses a private, process-local reader, never an HTTP proxy.
+  static int _nextId = 0;
+  QueuedAudioSource(this.entry, this.resolve, this.client, {this.cache, this.onSourceChanged, DidlResource? file})
+      : _playing = file,
+        _cached = file == null ? null : true,
+        super(file?.uri ?? Uri.parse('minstrel-cache:///${++_nextId}'));
 
   void _report(bool? cached) {
     if (_cached == cached && !blocked) return;
@@ -67,10 +78,12 @@ class QueuedAudioSource extends StreamAudioSource {
 
   /// On an explicit resume the decoder can safely reopen a different
   /// encoding at the saved time. Never splice it into an open byte range.
-  bool get canResumeFromFile => _playing != null && cachedOrigin == null && resolve(entry).uri.isScheme('file');
+  bool get needsReopen {
+    final resolved = resolve(entry).uri;
+    return resolved != uri && (resolved.isScheme('file') || uri.isScheme('file'));
+  }
 
-  @override
-  Future<StreamAudioResponse> request([int? start, int? end]) async {
+  Future<StreamAudioResponse> request([int? start, int? end, Future<void>? closed]) async {
     if (blocked) {
       _report(null);
       throw const HttpException('Track no longer available');
@@ -106,7 +119,7 @@ class QueuedAudioSource extends StreamAudioSource {
           sourceLength: length,
           contentLength: to == null ? null : to - from,
           offset: length == null ? null : start,
-          stream: _read(file?.openRead(from, to) ?? download!.read(from, to), pending),
+          stream: _read(file?.openRead(from, to) ?? download!.read(from, to, closed: closed), pending),
           contentType: download?.mimeType ?? resource.mimeType ?? 'application/octet-stream',
         );
       }
@@ -124,6 +137,8 @@ class QueuedAudioSource extends StreamAudioSource {
       }
       rethrow;
     }
+    final client = this.client;
+    if (client == null) throw const HttpException('Cached file unavailable');
     final request = http.Request('GET', resource.uri);
     if (start != null) {
       request.headers[HttpHeaders.rangeHeader] = 'bytes=$start-${end == null ? '' : end - 1}';

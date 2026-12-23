@@ -88,7 +88,14 @@ class ProgressiveDownload {
     _changed = null;
   }
 
-  Stream<List<int>> read(int start, int? end) async* {
+  Stream<List<int>> read(int start, int? end, {Future<void>? closed}) async* {
+    // Cancelling an async generator cannot interrupt an await in a hole.
+    // Release this descriptor even when the writer is offline indefinitely.
+    var stopped = false;
+    closed?.then((_) {
+      stopped = true;
+      _wake();
+    });
     // The writer renames the file on adoption. An open descriptor keeps
     // referring to the same bytes across that rename on iOS and Android.
     RandomAccessFile reader;
@@ -102,7 +109,7 @@ class ProgressiveDownload {
       await reader.setPosition(start);
       var at = start;
       var first = true;
-      while (end == null || at < end) {
+      while (!stopped && (end == null || at < end)) {
         final available = _verifyFrom == null ? part.endAt(at) : max(at, min(part.endAt(at), _verifyFrom!));
         if (at == available) {
           if (changed) throw const HttpException('Audio representation changed');

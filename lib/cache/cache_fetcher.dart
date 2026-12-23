@@ -227,12 +227,15 @@ class CacheFetcher extends ChangeNotifier {
   /// [resource] is the one playback chose, which decides the quality kept.
   void notePlayed(DidlItem item, DidlResource resource) {
     final key = CacheStore.keyFor(resource.uri);
-    if (_cachePlayback && key != null && (_downloads.containsKey(key) || _playable(key, resource))) return;
+    if (key != null) {
+      store.touch(key);
+      if (_cachePlayback && (_downloads.containsKey(key) || playableCopy(key, resource) != null)) return;
+    }
     _want(item, resource, requested: false, pin: false);
   }
 
-  bool _playable(String key, DidlResource resource) =>
-      store.standIn(key, resource, homeReachable: false, sinks: _localSinks) != null;
+  CacheEntry? playableCopy(String key, DidlResource resource) =>
+      store.standIn(key, resource, homeReachable: false, sinks: _localSinks);
 
   /// Replace speculative work, including a transfer overtaken by a skip
   /// or by the current track needing the connection again.
@@ -242,7 +245,10 @@ class CacheFetcher extends ChangeNotifier {
     for (final entry in entries.take(3)) {
       final r = entry.resource;
       final key = CacheStore.keyFor(r.uri);
-      if (key == null || isMissing(entry) || !_window.add(key) || _playable(key, r) || !store.wants(key, playbackQuality(r))) continue;
+      if (key == null || isMissing(entry) || !_window.add(key) || playableCopy(key, r) != null ||
+          !store.wants(key, playbackQuality(r))) {
+        continue;
+      }
       _ahead.add(WantedTrack.fromItem(key, r, entry.item));
     }
     final active = _preloading;
@@ -496,6 +502,15 @@ class CacheFetcher extends ChangeNotifier {
     if (_parallelDownloads) preload(const []);
   }
 
+  // The cache key alone cannot identify a partial file across homes.
+  bool hasPartial(QueueEntry entry) {
+    final key = CacheStore.keyFor(entry.resource.uri);
+    if (key == null || !store.enabled || store.budget <= 0) return false;
+    final part = store.partial(key);
+    return part != null && part.bytes > 0 &&
+        part.owner == WantedTrack.fromItem(key, entry.resource, entry.item).owner && part.file.existsSync();
+  }
+
   /// Attach the native player's range requests to the same writer as the
   /// preload worker. Never create a speculative transfer on a metered path
   /// unless the listener has opted in.
@@ -507,14 +522,16 @@ class CacheFetcher extends ChangeNotifier {
     final want = WantedTrack.fromItem(key, r, entry.item);
     var active = _downloads[key];
     if (active != null && active.owner != want.owner) active = null;
-    if (active?.suspended == true && key != _current && !_cachePlayback) return null;
     if (active == null || active.cancelled) {
-      if (!_cachePlayback || !await store.hasRoomOnDevice) return null;
+      if ((!_cachePlayback && !hasPartial(entry)) || !await store.hasRoomOnDevice) return null;
       // The output, network or cache can change during the storage query.
-      if (!_cachePlayback || _closed || !store.wants(key, playbackQuality(r))) return null;
+      if (_closed || (!_cachePlayback && !hasPartial(entry)) || !store.wants(key, playbackQuality(r))) return null;
       active = _start(want, true);
+      if (!_cachePlayback && key != _current) active.suspend();
     }
-    active.promote();
+    // A prepared item may read an existing prefix while offline. Only
+    // fetch its missing bytes when selected or allowed to preload.
+    if (!active.suspended || _cachePlayback || key == _current) active.promote();
     _releasePreloadWorker();
     if (_parallelDownloads && !_canPreload) _cancelPreload(retry: true);
     if (!await active.ready || active.cancelled) {

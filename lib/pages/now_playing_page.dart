@@ -349,7 +349,12 @@ class PlaybackControls extends StatelessWidget {
             onPressed: player.skipToPrevious,
           ),
           if (!compact) const SizedBox(width: 16),
-          if (buffering)
+          if (buffering && player.output.isLocal)
+            Stack(alignment: Alignment.center, children: [
+              toggle,
+              const Positioned.fill(child: IgnorePointer(child: CircularProgressIndicator(strokeWidth: 2))),
+            ])
+          else if (buffering)
             compact
                 ? const Padding(
                     padding: EdgeInsets.all(12),

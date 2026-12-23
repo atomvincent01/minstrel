@@ -9,6 +9,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../cache/cache_fetcher.dart';
+import 'cache_audio_channel.dart';
 import 'output.dart';
 import 'queued_audio_source.dart';
 
@@ -114,6 +115,11 @@ class LocalOutput implements Output {
     // Only the player's current source can change the label or end recovery.
     final source = _player.sequenceState.currentSource;
     _updatePreloadHome(source);
+    if (preloadClient == null && _player.playing && next != null) {
+      // Without an upcoming window, a selected partial download still
+      // needs to know when to resume or yield to a different track.
+      cacheFetcher?.current(source is QueuedAudioSource ? source.entry : null);
+    }
     playingFromCache.value = switch (source) {
       QueuedAudioSource() => source.playingFromCache,
       UriAudioSource(uri: Uri(scheme: 'file')) => true,
@@ -170,14 +176,22 @@ class LocalOutput implements Output {
     return source is QueuedAudioSource ? source.cachedOrigin : null;
   }
 
+  CacheAudioChannel? _readers;
+
+  DidlResource _resolve(QueueEntry entry) => sourceFor?.call(entry) ?? entry.resource;
+
   AudioSource _source(QueueEntry e) {
     final client = preloadClient;
-    final resolve = sourceFor;
-    if (client != null && resolve != null && e.resource.isHttp &&
-        e.resource.playlistExtension == null && !e.resource.uri.path.endsWith('.mpd')) {
-      return QueuedAudioSource(e, resolve, client, cache: cacheFetcher, onSourceChanged: _publish);
+    final resource = _resolve(e);
+    final file = resource.uri.isScheme('file');
+    final progressive = e.resource.playlistExtension == null && !e.resource.uri.path.endsWith('.mpd');
+    if (sourceFor != null && e.resource.isHttp && (file ||
+        (progressive && (client != null || cacheFetcher?.hasPartial(e) == true)))) {
+      if (!file) _readers ??= CacheAudioChannel(_player);
+      return QueuedAudioSource(e, _resolve, client, cache: cacheFetcher, onSourceChanged: _publish,
+          file: file ? resource : null);
     }
-    return AudioSource.uri(resolve?.call(e).uri ?? e.resource.uri);
+    return AudioSource.uri(resource.uri);
   }
 
   Stream<List<QueueEntry>> upcoming(int count) => Rx.combineLatest3(
@@ -228,7 +242,8 @@ class LocalOutput implements Output {
   // An interruption, like a user pause, turns it off.
   bool get _canRecover {
     final source = _player.sequenceState.currentSource;
-    return preloadClient != null && source is QueuedAudioSource && !source.blocked;
+    return source is QueuedAudioSource && !source.blocked &&
+        (preloadClient != null || source.client == null || source.completeFile);
   }
   Timer? _stall;
   AudioSource? _track;
@@ -236,6 +251,7 @@ class LocalOutput implements Output {
   static const _startupGrace = Duration(seconds: 30);
   static const _grace = Duration(seconds: 8);
   bool _starting = false;
+  bool _handoff = false;
   bool _finished = false;
   Duration _delay = _grace;
   int _command = 0;
@@ -271,10 +287,14 @@ class LocalOutput implements Output {
     final source = _player.sequenceState.currentSource;
     final ready = _player.processingState == ProcessingState.ready;
     final now = _player.position;
-    final position = _resumePosition(now);
+    final changed = source != _track;
+    // At an automatic handoff the decoder may still report the previous
+    // track's tail. Do not seek the new track to that stale position.
+    if (changed) _handoff = _track != null;
+    if (ready || now == Duration.zero) _handoff = false;
+    final position = _handoff ? Duration.zero : _resumePosition(now);
     // A failed reload may report zero. Only progress or an explicit
     // change of track/position should move the resume point.
-    final changed = source != _track;
     if (changed || position > _position || (ready && now > Duration.zero && now < _position)) {
       _cancelRecovery();
       // Allow the initial request to finish even when the player reports
@@ -284,12 +304,14 @@ class LocalOutput implements Output {
       _track = source;
       _position = position;
     }
-    // Let the native player advance first. Direct sources only need the
-    // end-of-track fallback, never a network retry.
+    // Let the native player advance first. A local file needs no network grace.
     if (_atEnd) {
       _stall ??= Timer(_grace, _recover);
     } else if (_canRecover) {
-      _stall ??= Timer(_starting ? _startupGrace : _delay, _recover);
+      if (_stall == null) {
+        final coldStart = _starting && source is QueuedAudioSource && !source.completeFile && !source.needsReopen;
+        _stall = Timer(coldStart ? _startupGrace : _delay, _recover);
+      }
     } else {
       _cancelRecovery();
     }
@@ -355,7 +377,12 @@ class LocalOutput implements Output {
   Future<void> _setQueue(int index, Duration position, {List<QueueEntry>? entries}) {
     final queue = entries == null ? List.of(_player.audioSources) : [for (final e in entries) _source(e)];
     final current = queue.elementAtOrNull(index);
-    if (current is QueuedAudioSource && current.canResumeFromFile) queue[index] = _source(current.entry);
+    if (entries == null && current is QueuedAudioSource && current.needsReopen) {
+      queue[index] = _source(current.entry);
+      // A retry can switch the transport without advancing the queue.
+      // Keep the saved position and retry budget even if prepare reports zero.
+      if (_track == current) _track = queue[index];
+    }
     return _player.setAudioSources(queue, initialIndex: index, initialPosition: position, preload: false);
   }
 
@@ -433,10 +460,16 @@ class LocalOutput implements Output {
   Future<void> play() async {
     final source = _player.sequenceState.currentSource;
     final completed = _finished || _player.processingState == ProcessingState.completed;
-    final cached = !_player.playing && source is QueuedAudioSource && source.canResumeFromFile;
+    final waiting = _player.processingState == ProcessingState.loading ||
+        _player.processingState == ProcessingState.buffering;
+    final cached = !_player.playing && source is QueuedAudioSource && source.needsReopen;
+    // A second Play on an already active player is otherwise a no-op that
+    // keeps resetting the watchdog. Reopen a stuck decoder at its last offset.
+    final stalled = waiting && _canRecover;
     final known = _track != null && _track == source;
     final reset = !_player.playing && known && _position > Duration.zero && _player.position == Duration.zero;
-    if (!completed && (reset || cached || (source is QueuedAudioSource && source.blocked && !source.missing) ||
+    if (!completed && (reset || stalled || cached ||
+        (source is QueuedAudioSource && source.blocked && !source.missing) ||
         (_player.processingState == ProcessingState.idle && _player.audioSources.isNotEmpty))) {
       // Stopped by an error: typically a stream that broke while paused,
       // such as a home whose proxy gave up during a long outage (driving
@@ -482,7 +515,7 @@ class LocalOutput implements Output {
   Future<void> _seek(Duration position, {int? index}) async {
     final at = index ?? _player.currentIndex ?? 0;
     final target = _player.audioSources.elementAtOrNull(at);
-    if ((target is QueuedAudioSource && target.blocked && !target.missing) ||
+    if ((target is QueuedAudioSource && (target.needsReopen || (target.blocked && !target.missing))) ||
         (_canRecover && _player.processingState == ProcessingState.loading)) {
       return _replace(at, position, play: _player.playing);
     }
@@ -499,6 +532,7 @@ class LocalOutput implements Output {
     _beginCommand();
     await _subscriptions.cancel();
     await _player.dispose();
+    _readers?.dispose();
     await _states.close();
     playingFromCache.dispose();
     preloadHome.dispose();

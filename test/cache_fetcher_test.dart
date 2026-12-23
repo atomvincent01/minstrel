@@ -95,6 +95,7 @@ void main() {
     // removing the directory. A closed fetcher starts no new work.
     await fetcher.pump();
     await fetcher.saved;
+    await store.flushArtwork(); // Also waits for queued last-played writes.
     await proxy.close();
     await root.delete(recursive: true);
   });
@@ -918,6 +919,7 @@ void main() {
       await started.future;
       fetcher.current(track);
       final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      expect(source.uri.scheme, 'minstrel-cache');
       final first = await source.request(0, 3);
       expect(first.sourceLength, 6);
       expect(await first.stream.expand((b) => b).toList(), [1, 2, 3]);
@@ -935,6 +937,44 @@ void main() {
       final back = await source.request(1, 3);
       expect(await back.stream.expand((b) => b).toList(), [2, 3]);
       expect(paths.length, 4);
+    });
+
+    test('a suspended preload serves its prefix without a new connection until selected', () async {
+      final requests = <String?>[];
+      final release = Completer<void>();
+      server.listen((request) async {
+        requests.add(request.headers.value('range'));
+        final response = request.response;
+        response.headers.set('etag', '"same"');
+        if (requests.length == 1) {
+          await prefix(response);
+          await release.future;
+          response.add([4, 5, 6]);
+          await response.close();
+        } else {
+          await tail(response);
+        }
+      });
+      fetcher.preload([track]);
+      await savedPrefix(track);
+      fetcher.allowPreload = false;
+      expect(fetcher.hasPartial(track), isTrue);
+      final source = QueuedAudioSource(track, (e) => e.resource, client, cache: fetcher);
+      expect(await readRange(source, 0, 3), [1, 2, 3]);
+      final closed = Completer<void>();
+      final waiting = await source.request(0, 6, closed.future);
+      final reader = StreamIterator(waiting.stream);
+      expect(await reader.moveNext(), isTrue);
+      expect(reader.current, [1, 2, 3]);
+      final pending = reader.moveNext();
+      closed.complete();
+      expect(await pending.timeout(const Duration(seconds: 4)), isFalse);
+      expect(requests, [null]);
+      fetcher.current(track);
+      release.complete();
+      expect(await readRange(source, 2, 6), [3, 4, 5, 6]);
+      expect(requests, [null, 'bytes=3-']);
+      await fetcher.pump();
     });
 
     test('an opt-out prevents a foreground download on cellular', () async {
