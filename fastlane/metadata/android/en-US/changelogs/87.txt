@@ -1,0 +1,3 @@
+Long lists have a fast-scroll bar: drag it to jump by letter. It is always on now.
+Music saved on the phone plays straight from storage, and local playback recovers by itself if it stalls.
+Android Auto: your server shortcuts stay visible over a launchpad.
