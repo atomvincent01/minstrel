@@ -10,9 +10,6 @@ struct CarNode {
   let browsable: Bool
   let playable: Bool
   let current: Bool
-  /// In a long folder list, the letter group it opens under and its label.
-  let group: Int?
-  let groupLabel: String?
 
   init?(_ map: [String: Any]) {
     guard let id = map["id"] as? String, let title = map["title"] as? String else { return nil }
@@ -23,8 +20,6 @@ struct CarNode {
     browsable = map["browsable"] as? Bool ?? false
     playable = map["playable"] as? Bool ?? false
     current = map["current"] as? Bool ?? false
-    group = map["group"] as? Int
-    groupLabel = map["groupLabel"] as? String
   }
 }
 

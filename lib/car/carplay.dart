@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 
 import '../cache/artwork_cache.dart';
 import '../playback/audio_handler.dart';
-import 'car_groups.dart';
 import 'car_library.dart';
 
 /// CarPlay's screens are native templates (ios/Runner/CarPlay*.swift); they
@@ -38,20 +37,7 @@ class CarPlayBridge {
       case 'children':
         final id = args['id'] as String;
         final limit = id == CarLibrary.queue ? args['limit'] as int? : null;
-        final nodes = await car.children(id, pageSize: limit);
-        final rows = [for (final n in nodes) _encode(n)];
-        // A long folder list opens as groups by letter; tracks and the
-        // queue keep their order.
-        if (id != CarLibrary.queue && nodes.length > carGroupSize && nodes.every((n) => n.browsable)) {
-          for (final (index, group) in carGroups([for (final n in nodes) n.title]).indexed) {
-            for (final member in group.members) {
-              rows[member]
-                ..['group'] = index
-                ..['groupLabel'] = group.label;
-            }
-          }
-        }
-        return rows;
+        return [for (final n in await car.children(id, pageSize: limit)) _encode(n)];
       case 'play':
         await car.play(args['id'] as String);
         return null;
