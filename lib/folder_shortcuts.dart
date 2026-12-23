@@ -9,9 +9,36 @@ typedef FolderShortcut = ({String id, String parent, String title, bool phoneOnl
 class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
   final SharedPreferences _prefs;
   final String _key;
+  FolderShortcuts? _local;
   void Function(String parent)? onCarChange;
 
-  FolderShortcuts(this._prefs, this._key) : super(_read(_prefs, _key));
+  FolderShortcuts(this._prefs, this._key, {FolderShortcuts? local})
+      : _local = local,
+        super(local?.value ?? _read(_prefs, _key)) {
+    local?.addListener(_followLocal);
+  }
+
+  void connectCar(void Function(String parent) changed) {
+    // Both routes have the same car folder IDs. Subscribe only once.
+    onCarChange ??= changed;
+    _local?.onCarChange ??= changed;
+  }
+
+  void _followLocal() {
+    final local = _local;
+    if (local != null && !_prefs.containsKey(_key)) value = local.value;
+  }
+
+  void _detachLocal() {
+    _local?.removeListener(_followLocal);
+    _local = null;
+  }
+
+  @override
+  void dispose() {
+    _detachLocal();
+    super.dispose();
+  }
 
   static List<FolderShortcut> _read(SharedPreferences prefs, String key) {
     final stored = prefs.get(key);
@@ -35,7 +62,7 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
 
   /// Follow the server object across renames, shortcuts and ordinary rows.
   /// Read from the preferences cache without keeping a notifier per album.
-  bool showInCar(String id) => _prefs.getBool(_carKey(id)) ?? true;
+  bool showInCar(String id) => _prefs.getBool(_carKey(id)) ?? _local?.showInCar(id) ?? true;
 
   List<FolderShortcut> get inCar => [
     for (final link in value)
@@ -81,6 +108,8 @@ class FolderShortcuts extends ValueNotifier<List<FolderShortcut>> {
         for (final s in pending) ...[s.id, s.parent, s.title, s.phoneOnly ? '1' : '0'],
       ]);
       if (!saved) throw StateError('Could not save folder shortcuts');
+      // Saving even an empty list gives this home its own preferences.
+      _detachLocal();
     } catch (_) {
       if (identical(value, pending)) value = before;
       rethrow;

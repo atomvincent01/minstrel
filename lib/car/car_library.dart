@@ -103,11 +103,20 @@ class CarLibrary {
 
   CarLibrary(this.source, this.player, this.store) {
     var servers = source.servers;
+    // Keep the last route through a brief gap in discovery.
+    final routes = {for (final server in servers) server.udn: server.via};
     source.changes.listen((_) {
       final now = source.servers;
       if (listEquals(now, servers)) return;
       servers = now;
       _changed.add(library);
+      // The server menu can stay open while leaving home.
+      for (final server in now) {
+        if (routes.containsKey(server.udn) && routes[server.udn] != server.via) {
+          folderChanged(server.udn, '0');
+        }
+        routes[server.udn] = server.via;
+      }
     });
     var previous = player.queue;
     player.queueChanges.listen((_) {

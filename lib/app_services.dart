@@ -148,14 +148,25 @@ mixin AppPreferences {
         prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
       );
 
-  String _serverKey(MediaServer server) =>
-      '${Uri.encodeComponent(server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
+  String _serverKey(MediaServer server, {bool direct = false}) =>
+      '${Uri.encodeComponent(direct ? '' : server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
 
   final _shortcuts = <String, FolderShortcuts>{};
 
   FolderShortcuts folderShortcuts(MediaServer server) {
     final key = 'folderShortcuts.${_serverKey(server)}';
-    return _shortcuts.putIfAbsent(key, () => FolderShortcuts(prefs, key));
+    return _shortcuts.putIfAbsent(key, () {
+      // Discovery lists the LAN server in preference to the same UDN
+      // through a launchpad. Keep those pins when leaving home.
+      final home = server.homeId;
+      FolderShortcuts? local;
+      if (home != null && server.udn.isNotEmpty && !prefs.containsKey(key) &&
+          HomeProxy.lanParts(server.device.location)?.home == home) {
+        final direct = 'folderShortcuts.${_serverKey(server, direct: true)}';
+        local = _shortcuts.putIfAbsent(direct, () => FolderShortcuts(prefs, direct));
+      }
+      return FolderShortcuts(prefs, key, local: local);
+    });
   }
 
   /// The car can start before any folder has been opened on the phone.
@@ -170,7 +181,7 @@ mixin AppPreferences {
       final server = registry.server(udn);
       if (server == null) return null;
       final folders = folderShortcuts(server);
-      folders.onCarChange ??= (parent) => car.folderChanged(udn, parent);
+      folders.connectCar((parent) => car.folderChanged(udn, parent));
       return (folders: folders, directory: server.contentDirectory);
     };
   }
