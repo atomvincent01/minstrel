@@ -67,7 +67,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       if let list = tabs[id], id != "queue" || tabBar?.selectedTemplate === list { fill(list, id) }
       if id == "queue", let queueList { fill(queueList, id) }
       if id.hasPrefix("c|"), let interface {
-        for case let list as CPListTemplate in interface.templates where (list.userInfo as? String) == id {
+        for case let list as CPListTemplate in interface.templates where (list.userInfo as? ListState)?.id == id {
           fill(list, id)
         }
       }
@@ -111,22 +111,59 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
   private func list(for node: CarNode) -> CPListTemplate {
     let list = CPListTemplate(title: node.title, sections: [])
-    list.userInfo = node.id
+    list.userInfo = ListState(node.id)
     list.emptyViewTitleVariants = ["Loading…"]
     return list
   }
 
   private func fill(
-    _ list: CPListTemplate, _ id: String, ready: @escaping (ArraySlice<CarNode>?) -> Void = { _ in }
+    _ list: CPListTemplate, _ id: String, ready: @escaping ([CarNode]?) -> Void = { _ in }
   ) {
     bridge.nodes("children", id: id, limit: CPListTemplate.maximumItemCount) {
       [weak self, weak interface, weak list] nodes in
       guard let self, let list, let interface, self.interface === interface else { return ready(nil) }
-      let shown = nodes.prefix(CPListTemplate.maximumItemCount)
       list.emptyViewTitleVariants = [id == "library" ? "No music servers found" : "Nothing here"]
-      list.updateSections([CPListSection(items: shown.map(self.item))])
-      ready(shown)
+      if let state = list.userInfo as? ListState, nodes.contains(where: { $0.group != nil }) {
+        self.showGroups(list, state, nodes)
+      } else {
+        list.updateSections([CPListSection(items: nodes.prefix(CPListTemplate.maximumItemCount).map(self.item))])
+      }
+      ready(nodes)
     }
+  }
+
+  /// A long folder list, as Dart grouped it: first the groups, then in the
+  /// same template the one chosen. So Back leaves the folder at once, and
+  /// grouping never adds a template to the depth CarPlay allows.
+  private func showGroups(_ list: CPListTemplate, _ state: ListState, _ nodes: [CarNode]) {
+    let limit = CPListTemplate.maximumItemCount
+    if let label = state.group {
+      let members = nodes.filter { $0.groupLabel == label }
+      if !members.isEmpty {
+        let header = "\(label) · \(members.count) of \(nodes.count)"
+        list.updateSections([CPListSection(items: members.prefix(limit).map(item), header: header, sectionIndexTitle: nil)])
+        return
+      }
+      state.group = nil
+    }
+    var groups: [Int: (label: String, count: Int)] = [:]
+    for node in nodes {
+      guard let index = node.group, let label = node.groupLabel else { continue }
+      groups[index, default: (label, 0)].count += 1
+    }
+    let rows = groups.keys.sorted().prefix(limit).compactMap { index -> CPListItem? in
+      guard let group = groups[index] else { return nil }
+      let row = CPListItem(text: group.label, detailText: "\(group.count)")
+      row.accessoryType = .disclosureIndicator
+      row.handler = { [weak self, weak list] _, completion in
+        guard let self, let list else { return completion() }
+        state.group = group.label
+        self.showGroups(list, state, nodes)
+        completion()
+      }
+      return row
+    }
+    list.updateSections([CPListSection(items: rows)])
   }
 
   private func item(_ node: CarNode) -> CPListItem {
@@ -304,4 +341,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       image.draw(in: CGRect(origin: .zero, size: target))
     }
   }
+}
+
+/// What a list template shows, so a refresh keeps the chosen letter group.
+private final class ListState {
+  let id: String
+  var group: String?
+
+  init(_ id: String) { self.id = id }
 }
