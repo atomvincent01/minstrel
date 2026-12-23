@@ -47,7 +47,8 @@ class CarPlayBridge {
             for (final member in group.members) {
               rows[member]
                 ..['group'] = index
-                ..['groupLabel'] = group.label;
+                ..['groupLabel'] = group.label
+                ..['groupScript'] = group.script;
             }
           }
         }

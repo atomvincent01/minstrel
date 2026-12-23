@@ -54,6 +54,7 @@ void main() {
     final groups = carGroups(titles);
     expectPartition(groups, titles.length);
     expect(groups.map((g) => g.label), ['T–Z', 'Ω', 'А–Я']);
+    expect(groups.map((g) => g.script), [null, 'Greek', 'Cyrillic']);
   });
 
   test('a smaller size gives finer groups', () {
