@@ -318,6 +318,94 @@ void main() {
   });
 
   const mobile = TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android});
+  Future<Object?> nativeCall(String name, Object arguments) async {
+    const channel = MethodChannel('org.minstrelplayer/cache');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final call = channel.codec.encodeMethodCall(MethodCall(name, arguments));
+    final result = await messenger.handlePlatformMessage(channel.name, call, null);
+    return channel.codec.decodeEnvelope(result!);
+  }
+
+  testWidgets('a later cache hit serves concurrent native ranges without a socket', (tester) async {
+    final (player, output) = await start(tester, index: 0);
+    final file = await cachedTrack(tester);
+    output.sourceFor = (entry) => entry.resource.withUri(file);
+    final source = player.audioSources.last as QueuedAudioSource;
+    expect(source.uri.scheme, 'minstrel-cache');
+    expect(source.uri.host, isEmpty);
+    try {
+      await tester.runAsync(() async {
+        Future<Object?> open(String reader, int start, int end) => nativeCall('open', {
+          'reader': reader, 'source': source.uri.pathSegments.last, 'start': start, 'end': end,
+        });
+        expect(await open('first', 0, 3), containsPair('length', 3));
+        expect(await open('second', 1, 2), containsPair('offset', 1));
+        await nativeCall('close', 'first');
+        expect(await nativeCall('read', 'second'), [1]);
+        expect(await nativeCall('read', 'second'), isNull);
+        await nativeCall('close', 'second');
+        await expectLater(nativeCall('read', 'first'), throwsA(isA<PlatformException>()));
+      });
+      expect(output.playingFromCache.value, isNull);
+      player.currentIndex = 1;
+      player.report(ProcessingState.buffering, at: player.duration);
+      await tester.pump();
+      player.report(ProcessingState.buffering, at: Duration.zero);
+      await tester.pump();
+      expect(output.playingFromCache.value, isTrue);
+      await tester.pump(grace);
+      expect(player.loads.single, (1, Duration.zero));
+      expect((player.audioSources.last as UriAudioSource).uri, file);
+      expect(output.cachedOrigin, entries.last.resource.uri);
+    } finally {
+      await tester.runAsync(output.dispose);
+    }
+  }, variant: mobile);
+
+  testWidgets('Play during a stalled handoff reopens the completed file at the saved offset', (tester) async {
+    final (player, output) = await start(tester);
+    final file = await cachedTrack(tester);
+    player.report(ProcessingState.buffering, at: Duration.zero);
+    await tester.pump();
+    output.sourceFor = (entry) => entry.resource.withUri(file);
+    await output.play();
+    await tester.pump();
+    expect(player.loads.single, (1, resume));
+    expect((player.audioSources.last as UriAudioSource).uri, file);
+    expect(player.playing, isTrue);
+    await output.pause();
+    await tester.pump(const Duration(minutes: 1));
+    expect(player.loads, hasLength(1));
+    await tester.runAsync(output.dispose);
+  }, variant: mobile);
+
+  testWidgets('automatic retries keep the offset when the transfer became a file', (tester) async {
+    final (player, output) = await start(tester);
+    final file = await cachedTrack(tester);
+    output.sourceFor = (entry) => entry.resource.withUri(file);
+    player.report(ProcessingState.buffering, at: Duration.zero);
+    await tester.pump(grace);
+    expect(player.loads.single, (1, resume));
+    expect((player.audioSources.last as UriAudioSource).uri, file);
+    player.report(ProcessingState.buffering, at: Duration.zero);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 16));
+    expect(player.loads, [(1, resume), (1, resume)]);
+    await output.pause();
+    await tester.runAsync(output.dispose);
+  }, variant: mobile);
+
+  testWidgets('an evicted queued file is resolved again before skipping', (tester) async {
+    final (player, output) = await start(tester, index: 0, cached: await cachedTrack(tester));
+    output.sourceFor = (e) => e.resource;
+    await output.skipTo(1);
+    await tester.pump();
+    expect(player.loads.single, (1, Duration.zero));
+    expect((player.audioSources.last as UriAudioSource).uri.scheme, 'minstrel-cache');
+    expect(output.cachedOrigin, isNull);
+    await tester.runAsync(output.dispose);
+  }, variant: mobile);
+
   for (final preload in [false, true]) {
     testWidgets('a call resumes once at the last playable sample with preload $preload', (tester) async {
       final session = _Session();
@@ -355,8 +443,8 @@ void main() {
     Future<void> readCachedByte(int offset) async {
       final source = player.sequenceState.currentSource as QueuedAudioSource;
       final data = await tester.runAsync(() async {
-        final response = await source.request(offset, offset + 1);
-        return response.stream.expand((bytes) => bytes).toList();
+        expect(source.uri.scheme, 'file');
+        return File.fromUri(source.uri).openRead(offset, offset + 1).expand((bytes) => bytes).toList();
       });
       expect(data, [offset]);
       expect(output.playingFromCache.value, isTrue);
@@ -600,7 +688,8 @@ void main() {
     await tester.pump();
     expect(player.loads.last, (1, resume));
     expect(player.audioSources.last, isNot(same(remote)));
-    expect(output.playingFromCache.value, isNull);
+    expect((player.audioSources.last as UriAudioSource).uri, Uri.file('/music/kept.flac'));
+    expect(output.playingFromCache.value, isTrue);
     for (var i = 1; i <= 30; i++) {
       player.report(ProcessingState.ready, at: resume + Duration(seconds: 5 * i));
       await tester.pump(const Duration(seconds: 5));
@@ -713,12 +802,18 @@ void main() {
       await output.load(entries, 1);
       await tester.pump();
       final current = player.audioSources.last as QueuedAudioSource;
-      await tester.runAsync(() async => (await current.request()).stream.drain<void>());
-      for (final seconds in [30, 16, 32, 60]) {
+      expect(current.uri, cached);
+      await tester.pump(grace);
+      expect(player.loads, hasLength(2));
+      for (final seconds in [16, 32, 60]) {
         await tester.pump(Duration(seconds: seconds));
       }
       expect(player.loads, hasLength(3));
       expect(output.state.error, 'Track unavailable');
+      await output.play();
+      await tester.pump();
+      expect(player.loads, hasLength(4));
+      expect(output.playingFromCache.value, isTrue);
     } finally {
       await tester.runAsync(output.dispose);
     }

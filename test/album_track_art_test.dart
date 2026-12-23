@@ -1676,8 +1676,13 @@ void main() {
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(previous, findsOneWidget);
+    await tester.tap(find.byIcon(Icons.pause));
+    player.report(0, playing: false, state: AudioProcessingState.buffering);
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(play);
     await tester.tap(next);
-    expect(player.transport, ['previous', 'play', 'pause', 'next']);
+    expect(player.transport, ['previous', 'play', 'pause', 'pause', 'play', 'next']);
     expect(find.byType(NowPlayingPage), findsNothing);
   });
 

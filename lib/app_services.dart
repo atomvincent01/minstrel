@@ -480,20 +480,14 @@ class AppServices with AppPreferences {
 
   /// Where to fetch a queued track's bytes on this device.
   ///
-  /// With preloading enabled, reuse any playable copy before contacting
-  /// the server. Other outputs keep their existing quality preference.
+  /// A playable local copy needs neither a live home nor a working proxy.
+  /// Only the track actually played should move in the eviction order.
   DidlResource _playFrom(QueueEntry e) {
     final uri = e.resource.uri;
     final key = CacheStore.keyFor(uri);
     if (key == null) return e.resource; // a relay URL, or already a cached file
-    final (onThisNetwork: near, reachable: up) = _sourceState(uri);
-    final preloading = player.localOutput.preloadClient != null;
-    if (near && up && !preloading) return e.resource;
-    final hit = cache.standIn(key, cacheFetcher.playbackQuality(e.resource),
-        homeReachable: up, preferCached: preloading,
-        sinks: Platform.isAndroid ? LocalSinks.android : LocalSinks.apple);
+    final hit = cacheFetcher.playableCopy(key, e.resource);
     if (hit == null) return e.resource;
-    cache.touch(key);
     return hit.resource.withUri(cache.fileOf(hit).uri);
   }
 

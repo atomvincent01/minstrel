@@ -111,5 +111,7 @@ flutter:
   # see https://flutter.dev/to/font-from-package
 
 dependency_overrides:
+  just_audio:
+    path: packages/just_audio
   audio_service:
     path: packages/audio_service
