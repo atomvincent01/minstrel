@@ -1382,7 +1382,8 @@ void main() {
         expect(find.byIcon(Icons.repeat), findsNothing);
         expect(tester.getCenter(find.byTooltip('Play')).dx, closeTo(1194 / 2, 1));
       }
-      expect(find.byType(PlaybackVolume), findsNothing);
+      expect(tester.widget<PlaybackVolume>(find.byType(PlaybackVolume)).output, same(speaker));
+      expect(find.text('15'), findsOneWidget);
       expect(find.byTooltip('Previous track'), findsOneWidget);
       expect(find.byTooltip('Next track'), findsOneWidget);
       await tester.tap(find.byTooltip('Previous track'));
@@ -1560,21 +1561,32 @@ void main() {
     reduceMotion(tester);
     final player = services.player;
     final phone = player.output;
-    final speaker = RendererOutput(_Speaker());
+    final device = _Speaker();
+    final speaker = RendererOutput(device);
     addTearDown(tester.view.reset);
     tester.view.physicalSize = const Size(1194, 834) * tester.view.devicePixelRatio;
     addTearDown(() async {
+      player.lastPlayedOnRenderer = false;
       player.outputListenable.value = phone;
       await speaker.dispose();
     });
     player.outputListenable.value = speaker;
+    player.lastPlayedOnRenderer = true;
     await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7)));
+    expect(find.text('Last played in Minstrel'), findsOneWidget);
     final sliders = find.byType(Slider);
     await openVolume(tester);
     expect(sliders, findsNWidgets(2));
     await tester.pump(const Duration(seconds: 3));
     expect(sliders, findsOneWidget);
+    expect(device.writes, isEmpty);
+    await dragVolume(tester, device.writes);
+    expect(find.text('Last played in Minstrel'), findsOneWidget);
+    expect(player.transport, isEmpty);
 
+    player.lastPlayedOnRenderer = false;
+    player.report(0);
+    await tester.pumpAndSettle();
     final popup = await openVolume(tester);
     await tester.pump(const Duration(seconds: 2));
     speaker.stepVolume(1);

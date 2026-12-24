@@ -626,8 +626,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     restoringOutput.value = null;
     final out = _output;
     final entries = _entries;
-    await _loadOutput(out, entries, (index ?? _pendingIndex).clamp(0, entries.length - 1),
-        position: index == null ? _pendingPosition : Duration.zero);
+    final at = (index ?? _pendingIndex).clamp(0, entries.length - 1);
+    // Keep the saved progress on screen until Play. Seeking back to the
+    // end after waking the WiiM would immediately stop the new playback.
+    final finished = lastPlayedOnRenderer && atUpnpTrackEnd(_pendingPosition, queue.value[at].duration);
+    await _loadOutput(out, entries, at, position: index == null && !finished ? _pendingPosition : Duration.zero);
     if (identical(out, _output) && (identical(entries, _entries) || _loaded)) {
       _stagedFor = null;
       _pendingIndex = -1;

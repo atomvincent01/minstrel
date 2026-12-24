@@ -204,7 +204,7 @@ class MiniPlayer extends StatelessWidget {
                                         ),
                                       ),
                                     ),
-                                  if (shortcuts && !lastPlayed)
+                                  if (shortcuts)
                                     ListenableBuilder(
                                       listenable: player.outputListenable,
                                       builder: (context, _) => PlaybackVolume(output: player.output, compact: true),

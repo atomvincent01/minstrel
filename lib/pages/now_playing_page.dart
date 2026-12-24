@@ -135,10 +135,8 @@ class NowPlayingPage extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (lastPlayed)
-                  Text(lastPlayedLabel, style: theme.textTheme.labelLarge)
-                else
-                  PlaybackVolume(output: player.output),
+                if (lastPlayed) Text(lastPlayedLabel, style: theme.textTheme.labelLarge),
+                PlaybackVolume(output: player.output),
               ],
             ),
           );
