@@ -4,6 +4,7 @@ import 'protocol_info.dart';
 import 'services.dart';
 import 'renderer_held_queue.dart' show normaliseUri;
 import 'renderer_queue.dart';
+import 'upnp_time.dart';
 
 /// Plays a queue on an AVTransport renderer.
 ///
@@ -372,9 +373,7 @@ class AvTransportQueue implements RendererQueue {
       // a stopped status would also pause the phone's background audio.
       if (state == TransportState.stopped && !_userStopped && _unknownUriPolls == 0) {
         // The phone may have slept through the whole preloaded track.
-        // WiiM reports its stopped position in whole seconds.
-        if (_retryStart != null && identical(_retryStart, _currentEntry) &&
-            duration != null && duration.inSeconds > 0 && position.inSeconds >= duration.inSeconds) {
+        if (_retryStart != null && identical(_retryStart, _currentEntry) && atUpnpTrackEnd(position, duration)) {
           _retryStart = null;
           _sawPlaying = true;
         }

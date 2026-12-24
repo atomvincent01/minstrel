@@ -144,11 +144,13 @@ class MemoryHistory implements CarHistoryStore {
 String container(String id, String title, {String cls = 'object.container.album.musicAlbum', String tags = ''}) =>
     '<container id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class>$tags</container>';
 
-String track(String id, String title, {String cls = 'object.item.audioItem.musicTrack', String album = 'Album', Uri? artwork}) =>
+String track(String id, String title, {String cls = 'object.item.audioItem.musicTrack', String album = 'Album',
+    Uri? artwork, Duration? duration}) =>
     '<item id="$id" parentID="p"><dc:title>$title</dc:title><upnp:class>$cls</upnp:class>'
     '<upnp:album>$album</upnp:album><upnp:artist>Walter</upnp:artist>'
     '<upnp:albumArtURI>${artwork ?? 'http://192.168.1.9:9790/art/$id.jpg'}</upnp:albumArtURI>'
-    '<res protocolInfo="http-get:*:audio/flac:*">http://192.168.1.9:9790/$id.flac</res></item>';
+    '<res protocolInfo="http-get:*:audio/flac:*"${duration == null ? '' : ' duration="${formatUpnpResDuration(duration)}"'}>'
+    'http://192.168.1.9:9790/$id.flac</res></item>';
 
 List<DidlObject> didl(List<String> parts, {String? serverUdn}) =>
     parseDidlLite(wrapDidlLite(parts.join()), serverUdn: serverUdn);

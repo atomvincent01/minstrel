@@ -26,6 +26,10 @@ String formatUpnpResDuration(Duration d) {
   return ms == 0 ? base : '$base.${ms.toString().padLeft(3, '0')}';
 }
 
+/// A stopped renderer can report whole seconds even for a fractional duration.
+bool atUpnpTrackEnd(Duration position, Duration? duration) =>
+    duration != null && duration.inSeconds > 0 && position.inSeconds >= duration.inSeconds;
+
 /// Formats as `H:MM:SS`, the form AVTransport Seek(REL_TIME) expects.
 String formatUpnpDuration(Duration d) {
   final h = d.inHours;

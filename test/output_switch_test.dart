@@ -143,6 +143,7 @@ class _Device extends Fake implements MediaRenderer {
 // the interval between accepting a seek and reporting the new position.
 class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   _PollingWiiM() : super(QueueStrategy.wiim);
+  final uploads = <List<QueueEntry>>[];
   final seeks = <Duration>[];
   Duration position = Duration.zero;
   TransportState transportState = TransportState.playing;
@@ -156,9 +157,12 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   @override
   bool get followExternal => false;
   @override
+  Future<List<PlaylistEntry>> readList() async => const [];
+  @override
   Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false}) async {}
   @override
   Future<List<int>> load(List<QueueEntry> entries, int startIndex, {void Function(WiiMHandoff)? onPlayRequested}) async {
+    uploads.add(entries);
     currentId = startIndex + 1;
     return List.generate(entries.length, (i) => i + 1);
   }
@@ -1136,6 +1140,37 @@ void main() {
     expect(session.playing, isFalse);
     expect(end.processingState, AudioProcessingState.completed);
   });
+
+  for (final (duration, saved, replay) in const [
+    (Duration(seconds: 387), Duration(seconds: 387), true),
+    (Duration(seconds: 387, milliseconds: 600), Duration(seconds: 387), true),
+    (Duration(seconds: 387), Duration(seconds: 388), true),
+    (Duration(seconds: 387), Duration(seconds: 386, milliseconds: 900), false),
+    (null, Duration(seconds: 159), false),
+  ]) {
+    test('one Play ${replay ? 'restarts' : 'resumes'} the last WiiM track ($saved of ${duration ?? 'unknown'})', () async {
+      final device = _PollingWiiM();
+      final out = RendererOutput(device);
+      addTearDown(out.dispose);
+      final last = didl([track('last', 'Digital Mass', duration: duration)]).single as DidlItem;
+      final entries = [...nativeQueue, QueueEntry(last, last.resources.first)];
+      final snapshot = QueueSnapshot(outputId: out.id, entries: entries, index: entries.length - 1, position: saved);
+      player.restore(QueueSnapshot.decode(snapshot.encode()));
+      expect(await player.adopt(out), isTrue);
+      expect(player.lastPlayedOnRenderer, isTrue);
+      expect(player.positions.value, saved);
+      expect(device.uploads, isEmpty);
+
+      await player.play();
+      final playing = await player.playbackState.firstWhere((s) => s.playing).timeout(const Duration(seconds: 2));
+      expect(playing.queueIndex, entries.length - 1);
+      expect(device.seeks, [if (!replay) saved]);
+      expect(playing.updatePosition, replay ? Duration.zero : saved);
+      expect(device.uploads.single.map((e) => e.item.title), entries.map((e) => e.item.title));
+      expect(player.mediaItem.value!.title, 'Digital Mass');
+      expect(player.lastPlayedOnRenderer, isFalse);
+    });
+  }
 
   test('resuming a WiiM queue never publishes the temporary start of the track', () async {
     final device = _PollingWiiM();
