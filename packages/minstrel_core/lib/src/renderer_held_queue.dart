@@ -4,6 +4,7 @@ import 'openhome.dart';
 import 'queue_snapshot.dart';
 import 'renderer_queue.dart';
 import 'services.dart';
+import 'wiim_sound.dart';
 
 /// What a renderer reports when polled. Renderers identify the current
 /// track either by playlist id (OpenHome) or by URI (AVTransport).
@@ -104,6 +105,9 @@ class RendererHeldQueue implements RendererQueue {
   final PlaylistBackend backend;
   final Duration pollInterval;
   final bool nativeShuffle;
+  final WiiMSound? wiimSound;
+  WiiMReading? _input;
+  WiiMReading? get input => _input;
   bool _shuffle = false;
   bool _changingOrder = false;
   bool _needsOrder = false;
@@ -141,7 +145,8 @@ class RendererHeldQueue implements RendererQueue {
   Future<void> _tail = Future.value();
 
   RendererHeldQueue(this.backend,
-      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false});
+      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false,
+      this.wiimSound});
 
   @override
   Stream<RendererStatus> get status => _status.stream;
@@ -191,6 +196,8 @@ class RendererHeldQueue implements RendererQueue {
   Future<bool> attach(List<QueueEntry> saved,
       {bool? shuffle, bool? includeStopped, WiiMHandoff? handoff}) => _serial(() async {
         if (_ownOnly && handoff == null && saved.isEmpty) return false;
+        final input = wiimSound == null ? null : await wiimSound!.read();
+        if (input?.wifi == false) return false;
         final list = await backend.readList();
         final batch = backend is BatchPlaylistBackend;
         if (list.isEmpty) return false;
@@ -247,7 +254,7 @@ class RendererHeldQueue implements RendererQueue {
           ..clear()
           ..addAll(list.map((e) => e.id));
 
-        final at = _observeTrack(p);
+        final at = _observeTrack(p, input);
         // A stored playlist can outlive a change of input. Only continue
         // a matching slice with an active track. WiiM owns its full list.
         _stopped = batch || base < 0 || at < 0 || !p.trackConfirmed || !p.state.isActive;
@@ -301,6 +308,7 @@ class RendererHeldQueue implements RendererQueue {
     _moves++; // Discard observations made while replacing the previous queue.
     _unknownPolls = 0;
     _playingEntry = null;
+    _input = null;
     _index = start;
     _emit(RendererStatus(
         state: TransportState.transitioning,
@@ -316,6 +324,9 @@ class RendererHeldQueue implements RendererQueue {
         await _applyModes(backend as BatchPlaylistBackend);
       }
     }
+    // On return from another input, confirm the occurrence immediately so
+    // seek and sound restoration need not wait for the next timer tick.
+    if (wiimSound != null) unawaited(_poll());
     if (backend is! BatchPlaylistBackend) unawaited(_fill(generation));
   }
 
@@ -558,6 +569,10 @@ class RendererHeldQueue implements RendererQueue {
 
   void _unconfirmedPoll() {
     if (++_unknownPolls < 3) return;
+    _detach();
+  }
+
+  void _detach() {
     _needsOrder = false;
     _emit(_last.copyWith(detached: true, connectionLost: false));
     _timer?.cancel();
@@ -568,6 +583,22 @@ class RendererHeldQueue implements RendererQueue {
     if (_polling || _changingOrder) return;
     _polling = true;
     try {
+      // The TV can be PLAYING while CurrentQueue and the old URI still
+      // match. Never consume its clock, advance repeat or pause its audio.
+      final beforeRead = _moves;
+      final input = wiimSound == null ? null : await wiimSound!.read();
+      if (beforeRead != _moves || _status.isClosed) return;
+      if (input?.wifi == false) {
+        _input = input;
+        _playingEntry = null;
+        // A newly uploaded queue may still be switching back to Wi-Fi.
+        if (_last.state == TransportState.transitioning) {
+          _unconfirmedPoll();
+        } else {
+          _detach();
+        }
+        return;
+      }
       if (_needsOrder) {
         try {
           await _serial(() async {
@@ -582,7 +613,7 @@ class RendererHeldQueue implements RendererQueue {
       final p = await backend.poll();
       // We moved playback while asking: what came back may be from before.
       if (moves != _moves) return;
-      final at = _observeTrack(p);
+      final at = _observeTrack(p, input);
       final ownOnly = _ownOnly;
       if (ownOnly && at < 0) {
         // Never mix an unrelated clock with our last title, even during
@@ -667,9 +698,11 @@ class RendererHeldQueue implements RendererQueue {
         }
       });
 
-  int _observeTrack(PlaylistPoll p) {
+  int _observeTrack(PlaylistPoll p, WiiMReading? input) {
     final at = p.currentId != null ? _ids.indexOf(p.currentId!) : _positionOfUri(p.currentUri);
-    _playingEntry = at >= 0 && p.trackConfirmed && p.state == TransportState.playing ? _queue[_base + at] : null;
+    final confirmed = at >= 0 && p.trackConfirmed;
+    _input = confirmed && (p.state == TransportState.playing || p.state == TransportState.paused) ? input : null;
+    _playingEntry = confirmed && p.state == TransportState.playing ? _queue[_base + at] : null;
     return at;
   }
 

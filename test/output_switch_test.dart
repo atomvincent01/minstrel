@@ -78,7 +78,7 @@ class _Output extends Fake implements Output {
   @override
   Future<void> load(List<QueueEntry> entries, int index,
       {Duration position = Duration.zero, bool play = true, bool shuffle = false,
-      Duration Function()? handoffPosition}) async {
+      Duration Function()? handoffPosition, bool resumeMusic = false}) async {
     uploaded = entries;
     loads++;
     confirmationRequested = handoffPosition != null;
@@ -139,10 +139,20 @@ class _Device extends Fake implements MediaRenderer {
   _Device(this.strategy, [this.udn = 'renderer']);
 }
 
+// A staged queue probes the input's transport without attaching to it.
+class _WiiMTransport extends Fake implements AVTransport {
+  final _PollingWiiM device;
+  _WiiMTransport(this.device);
+
+  @override
+  Future<TransportState> transportState() async => device.transportState;
+}
+
 // Exercise the real renderer session, including its initial zero and
 // the interval between accepting a seek and reporting the new position.
 class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   _PollingWiiM() : super(QueueStrategy.wiim);
+  final uploads = <List<QueueEntry>>[];
   final seeks = <Duration>[];
   Duration position = Duration.zero;
   TransportState transportState = TransportState.playing;
@@ -150,15 +160,37 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   final jumps = <int>[];
   int currentId = 1;
 
+  _MusicInput? sound;
+  final levels = <int>[];
+  @override
+  OhPlaylist? get ohPlaylist => null;
+  @override
+  AVTransport get transport => _WiiMTransport(this);
+  @override
+  Future<VolumeRange?> volumeRange() async => (min: 0, max: 100);
+  @override
+  int? get volumeUnity => null;
+  @override
+  Future<int?> volume() async => sound?.level;
+  @override
+  Future<void> setVolume(int v) async {
+    levels.add(v);
+    sound!.level = v;
+  }
+
   @override
   Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1),
-      bool followExternalWiiM = true}) async => RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100));
+      bool followExternalWiiM = true}) async =>
+      RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100), wiimSound: sound);
   @override
   bool get followExternal => false;
+  @override
+  Future<List<PlaylistEntry>> readList() async => const [];
   @override
   Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false}) async {}
   @override
   Future<List<int>> load(List<QueueEntry> entries, int startIndex, {void Function(WiiMHandoff)? onPlayRequested}) async {
+    uploads.add(entries);
     currentId = startIndex + 1;
     return List.generate(entries.length, (i) => i + 1);
   }
@@ -179,6 +211,23 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   Future<void> seek(Duration position) async => seeks.add(position);
   @override
   Future<void> pause() async => transportState = TransportState.paused;
+}
+
+class _MusicInput extends Fake implements WiiMSound {
+  int level = 30;
+  bool? wifi = true;
+  WiiMEq eq = (kind: WiiMEqKind.graphic, name: 'Musik');
+  final selections = <WiiMEq>[];
+
+  @override
+  Future<WiiMReading?> read() async => wifi == null ? null : (wifi: wifi!, volume: level, eq: eq);
+  @override
+  Future<bool> select(WiiMEq preset, {required bool Function() allowed}) async {
+    if (!allowed()) return false;
+    selections.add(preset);
+    eq = preset;
+    return true;
+  }
 }
 
 class _Registry extends Fake implements DeviceRegistry {
@@ -209,6 +258,10 @@ class _Renderer extends _Output implements RendererOutput {
   final bool stoppedQueue;
   @override
   bool importedQueue = false;
+  @override
+  WiiMReading? music;
+  @override
+  void rememberMusic(WiiMReading saved) => music = saved;
   @override
   final Stream<OutputState> states;
   @override
@@ -1176,6 +1229,119 @@ void main() {
       if (change == 'track') device.currentId = 2;
       final released = await out.states.firstWhere((s) => s.position == Duration.zero);
       expect(released.index, change == 'track' ? 1 : 0, reason: change);
+    }
+  });
+
+  (_PollingWiiM, RendererOutput) musicOutput(_MusicInput sound) {
+    final device = _PollingWiiM()..sound = sound;
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    return (device, out);
+  }
+
+  test('leaving Wi-Fi freezes our last clock and restores sound just once on explicit Play', () async {
+    const saved = Duration(seconds: 43);
+    const limit = Duration(seconds: 2);
+    final sound = _MusicInput();
+    final preset = sound.eq;
+    final (device, out) = musicOutput(sound);
+    device.position = saved;
+    player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 1, position: Duration.zero));
+    expect(await player.adopt(out), isTrue);
+    await player.play();
+    await player.playbackState.firstWhere((s) => s.playing).timeout(limit);
+    expect(out.musicEq.value, preset);
+    expect(out.canSelectEq, isTrue);
+    sound.wifi = null;
+    await out.states.skip(1).first.timeout(limit);
+    expect(player.lastPlayedOnRenderer, isFalse);
+    // The WiiM still reports PLAYING and the same occurrence on the TV.
+    sound
+      ..wifi = false
+      ..level = 63
+      ..eq = (kind: WiiMEqKind.parametric, name: 'TV');
+    device.position = const Duration(minutes: 5);
+    await player.playbackState.firstWhere((s) => !s.playing).timeout(limit);
+    expect(player.lastPlayedOnRenderer, isTrue);
+    expect(player.positions.value, saved);
+    expect(device.transportState, TransportState.playing);
+    expect(out.canSelectEq, isFalse);
+    expect(await out.selectEq(sound.eq), isFalse);
+    expect(out.musicEq.value, preset);
+    final snap = QueueSnapshot.decode(player.snapshot().encode())!;
+    expect(snap.wiimMusic, (wifi: true, volume: 30, eq: preset));
+    expect(snap.index, 1);
+    expect(snap.position, saved);
+    expect(device.levels, isEmpty);
+    expect(sound.selections, isEmpty);
+    expect(device.uploads, hasLength(1));
+
+    sound.wifi = true;
+    device.position = Duration.zero;
+    await player.play();
+    expect(device.uploads, [nativeQueue, nativeQueue]);
+    expect(device.seeks, [saved]);
+    expect(device.levels, [30]);
+    expect(sound.selections, [preset]);
+    expect(player.snapshot().wiimMusic, snap.wiimMusic);
+    sound.level = 21;
+    await out.states.skip(1).first.timeout(limit);
+    expect(player.snapshot().wiimMusic?.volume, 21);
+    expect(device.levels, [30]);
+    expect(sound.selections, [preset]);
+
+    createPlayer();
+    player.restore(snap);
+    final fresh = _Renderer()..answer.complete(null);
+    expect(await player.adopt(fresh), isTrue);
+    expect(fresh.music, snap.wiimMusic);
+    expectNoTransfer(fresh);
+    player.restoreOutput('another-room');
+    expect(player.snapshot().wiimMusic, isNull);
+  });
+
+  const savedMusic = (wifi: true, volume: 39, eq: (kind: WiiMEqKind.parametric, name: 'Jazz'));
+  test('a WiiM that stays on the other input keeps the checkpoint for the next Play', () async {
+    const position = Duration(seconds: 43);
+    final sound = _MusicInput()..wifi = false;
+    final (device, out) = musicOutput(sound);
+    player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 1, position: position,
+        awaitingPlay: true, lastPlayedOnRenderer: true, wiimMusic: savedMusic));
+    expect(await player.adopt(out), isTrue);
+    await player.play();
+    expect(player.lastPlayedOnRenderer, isTrue);
+    final parked = player.snapshot();
+    expect(parked.index, 1);
+    expect(parked.position, position);
+    expect(parked.wiimMusic, savedMusic);
+    expect(parked.lastPlayedOnRenderer, isTrue);
+    expect(device.levels, isEmpty);
+    expect(sound.selections, isEmpty);
+    expect(device.seeks, isEmpty);
+
+    sound.wifi = true;
+    await player.play();
+    expect(device.seeks, [position]);
+    expect(device.levels, [savedMusic.volume]);
+    expect(sound.selections, [savedMusic.eq]);
+  });
+
+  test('WiiM sound requires the same occurrence and respects disabled volume control', () async {
+    final sound = _MusicInput()..level = 19;
+    final (device, out) = musicOutput(sound);
+    addTearDown(() => RendererOutput.volumeOff.value = const {});
+    await out.readVolume();
+    for (final disabled in [false, true]) {
+      RendererOutput.volumeOff.value = disabled ? {out.id} : const {};
+      out.rememberMusic(savedMusic);
+      if (!disabled) {
+        device.pending.add(const PlaylistPoll(TransportState.playing, Duration.zero, null, currentId: 2));
+      }
+      await out.load(nativeQueue, 0, resumeMusic: true);
+      await out.states.firstWhere((s) => s.playing && s.index == (disabled ? 0 : 1)).timeout(const Duration(seconds: 2));
+      expect(device.levels, isEmpty);
+      expect(sound.selections, [if (disabled) savedMusic.eq]);
+      expect(out.music?.volume, disabled ? isNull : equals(19));
     }
   });
 

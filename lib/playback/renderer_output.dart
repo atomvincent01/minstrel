@@ -65,6 +65,69 @@ class RendererOutput implements Output {
 
   bool get importedQueue => _heldQueue?.importedQueue ?? false;
 
+  // Only accept samples paired with a confirmed occurrence of our own queue.
+  // The live volume slider may already be showing a different input.
+  final musicEq = ValueNotifier<WiiMEq?>(null);
+  WiiMReading? _music;
+  WiiMReading? get music => _music;
+  ({QueueEntry entry, int changes})? _resumeSoundFor;
+  bool _changingEq = false;
+
+  void rememberMusic(WiiMReading saved) {
+    _music = saved;
+    musicEq.value = saved.eq;
+  }
+
+  bool get canSelectEq => _heldQueue?.input?.wifi == true && !connectionLost.value;
+
+  Future<List<WiiMEq>> eqPresets() async {
+    final sound = _heldQueue?.wiimSound;
+    return sound != null && canSelectEq ? await sound.presets() : const [];
+  }
+
+  Future<bool> selectEq(WiiMEq eq) async {
+    final queue = _heldQueue;
+    final sound = queue?.wiimSound;
+    if (sound == null || !canSelectEq || _changingEq) return false;
+    bool allowed() => identical(queue, _session) && canSelectEq;
+    _changingEq = true;
+    try {
+      if (!await sound.select(eq, allowed: allowed) || !allowed()) return false;
+      rememberMusic((wifi: true, volume: _music?.volume, eq: eq));
+      return true;
+    } finally {
+      _changingEq = false;
+    }
+  }
+
+  void _observeMusic(RendererHeldQueue queue) {
+    final input = queue.input;
+    if (input == null || !input.wifi || _changingEq) {
+      // Never replay stale settings minutes later if telemetry was missing
+      // when the music started, or if the listener has since paused it.
+      if (queue.current.state != TransportState.transitioning) _resumeSoundFor = null;
+      return;
+    }
+    final resume = _resumeSoundFor;
+    final saved = _music;
+    _resumeSoundFor = null;
+    // Consume once. A later poll or a turn of the WiiM knob wins.
+    final restore = resume != null && queue.isPlaying(resume.entry);
+    var level = _volumeOff ? null : input.volume;
+    if (restore && level != null && saved?.volume != null && resume.changes == _volumeChanges &&
+        volume.value != null && !_sendingVolume) {
+      // The slider may still show the old Wi-Fi level. Compare with the
+      // fresh sample from the returning input, not the slider.
+      _level = level;
+      level = saved!.volume!.clamp(_range.min, _range.max);
+      _apply(_percentOf(level), level);
+    }
+    rememberMusic((wifi: true, volume: level, eq: input.eq));
+    if (saved?.eq case final eq? when restore && input.eq != null && input.eq != eq) {
+      unawaited(selectEq(eq));
+    }
+  }
+
   /// How many tracks the renderer has been given beyond the current one:
   /// all of them when it holds the queue, one with SetNext, else none.
   int get tracksAhead => switch (_session) {
@@ -122,10 +185,12 @@ class RendererOutput implements Output {
     if (s.detached && renderer.strategy == QueueStrategy.wiim) {
       // Drop our observers without stopping the new controller's playback.
       final position = _resume?.position ?? s.position;
+      if (_heldQueue?.input?.wifi != false) _forgetMusic();
       unawaited(_releaseSession(stop: false));
-      _states.add(OutputState(detachedIndex: s.index, position: position));
+      _states.add(OutputState(detachedIndex: s.index, position: position, paused: true));
       return;
     }
+    if (_heldQueue case final held? when held.wiimSound != null) _observeMusic(held);
     _statusAt = DateTime.now();
     final queue = _session?.queue ?? const <QueueEntry>[];
     if (_resume case final resume?) {
@@ -165,8 +230,11 @@ class RendererOutput implements Output {
 
   @override
   Future<void> load(List<QueueEntry> entries, int index,
-      {Duration position = Duration.zero, bool play = true, bool shuffle = false, Duration Function()? handoffPosition}) async {
+      {Duration position = Duration.zero, bool play = true, bool shuffle = false, Duration Function()? handoffPosition,
+      bool resumeMusic = false}) async {
     _pendingHandoff = null;
+    if (!resumeMusic) _forgetMusic();
+    _resumeSoundFor = resumeMusic && _music != null ? (entry: entries[index], changes: _volumeChanges) : null;
     final s = await _ensureSession();
     if (renderer.strategy == QueueStrategy.openHome) await _applyRepeat(s);
     try {
@@ -217,9 +285,9 @@ class RendererOutput implements Output {
   /// so a queue moved over mid-track would start from the beginning.
   Future<void> _seekOncePlaying(RendererQueue s, QueueEntry entry, Duration position, Duration Function()? handoffPosition) async {
     final resume = _resume;
-    bool playing(RendererStatus status) => handoffPosition == null
-        ? status.state == TransportState.playing
-        : s is RendererHeldQueue && s.isPlaying(entry);
+    bool playing(RendererStatus status) => handoffPosition != null || (s is RendererHeldQueue && s.wiimSound != null)
+        ? s is RendererHeldQueue && s.isPlaying(entry)
+        : status.state == TransportState.playing;
     try {
       if (!playing(s.current)) {
         await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
@@ -330,6 +398,7 @@ class RendererOutput implements Output {
   }
   @override
   Future<void> clear() async {
+    _forgetMusic();
     try {
       await _releaseSession(stop: true);
     } finally {
@@ -337,7 +406,14 @@ class RendererOutput implements Output {
     }
   }
 
+  void _forgetMusic() {
+    _resumeSoundFor = null;
+    _music = null;
+    musicEq.value = null;
+  }
+
   Future<void> _releaseSession({required bool stop}) async {
+    _resumeSoundFor = null;
     final s = _session;
     _cancelResume();
     _session = null;
@@ -524,6 +600,7 @@ class RendererOutput implements Output {
     volumeOff.removeListener(_volumeOffChanged);
     _volumePoll?.cancel();
     await _releaseSession(stop: false);
+    musicEq.dispose();
     connectionLost.dispose();
     await _states.close();
   }

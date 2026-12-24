@@ -70,6 +70,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   // A phone queue parked on this WiiM until Play, including across relaunch.
   String? _stagedFor;
   String? _lastPlayedOn;
+  ({String output, WiiMReading sound})? _restoredMusic;
   String? _deferredOutput;
 
   /// A frozen Minstrel checkpoint, not a remote control for another app.
@@ -418,10 +419,18 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   // On startup LAN discovery may still be pending when the app is hidden.
   String get _snapshotOutput => restoredOutputId ?? (_loaded ? null : _deferredOutput ?? _lastPlayedOn) ?? _output.id;
 
+  WiiMReading? get _music {
+    if (_followingRendererQueue || _entries.isEmpty) return null;
+    if (_output case final RendererOutput out) return out.id == _snapshotOutput ? out.music : null;
+    final restored = _restoredMusic;
+    return restored?.output == _snapshotOutput ? restored?.sound : null;
+  }
+
   QueueSnapshot snapshot() => _closingQueue ?? QueueSnapshot(
         outputId: _snapshotOutput,
         awaitingPlay: _pausedSelection != null || (_entries.isNotEmpty && _stagedFor == _snapshotOutput),
         followingRendererQueue: _followingRendererQueue,
+        wiimMusic: _music,
         lastPlayedOnRenderer: _lastPlayedOn == _snapshotOutput && _lastPlayedOn == _stagedFor,
         entries: _entries,
         index: _currentIndex,
@@ -475,6 +484,10 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
           : [for (final i in snap.unshuffled!) snap.entries[i]];
     }
     _followingRendererQueue = snap.followingRendererQueue;
+    _restoredMusic = switch (snap.wiimMusic) {
+      final sound? when id == snap.outputId => (output: snap.outputId, sound: sound),
+      _ => null,
+    };
     _setEntries(snap.entries);
     // Saving before mobile discovery finishes must not turn a WiiM
     // session into a phone queue waiting for an explicit handoff.
@@ -613,12 +626,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       {Duration position = Duration.zero, bool fresh = false, Duration Function()? handoffPosition}) async {
     if (identical(out, _output)) _followingRendererQueue = false;
     if (out is! RendererOutput) return out.load(entries, index, position: position);
+    final resumeMusic = identical(out, _output) && identical(entries, _entries) && lastPlayedOnRenderer;
     final nativeShuffle = _shuffled && (fresh ? out.nativeShuffle : await out.prepareNativeShuffle());
     // A transferred queue may already be shuffled. Upload its original
     // order so the device can undo shuffle without a second load.
     final order = nativeShuffle && !fresh ? matchOrder(_unshuffled, entries) : entries;
     await out.load(order, identical(order, entries) ? index : order.indexOf(entries[index]),
-        position: handoffPosition?.call() ?? position, shuffle: nativeShuffle, handoffPosition: handoffPosition);
+        position: handoffPosition?.call() ?? position, shuffle: nativeShuffle, handoffPosition: handoffPosition,
+        resumeMusic: resumeMusic);
   }
 
   Future<void> _loadPending([int? index]) async {
@@ -629,6 +644,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     await _loadOutput(out, entries, (index ?? _pendingIndex).clamp(0, entries.length - 1),
         position: index == null ? _pendingPosition : Duration.zero);
     if (identical(out, _output) && (identical(entries, _entries) || _loaded)) {
+      // The WiiM may still be on another input when the pending seek ends.
+      if (out.state.detachedIndex != null) return;
       _stagedFor = null;
       _pendingIndex = -1;
       if (_lastPlayedOn != null && _loaded) _publish(out.state);
@@ -638,6 +655,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Plays [items] starting at [start], choosing for each the resource the
   /// current output can play. Items with none are left out of the queue.
   Future<void> playItems(List<DidlItem> items, int start) async {
+    _restoredMusic = null;
     _outputRequest = null;
     restoringOutput.value = null;
     _stagedFor = null;
@@ -752,6 +770,7 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> clearQueue() async {
+    _restoredMusic = null;
     _pendingIndex = -1;
     _followingRendererQueue = false;
     _stagedFor = null;
@@ -1087,6 +1106,11 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final previous = _output;
     final changed = !identical(out, previous);
     if (changed) {
+      if (_music case final saved? when attached == null && out is RendererOutput &&
+          _isWiiM(out) && out.id == _snapshotOutput && (park || _lastPlayedOn == out.id)) {
+        out.rememberMusic(saved);
+      }
+      _restoredMusic = null;
       unawaited(_sub?.cancel());
       _output = out;
       _lastIndex = -1;

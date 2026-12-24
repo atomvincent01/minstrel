@@ -1430,6 +1430,23 @@ void main() {
   });
 
   group('queue snapshot', () {
+    test('foreign queues and malformed settings never supply a music level or preset', () {
+      const sound = (wifi: true, volume: 23, eq: (kind: WiiMEqKind.graphic, name: 'Höhen'));
+      final foreign = QueueSnapshot(outputId: 'uuid:x', entries: [entry(1)], index: 0,
+          position: const Duration(seconds: 15), followingRendererQueue: true, wiimMusic: sound);
+      final data = jsonDecode(foreign.encode()) as Map<String, dynamic>;
+      expect(data.containsKey('wiimMusic'), isFalse);
+      data['wiimMusic'] = {'kind': 'graphic', 'name': 'Höhen', 'volume': 23};
+      expect(QueueSnapshot.decode(jsonEncode(data))!.wiimMusic, isNull);
+      data.remove('followingRendererQueue');
+      expect(QueueSnapshot.decode(jsonEncode(data))!.wiimMusic, sound);
+      data['wiimMusic'] = {'kind': 'unknown', 'name': 'TV', 'volume': 123};
+      final back = QueueSnapshot.decode(jsonEncode(data))!;
+      expect(back.wiimMusic, isNull);
+      expect(back.position.inSeconds, 15);
+      expect(back.entries, hasLength(1));
+    });
+
     test('round-trips entries with full metadata', () {
       final snap = QueueSnapshot(
           outputId: 'uuid:x', entries: [entry(1, serverUdn: 'uuid:library'), entry(2)], index: 1,

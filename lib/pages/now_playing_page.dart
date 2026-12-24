@@ -19,6 +19,7 @@ import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
 import '../widgets/track_drag.dart';
 import '../widgets/track_info.dart';
+import '../widgets/wiim_equalizer.dart';
 
 const lastPlayedLabel = 'Last played in Minstrel';
 
@@ -118,6 +119,8 @@ class NowPlayingPage extends StatelessWidget {
             listenable: player.outputListenable,
             builder: (context, _) => Column(
               children: [
+                if (player.output case final RendererOutput out)
+                  WiiMEqualizer(key: ObjectKey(out), output: out, lastPlayed: lastPlayed),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [

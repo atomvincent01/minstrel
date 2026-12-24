@@ -11,6 +11,7 @@ import 'renderer_queue.dart';
 import 'services.dart';
 import 'soap.dart';
 import 'wiim_queue.dart';
+import 'wiim_sound.dart';
 import 'wiim_volume.dart';
 
 /// How a renderer is driven, best first.
@@ -177,7 +178,8 @@ class MediaRenderer {
         final backend = _wiim!()..followExternal = followExternalWiiM;
         final support = _wiimSupport ??= await backend.supported();
         if (support.supported) {
-          return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle);
+          return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle,
+              wiimSound: !followExternalWiiM && device.isWiiM ? WiiMSound(device) : null);
         }
         continue plain;
       plain:

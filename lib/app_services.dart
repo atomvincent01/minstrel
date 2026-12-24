@@ -681,6 +681,7 @@ class AppServices with AppPreferences {
         awaitingPlay: snap.awaitingPlay,
         lastPlayedOnRenderer: snap.lastPlayedOnRenderer,
         followingRendererQueue: snap.followingRendererQueue,
+        wiimMusic: snap.wiimMusic,
         unshuffled: snap.unshuffled,
         entries: [
           for (final e in snap.entries) QueueEntry(e.item, e.resource.withUri(homes.proxy.rehome(e.resource.uri))),

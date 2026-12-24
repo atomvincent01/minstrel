@@ -25,3 +25,4 @@ export 'src/soap.dart';
 export 'src/ssdp.dart';
 export 'src/upnp_time.dart';
 export 'src/video_reach.dart';
+export 'src/wiim_sound.dart';

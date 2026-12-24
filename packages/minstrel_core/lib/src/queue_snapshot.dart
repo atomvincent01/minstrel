@@ -7,6 +7,7 @@ import 'protocol_info.dart';
 import 'renderer_held_queue.dart' show normaliseUri;
 import 'renderer_queue.dart';
 import 'upnp_time.dart';
+import 'wiim_sound.dart';
 import 'xml_util.dart';
 
 /// The queue as saved between app runs: the tracks with their full server
@@ -27,6 +28,9 @@ class QueueSnapshot {
   /// A queue observed on a renderer remains external after a restart.
   final bool followingRendererQueue;
 
+  /// Last confirmed network audio settings on this output, never the TV's.
+  final WiiMReading? wiimMusic;
+
   /// While shuffled, the order to go back to: positions in [entries].
   final List<int>? unshuffled;
 
@@ -38,6 +42,7 @@ class QueueSnapshot {
     this.awaitingPlay = false,
     this.lastPlayedOnRenderer = false,
     this.followingRendererQueue = false,
+    this.wiimMusic,
     this.unshuffled,
   });
 
@@ -49,6 +54,11 @@ class QueueSnapshot {
         if (awaitingPlay) 'awaitingPlay': true,
         if (lastPlayedOnRenderer) 'lastPlayedOnRenderer': true,
         if (followingRendererQueue) 'followingRendererQueue': true,
+        if (wiimMusic case final music? when !followingRendererQueue && music.wifi) 'wiimMusic': {
+          'volume': ?music.volume,
+          'kind': ?music.eq?.kind.name,
+          'name': ?music.eq?.name,
+        },
         'unshuffled': ?unshuffled,
         'entries': [
           for (final e in entries)
@@ -59,6 +69,17 @@ class QueueSnapshot {
             },
         ],
       });
+
+  static WiiMReading? _music(Object? value) {
+    if (value is! Map) return null;
+    final level = value['volume'];
+    final volume = level is int && level >= 0 && level <= 100 ? level : null;
+    final kind = WiiMEqKind.values.where((k) => k.name == value['kind']).firstOrNull;
+    final name = value['name'];
+    final eq = kind != null && name is String && (kind == WiiMEqKind.off ? name.isEmpty : name.isNotEmpty)
+        ? (kind: kind, name: name) : null;
+    return volume == null && eq == null ? null : (wifi: true, volume: volume, eq: eq);
+  }
 
   /// Returns null for anything unreadable, including other versions; a lost
   /// queue is better than a crash at startup.
@@ -82,6 +103,7 @@ class QueueSnapshot {
         awaitingPlay: m['awaitingPlay'] == true,
         lastPlayedOnRenderer: m['lastPlayedOnRenderer'] == true,
         followingRendererQueue: m['followingRendererQueue'] == true,
+        wiimMusic: m['followingRendererQueue'] == true ? null : _music(m['wiimMusic']),
       );
     } on Object {
       return null;
