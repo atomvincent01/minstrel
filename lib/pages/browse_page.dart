@@ -30,11 +30,17 @@ import 'search_page.dart';
 /// One step of the trail that led to the page being shown.
 typedef BrowseCrumb = ({String id, String title});
 
+extension on DidlContainer {
+  bool get isAlbum => upnpClass.startsWith(LibrarySearch.albumClass);
+  bool get isAudioAlbum => isAlbum && FolderShortcuts.audioFolder(this);
+}
+
 class BrowsePage extends StatefulWidget {
   final MediaServer server;
   final String containerId;
   final String title;
   final DidlContainer? playlist;
+  final DidlContainer? _album;
   final bool phoneOnly;
 
   /// Artwork for this container, handed down by whoever pushed the page so the
@@ -52,7 +58,7 @@ class BrowsePage extends StatefulWidget {
       required this.containerId,
       required this.title,
       this.albumArt,
-      this.path = const []}) : playlist = null, phoneOnly = false;
+      this.path = const []}) : playlist = null, _album = null, phoneOnly = false;
 
   BrowsePage.forContainer({super.key, required this.server, required DidlContainer container,
       this.path = const [], bool phoneOnly = false})
@@ -60,6 +66,7 @@ class BrowsePage extends StatefulWidget {
         containerId = container.id,
         title = container.title,
         albumArt = container.albumArt,
+        _album = container.isAudioAlbum ? container : null,
         playlist = container.isPlaylist ? container : null;
 
   @override
@@ -314,7 +321,9 @@ class _BrowsePageState extends State<BrowsePage> {
     final rows = promoted.isEmpty ? shown : shown.where((o) => o is! DidlContainer || !promoted.containsKey(o.id)).toList();
     // A page of tracks with no folders shows the album art once at the top.
     // Check the contents because some servers report albums as plain folders.
-    final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
+    final hasFolders = _objects.any((o) => o is DidlContainer);
+    final isLeaf = hasItems && !hasFolders;
+    final album = widget._album;
     final playlist = _playlist;
     final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
     final canManage = playlist?.isWritablePlaylist == true && canWriteServerPlaylists(widget.server);
@@ -326,13 +335,7 @@ class _BrowsePageState extends State<BrowsePage> {
       container: c,
       shortcut: shortcut,
       placeholder: FolderShortcuts.placeholder(c),
-      onMore: () => showQueueActions(context,
-          title: c.title,
-          playlist: c,
-          shortcutActions: ShortcutActions.forFolder(widget.server, c,
-              atRoot: _atRoot, phoneOnly: phoneOnly),
-          playlistActions: serverPlaylistMenu(context, widget.server, c),
-          tracks: () => widget.server.contentDirectory.collectTracks(c.id)),
+      onMore: () => showFolderActions(context, widget.server, c, atRoot: _atRoot, phoneOnly: phoneOnly),
       onTap: () => open(BrowsePage.forContainer(
         server: widget.server,
         container: c,
@@ -416,15 +419,18 @@ class _BrowsePageState extends State<BrowsePage> {
               icon: const Icon(Icons.play_arrow),
               onPressed: _playAll,
             ),
-          if (!filtering && (hasItems || playlist?.playlistResource != null || canManage))
+          if (!filtering && (hasItems || (album != null && hasFolders) || playlist?.playlistResource != null || canManage))
             IconButton(
               tooltip: 'More',
               icon: const Icon(Icons.more_vert),
-              onPressed: () => showQueueActions(context,
-                  title: _title, playNowLabel: 'Play all', tracks: _allItems, audio: hasItems,
-                  playlist: playlist,
-                  playlistActions: playlist == null ? null : serverPlaylistMenu(context, widget.server, playlist,
-                      onRemoved: _leavePlaylist, onRenamed: _refreshPlaylist)),
+              onPressed: () => album != null
+                  ? showFolderActions(context, widget.server, album,
+                      phoneOnly: widget.phoneOnly, pageTracks: hasItems ? _allItems : null)
+                  : showQueueActions(context,
+                      title: _title, playNowLabel: 'Play all', tracks: _allItems, audio: hasItems,
+                      playlist: playlist,
+                      playlistActions: playlist == null ? null : serverPlaylistMenu(context, widget.server, playlist,
+                          onRemoved: _leavePlaylist, onRenamed: _refreshPlaylist)),
             ),
         ],
       ),
@@ -717,6 +723,20 @@ class _SearchButtonState extends State<_SearchButton> {
       );
 }
 
+/// Browse, search and pinned folders offer the same actions for a server object.
+/// An open album can reuse its rows for playback unless it only contains disc folders.
+Future<void> showFolderActions(BuildContext context, MediaServer server, DidlContainer folder,
+    {bool atRoot = false, bool phoneOnly = false, Future<List<DidlItem>> Function()? pageTracks}) =>
+    showQueueActions(context,
+        title: folder.title,
+        playlist: folder,
+        playNowLabel: pageTracks == null ? 'Play now' : 'Play all',
+        shortcutActions: pageTracks == null
+            ? ShortcutActions.forFolder(server, folder, atRoot: atRoot, phoneOnly: phoneOnly) : null,
+        playlistActions: folder.isAudioAlbum ? albumPlaylistAction(context, server, folder.id)
+            : serverPlaylistMenu(context, server, folder),
+        tracks: pageTracks ?? (() => server.contentDirectory.collectTracks(folder.id)));
+
 class ContainerTile extends StatelessWidget {
   final DidlContainer container;
   final Widget? shortcut;
@@ -732,8 +752,7 @@ class ContainerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final album = container.upnpClass.startsWith(LibrarySearch.albumClass);
-    if (!album) return _tile(album: false, showDetails: true);
+    if (!container.isAlbum) return _tile(album: false, showDetails: true);
     return ValueListenableBuilder<bool>(
       valueListenable: AppServices.instance.albumDetails,
       builder: (_, showDetails, _) => _tile(album: true, showDetails: showDetails),

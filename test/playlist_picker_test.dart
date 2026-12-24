@@ -161,6 +161,13 @@ class _Directory extends ContentDirectory {
   }
 
   @override
+  Future<void> appendPlaylist(String playlistId, List<String> expectedOrder, List<String> objectIds) async {
+    expect(actions, contains(ContentDirectory.appendPlaylistAction));
+    writes.add((playlistId, expectedOrder.join(','), objectIds.join(',')));
+    if (writeError case final error?) throw error;
+  }
+
+  @override
   Future<void> updatePlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder,
       {bool reorderOnly = false}) async {
     expect(actions, contains(reorderOnly ? ContentDirectory.reorderPlaylistAction : ContentDirectory.updatePlaylistAction));
@@ -333,11 +340,12 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> trackList(WidgetTester tester, {bool search = false, Brightness brightness = Brightness.light}) async {
+  const albumSongs = {'42': 'Song Z', '17': 'Song A', '29': 'Song M'};
+
+  Future<void> trackList(WidgetTester tester, {bool search = false, Brightness brightness = Brightness.light,
+      Map<String, String> songs = albumSongs}) async {
     directory.folderContents['album'] = [
-      fixtures.track('42', 'Song Z'),
-      fixtures.track('17', 'Song A'),
-      fixtures.track('29', 'Song M'),
+      for (final song in songs.entries) fixtures.track(song.key, song.value),
       fixtures.track('film', 'Film', cls: 'object.item.videoItem.movie'),
     ].join();
     await tester.pumpWidget(MaterialApp(
@@ -1932,19 +1940,75 @@ void main() {
     });
   }
 
-  Future<void> addSelectionToMix(WidgetTester tester) async {
-    await trackList(tester);
-    await tap(tester, 'Select tracks');
-    for (final title in ['Song M', 'Song A', 'Song Z']) {
-      await tap(tester, title);
-    }
+  Future<void> addToMix(WidgetTester tester) async {
     await tap(tester, 'Add to playlist');
     await tap(tester, 'Private');
     await choosePlaylist(tester, 'Mix');
     await tap(tester, 'Add');
   }
 
+  Future<void> addSelectionToMix(WidgetTester tester, {Map<String, String> songs = albumSongs}) async {
+    await trackList(tester, songs: songs);
+    await tap(tester, 'Select tracks');
+    for (final title in songs.values.toList().reversed) {
+      await tap(tester, title);
+    }
+    await addToMix(tester);
+  }
+
+  for (final opened in [false, true]) {
+    testWidgets('add the complete paged album from its ${opened ? "page" : "row"} in disc order', (tester) async {
+      directory.actions.add(ContentDirectory.appendPlaylistAction);
+      directory.shortPages = true;
+      directory.entries.clear();
+      directory.folderContents['library'] = fixtures.container('p', 'Recital');
+      directory.folderContents['p'] = fixtures.track('9', 'Prelude') +
+          fixtures.container('disc', 'Disc 2', cls: 'object.container.storageFolder') +
+          fixtures.track('film', 'Bonus', cls: 'object.item.videoItem.movie');
+      directory.folderContents['disc'] = (fixtures.track('3', 'Song Z') + fixtures.track('8', 'Song A'))
+          .replaceAll('parentID="p"', 'parentID="disc"');
+      await tester.pumpWidget(MaterialApp(home: BrowsePage(server: server, containerId: 'library', title: 'Albums')));
+      await tester.pumpAndSettle();
+      if (opened) {
+        await tap(tester, 'Recital');
+        await pageMenu(tester);
+      } else {
+        await tester.longPress(find.text('Recital'));
+        await tester.pumpAndSettle();
+      }
+      await addToMix(tester);
+      expect(directory.writes, [('Private/mix', '', '9,3,8')]);
+      expect(find.text('Added 3 tracks to “Mix”'), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
+
+  test('an unreadable disc never yields a partial album', () async {
+    directory.folderContents['p'] = fixtures.track('9', 'Prelude') + fixtures.container('disc', 'Disc 2');
+    directory.browseFailure = 'disc';
+    await expectLater(directory.albumTracks('p'), throwsA(isA<TimeoutException>()));
+    directory.browseFailure = null;
+    directory.folderContents['disc'] = fixtures.container('p', 'Again').replaceAll('parentID="p"', 'parentID="disc"');
+    await expectLater(directory.albumTracks('p'), throwsFormatException);
+  });
+
   for (final onlyNew in [true, false]) {
+    final choice = onlyNew ? 'Add only new' : 'Add all';
+    testWidgets('Gerbera sends one request for a six-track selection after "$choice"', (tester) async {
+      setScreenSize(tester, const Size(390, 844));
+      directory.actions.add(ContentDirectory.appendPlaylistAction);
+      directory.shortPages = true;
+      directory.entries.insert(0, directory.entries.removeLast());
+      await addSelectionToMix(tester, songs: const {...albumSongs, '90': 'Song C', '15': 'Song X', '61': 'Song B'});
+      expect(find.text('Add duplicate tracks?'), findsOneWidget);
+      expect(directory.writes, isEmpty);
+      await tap(tester, choice);
+      expect(directory.writes, [
+        ('Private/mix', '104,101,102,103', onlyNew ? '90,15,61' : '42,17,29,90,15,61'),
+      ]);
+      expect(find.text('Added ${onlyNew ? 3 : 6} tracks to “Mix”'), findsOneWidget);
+      expect(find.text('Select tracks'), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
     testWidgets('one decision for a mixed selection preserves order (only new: $onlyNew)', (tester) async {
       setScreenSize(tester, const Size(375, 667));
       directory.folderContents['Private/mix'] = fixtures.track('alias', 'Another title')
@@ -1956,11 +2020,8 @@ void main() {
       await tap(tester, 'Cancel');
       expect(find.text('3 selected'), findsOneWidget);
       expect(directory.writes, isEmpty);
-      await tap(tester, 'Add to playlist');
-      await tap(tester, 'Private');
-      await choosePlaylist(tester, 'Mix');
-      await tap(tester, 'Add');
-      await tap(tester, onlyNew ? 'Add only new' : 'Add all');
+      await addToMix(tester);
+      await tap(tester, choice);
       expect(directory.writes, [
         ('append', 'Private/mix', '42'),
         if (!onlyNew) ('append', 'Private/mix', '17'),
@@ -1968,26 +2029,60 @@ void main() {
       ]);
       expect(find.text('Select tracks'), findsOneWidget);
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+    testWidgets('a new playlist checks repeated references before creation ($choice)', (tester) async {
+      directory.actions.add(ContentDirectory.appendPlaylistAction);
+      await openPlaylistMenu(tester);
+      await tester.tapAt(const Offset(1, 1));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Select tracks');
+      for (final target in [find.text('Same recording').first, find.text('Same recording').last]) {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+      await tap(tester, 'Add to playlist');
+      await tap(tester, 'Party');
+      await tap(tester, 'New');
+      await tester.enterText(playlistName(), 'Once');
+      await tester.pump();
+      await tap(tester, 'Create and add');
+      expect(directory.writes, isEmpty);
+      await tap(tester, choice);
+      expect(directory.writes, [
+        ('create', 'Party', 'Once'),
+        onlyNew ? ('append', 'Party/new', '101') : ('Party/new', '', '101,103'),
+      ]);
+    });
   }
 
-  testWidgets('a new playlist also checks repeated references within the selection before creating it', (tester) async {
-    await openPlaylistMenu(tester);
-    await tester.tapAt(const Offset(1, 1));
-    await tester.pumpAndSettle();
-    await tap(tester, 'Select tracks');
-    for (final target in [find.text('Same recording').first, find.text('Same recording').last]) {
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
-    await tap(tester, 'Add to playlist');
-    await tap(tester, 'Party');
-    await tap(tester, 'New');
-    await tester.enterText(playlistName(), 'Once');
-    await tester.pump();
-    await tap(tester, 'Create and add');
-    expect(directory.writes, isEmpty);
-    await tap(tester, 'Add only new');
-    expect(directory.writes, [('create', 'Party', 'Once'), ('append', 'Party/new', '101')]);
+  testWidgets('a lost Gerbera batch reply clears the selection without replaying any writes', (tester) async {
+    directory.actions.add(ContentDirectory.appendPlaylistAction);
+    directory.entries.clear();
+    directory.writeError = TimeoutException('Lost append response');
+    await addSelectionToMix(tester);
+    expect(directory.writes, [('Private/mix', '', '42,17,29')]);
+    expect(find.textContaining('Check the playlist before retrying.'), findsOneWidget);
+    expect(find.text('Select tracks'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('a stale playlist keeps the selection and sends no individual retries', (tester) async {
+    directory.actions.add(ContentDirectory.appendPlaylistAction);
+    directory.entries.clear();
+    directory.writeError = UpnpActionException(ContentDirectory.appendPlaylistAction, code: 800);
+    await addSelectionToMix(tester);
+    expect(directory.writes, [('Private/mix', '', '42,17,29')]);
+    expect(find.text('3 selected'), findsOneWidget);
+    expect(find.textContaining('“Mix” changed on the server'), findsOneWidget);
+  });
+
+  testWidgets('a different server advertising the Gerbera extension still receives standard writes', (tester) async {
+    server = makeServer(gerbera: false);
+    registry.source = server;
+    directory.actions.add(ContentDirectory.appendPlaylistAction);
+    directory.entries.clear();
+    await addSelectionToMix(tester);
+    expect(directory.writes, [for (final id in albumSongs.keys) ('append', 'Private/mix', id)]);
   });
 
   testWidgets('a lost reply after skipping a duplicate keeps the unsent selection', (tester) async {

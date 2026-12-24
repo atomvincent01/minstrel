@@ -48,6 +48,7 @@ class PlaylistReferenceException implements Exception {
 class ContentDirectory {
   static const reorderPlaylistAction = 'X_gerbera.io_ReorderPlaylist';
   static const updatePlaylistAction = 'X_gerbera.io_UpdatePlaylist';
+  static const appendPlaylistAction = 'X_gerbera.io_AppendPlaylist';
   static const movePlaylistAction = 'X_gerbera.io_MovePlaylist';
   static const renamePlaylistAction = 'UpdateObject';
   static const deletePlaylistAction = 'DestroyObject';
@@ -217,6 +218,25 @@ class ContentDirectory {
   /// Complete, ordered occurrences. Stopping the stream also stops paging.
   Stream<DidlItem> playlistEntries(String playlistId) => _checkedChildren<DidlItem>(playlistId);
 
+  /// Read every disc in server order. A partial album must never reach the picker.
+  Future<List<DidlItem>> albumTracks(String albumId) async {
+    final tracks = <DidlItem>[];
+    final visited = <String>{};
+    Future<void> collect(String id) async {
+      if (!visited.add(id)) throw const FormatException('Repeated album container');
+      await for (final child in _checkedChildren<DidlObject>(id)) {
+        if (child is DidlContainer) {
+          if (!child.isPlaylist) await collect(child.id);
+        } else if (child is DidlItem && child.isAudio) {
+          tracks.add(child);
+        }
+      }
+    }
+
+    await collect(albumId);
+    return tracks;
+  }
+
   Stream<T> _checkedChildren<T extends DidlObject>(String parentId) async* {
     final seen = <String>{};
     BrowseResult? first;
@@ -376,11 +396,22 @@ class ContentDirectory {
 
   /// Saves occurrence IDs in one request. Omitted occurrences are removed.
   Future<void> updatePlaylist(String playlistId, List<String> expectedOrder, List<String> newOrder,
-      {bool reorderOnly = false}) async {
-    await _invoke(reorderOnly ? reorderPlaylistAction : updatePlaylistAction, {
+      {bool reorderOnly = false}) =>
+      _editPlaylist(reorderOnly ? reorderPlaylistAction : updatePlaylistAction, playlistId, expectedOrder, 'NewOrder', newOrder);
+
+  /// Gerbera verifies the complete ordered result before acknowledging this write.
+  Future<void> appendPlaylist(String playlistId, List<String> expectedOrder, List<String> objectIds) =>
+      _editPlaylist(appendPlaylistAction, playlistId, expectedOrder, 'ObjectIDs', objectIds);
+
+  Future<void> _editPlaylist(String action, String playlistId, List<String> expectedOrder,
+      String argument, List<String> ids) async {
+    if (expectedOrder.followedBy(ids).any((id) => id.isEmpty || id.contains(','))) {
+      throw ArgumentError('Invalid playlist ID list');
+    }
+    await _invoke(action, {
       'ContainerID': playlistId,
       'ExpectedOrder': expectedOrder.join(','),
-      'NewOrder': newOrder.join(','),
+      argument: ids.join(','),
     });
   }
 

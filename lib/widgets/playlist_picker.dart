@@ -50,6 +50,34 @@ Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
       open: (_) => showPlaylistPicker(context, server, track));
 }
 
+/// Load the full album only when the user chooses the action.
+Widget? albumPlaylistAction(BuildContext context, MediaServer server, String albumId) {
+  if (!canWriteServerPlaylists(server)) return null;
+  final directory = server.contentDirectory;
+  return _playlistAction(context, server, directory.playlistActions(),
+      supports: _supportsAppend,
+      icon: Icons.playlist_add_outlined, label: 'Add to playlist',
+      open: (actions) async {
+        late final List<DidlItem> tracks;
+        try {
+          tracks = await readPlaylistWithRetry(context, 'Could not load the complete album. Try again?',
+              () => directory.albumTracks(albumId), active: () => canWriteServerPlaylists(server));
+        } on Object catch (error) {
+          debugPrint('Could not read album tracks: $error');
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not load the album. Nothing was added.')));
+          }
+          return;
+        }
+        if (!context.mounted) return;
+        if (tracks.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No audio tracks in this album.')));
+          return;
+        }
+        await _pickForTracks(context, server, tracks, actions: actions);
+      });
+}
+
 /// Manage a writable playlist using the actions advertised by its server.
 Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist,
     {VoidCallback? onRemoved, VoidCallback? onRenamed}) {
@@ -159,8 +187,8 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
     super.dispose();
   }
 
-  Future<void> _add(List<DidlItem> tracks) async {
-    final handled = await _pickForTracks(context, widget.server, tracks);
+  Future<void> _add(List<DidlItem> tracks, Set<String> actions) async {
+    final handled = await _pickForTracks(context, widget.server, tracks, actions: actions);
     if (!mounted || handled == 0) return;
     setState(() {
       _selected?.removeAll(tracks.take(handled).map((track) => track.id));
@@ -204,7 +232,7 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
                 IconButton(tooltip: 'Cancel selection', icon: const Icon(Icons.close),
                     onPressed: _range.active ? null : () => setState(() => _selected = null)),
                 Expanded(child: Text('${ordered.length} selected')),
-                TextButton.icon(onPressed: _range.active || ordered.isEmpty ? null : () => _add(ordered),
+                TextButton.icon(onPressed: _range.active || ordered.isEmpty ? null : () => _add(ordered, snapshot.data!),
                     icon: const Icon(Icons.playlist_add), label: const Text('Add to playlist')),
               ]),
             Expanded(child: PlayingTrackList(
@@ -226,12 +254,14 @@ Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlIt
 
 /// Returns the number of tracks to remove from the selection. A lost response
 /// may already have written the current track, so it must be checked by hand.
-Future<int> _pickForTracks(BuildContext context, MediaServer server, List<DidlItem> tracks) async {
+Future<int> _pickForTracks(BuildContext context, MediaServer server, List<DidlItem> tracks,
+    {Set<String> actions = const {}}) async {
   if (!canWriteServerPlaylists(server) ||
       tracks.isEmpty || !tracks.every((track) => _canReference(track, server))) {
     return 0;
   }
-  return _showPicker(context, _PlaylistPicker(server: server, tracks: tracks));
+  final batch = server.device.isGerbera && actions.contains(ContentDirectory.appendPlaylistAction);
+  return _showPicker(context, _PlaylistPicker(server: server, tracks: tracks, batch: batch));
 }
 
 Future<int> _showPicker(BuildContext context, _PlaylistPicker picker) async {
@@ -250,8 +280,9 @@ class _PlaylistPicker extends StatefulWidget {
   final MediaServer server;
   final List<DidlItem> tracks;
   final DidlContainer? source;
-  const _PlaylistPicker({required this.server, required this.tracks}) : source = null;
-  const _PlaylistPicker.move({required this.server, required DidlContainer this.source}) : tracks = const [];
+  final bool batch;
+  const _PlaylistPicker({required this.server, required this.tracks, required this.batch}) : source = null;
+  const _PlaylistPicker.move({required this.server, required DidlContainer this.source}) : tracks = const [], batch = false;
 
   @override
   State<_PlaylistPicker> createState() => _PlaylistPickerState();
@@ -717,7 +748,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     final server = widget.server;
     final selection = await _tracksToAdd(playlist, name);
     if (!mounted) return;
-    if (selection == null || !AppServices.instance.serverPlaylists.value) {
+    if (selection == null || !canWriteServerPlaylists(server)) {
       setState(() => _writing = false);
       return;
     }
@@ -726,12 +757,20 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     final folderId = destination.folder.id;
     String? id = playlist?.id;
     var added = 0;
+    var batchSent = false;
     late _SaveResult result;
     try {
       id ??= await _directory.createPlaylist(folderId, name);
-      for (final track in tracks) {
-        await _append(id, track, selection.order);
-        added++;
+      if (widget.batch && tracks.length > 1) {
+        if (!mounted || !canWriteServerPlaylists(server)) throw StateError('Editing stopped');
+        batchSent = true;
+        await _directory.appendPlaylist(id, [for (final entry in selection.order) entry.$1],
+            [for (final track in tracks) track.id]);
+      } else {
+        for (final track in tracks) {
+          await _append(id, track, selection.order);
+          added++;
+        }
       }
       final what = tracks.length == 1 ? '“${tracks.single.title}”' : '${tracks.length} tracks';
       result = (message: 'Added $what to “$name”', handled: widget.tracks.length);
@@ -746,7 +785,16 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           return;
         }
       }
-      if (widget.tracks.length == 1 || id == null) {
+      if (batchSent && id != null) {
+        // Never replay a batch as individual writes. A lost reply can follow a successful import.
+        final code = e is UpnpActionException ? e.code : null;
+        final message = switch (code) {
+          800 => '“$name” changed on the server. Review the playlist and try again.',
+          null => 'Could not confirm the changes to “$name”. Check the playlist before retrying.',
+          _ => 'The server rejected the selection. Check “$name” and try again.',
+        };
+        result = (message: detail + message, handled: code == null ? widget.tracks.length : 0);
+      } else if (widget.tracks.length == 1 || id == null) {
         if (id != null) server.playlistChanged(folderId, id);
         // A lost response can follow a successful write. Require a fresh choice.
         if (!mounted) return;
@@ -756,11 +804,12 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
           _reload();
         });
         return;
+      } else {
+        final unconfirmed = tracks[added];
+        result = (message: '${detail}Confirmed $added of ${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'} in “$name”. '
+            'Check whether “${unconfirmed.title}” was added before selecting it again.',
+            handled: widget.tracks.indexOf(unconfirmed) + 1);
       }
-      final unconfirmed = tracks[added];
-      result = (message: '${detail}Confirmed $added of ${tracks.length} ${tracks.length == 1 ? 'track' : 'tracks'} in “$name”. '
-          'Check whether “${unconfirmed.title}” was added before selecting it again.',
-          handled: widget.tracks.indexOf(unconfirmed) + 1);
     }
     server.playlistChanged(folderId, id);
     await AppServices.instance.rememberPlaylistDestination(server, destination, id, name);

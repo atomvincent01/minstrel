@@ -198,6 +198,7 @@ void main() {
         expect(args, switch (action) {
           ContentDirectory.reorderPlaylistAction => {'ContainerID': 'play-1', 'ExpectedOrder': '3,5,4', 'NewOrder': '5,4,3'},
           ContentDirectory.updatePlaylistAction => {'ContainerID': 'play-1', 'ExpectedOrder': '5,4,3', 'NewOrder': ''},
+          ContentDirectory.appendPlaylistAction => {'ContainerID': 'play-1', 'ExpectedOrder': '', 'ObjectIDs': '9,2,9'},
           _ => {'ObjectID': 'play-1'},
         });
         output = '';
@@ -216,13 +217,15 @@ void main() {
     expect(await cd.addToPlaylist(playlist, 'track&42'), 'ref-1');
     await cd.reorderPlaylist(playlist, ['3', '5', '4'], ['5', '4', '3']);
     await cd.updatePlaylist(playlist, ['5', '4', '3'], []);
+    await cd.appendPlaylist(playlist, [], ['9', '2', '9']);
+    await expectLater(cd.appendPlaylist(playlist, [], ['9,2']), throwsArgumentError);
     await cd.renamePlaylist(playlist, 'März <Live> & Mix', r'Déjà, vu \ & <Jazz>');
     expect(await cd.movePlaylist(playlist, 'folder&2'), 'physical-1');
     replacement = 'old&1';
     expect(await cd.movePlaylist(playlist, 'folder&2', replaceId: replacement), 'physical-1');
     await cd.deletePlaylist(playlist);
     expect(requests, ['CreateObject', 'CreateObject', 'CreateReference', 'X_gerbera.io_ReorderPlaylist', 'X_gerbera.io_UpdatePlaylist',
-      'UpdateObject', 'X_gerbera.io_MovePlaylist', 'X_gerbera.io_MovePlaylist', 'DestroyObject']);
+      'X_gerbera.io_AppendPlaylist', 'UpdateObject', 'X_gerbera.io_MovePlaylist', 'X_gerbera.io_MovePlaylist', 'DestroyObject']);
   });
 
   group('DIDL-Lite', () {
