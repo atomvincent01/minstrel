@@ -150,12 +150,24 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   final pending = <PlaylistPoll>[];
   final jumps = <int>[];
   int currentId = 1;
+  bool externalInput = false;
+  bool acceptWifi = true;
+  int wifiRequests = 0;
 
   @override
   Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1),
-      bool followExternalWiiM = true}) async => RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100));
+      bool followExternalWiiM = true}) async => RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100),
+          externalInputActive: () async => externalInput);
   @override
   bool get followExternal => false;
+  @override
+  Future<void> prepare() async {
+    wifiRequests++;
+    if (acceptWifi) {
+      externalInput = false;
+      position = Duration.zero;
+    }
+  }
   @override
   Future<List<PlaylistEntry>> readList() async => const [];
   @override
@@ -1169,6 +1181,52 @@ void main() {
       expect(device.uploads.single.map((e) => e.item.title), entries.map((e) => e.item.title));
       expect(player.mediaItem.value!.title, 'Digital Mass');
       expect(player.lastPlayedOnRenderer, isFalse);
+    });
+  }
+
+  for (final refused in [false, true]) {
+    final when = refused ? 'after a refused switch' : 'on the first tap';
+    test('WiiM Play switches to Wi-Fi and resumes the frozen track $when', () async {
+      const saved = Duration(seconds: 43);
+      const limit = Duration(seconds: 2);
+      final device = _PollingWiiM()..position = saved;
+      final out = RendererOutput(device);
+      addTearDown(out.dispose);
+      player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 1, position: Duration.zero));
+      expect(await player.adopt(out), isTrue);
+      await player.play();
+      await player.playbackState.firstWhere((s) => s.playing).timeout(limit);
+
+      // The TV reports PLAYING and the old track with an unrelated clock.
+      device
+        ..externalInput = true
+        ..position = const Duration(minutes: 5);
+      await player.playbackState.firstWhere((s) => !s.playing).timeout(limit);
+      expect(player.lastPlayedOnRenderer, isTrue);
+      expect(player.positions.value, saved);
+      expect(device.transportState, TransportState.playing);
+      expect(device.uploads, hasLength(1));
+      expect(device.wifiRequests, 0);
+
+      if (refused) {
+        // If the speaker ignores the request, never seek the TV.
+        device.acceptWifi = false;
+        await player.play().timeout(limit);
+        expect(device.wifiRequests, 1);
+        expect(device.seeks, isEmpty);
+        final parked = QueueSnapshot.decode(player.snapshot().encode())!;
+        expect(parked.lastPlayedOnRenderer, isTrue);
+        expect(parked.index, 1);
+        expect(parked.position, saved);
+        device.acceptWifi = true;
+      }
+      await player.play().timeout(limit);
+      expect(device.wifiRequests, refused ? 2 : 1);
+      expect(device.externalInput, isFalse);
+      expect(device.uploads, [nativeQueue, if (refused) nativeQueue, nativeQueue]);
+      expect(device.currentId, 2);
+      expect(device.seeks, [saved]);
+      expect(player.playbackState.value.playing, isTrue);
     });
   }
 

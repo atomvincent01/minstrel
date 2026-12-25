@@ -11,7 +11,7 @@ import 'renderer_queue.dart';
 import 'services.dart';
 import 'soap.dart';
 import 'wiim_queue.dart';
-import 'wiim_volume.dart';
+import 'wiim_status.dart';
 
 /// How a renderer is driven, best first.
 enum QueueStrategy {
@@ -106,7 +106,7 @@ class MediaRenderer {
       devices,
       client,
       transport: transport,
-      wiim: transport == null || wiim == null ? null : () => WiimQueueBackend(soap, wiim, transport),
+      wiim: transport == null || wiim == null ? null : () => WiimQueueBackend(soap, wiim, transport, device: main),
       renderingControl: wrap(rc, RenderingControl.new),
       connectionManager: wrap(cm, ConnectionManager.new),
       ohPlaylist: wrap(playlist, OhPlaylist.new),
@@ -177,7 +177,8 @@ class MediaRenderer {
         final backend = _wiim!()..followExternal = followExternalWiiM;
         final support = _wiimSupport ??= await backend.supported();
         if (support.supported) {
-          return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle);
+          return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle,
+              externalInputActive: !followExternalWiiM && device.isWiiM ? () => hasWiimExternalInput(device) : null);
         }
         continue plain;
       plain:

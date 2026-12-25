@@ -632,6 +632,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final finished = lastPlayedOnRenderer && atUpnpTrackEnd(_pendingPosition, queue.value[at].duration);
     await _loadOutput(out, entries, at, position: index == null && !finished ? _pendingPosition : Duration.zero);
     if (identical(out, _output) && (identical(entries, _entries) || _loaded)) {
+      // The speaker may have stayed on the other input during the seek.
+      if (out.state.detachedIndex != null) return;
       _stagedFor = null;
       _pendingIndex = -1;
       if (_lastPlayedOn != null && _loaded) _publish(out.state);

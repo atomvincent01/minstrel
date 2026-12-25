@@ -217,14 +217,14 @@ class RendererOutput implements Output {
   /// so a queue moved over mid-track would start from the beginning.
   Future<void> _seekOncePlaying(RendererQueue s, QueueEntry entry, Duration position, Duration Function()? handoffPosition) async {
     final resume = _resume;
-    bool playing(RendererStatus status) => handoffPosition == null
-        ? status.state == TransportState.playing
-        : s is RendererHeldQueue && s.isPlaying(entry);
+    bool playing(RendererStatus status) => handoffPosition != null || (s is RendererHeldQueue && s.externalInputActive != null)
+        ? s is RendererHeldQueue && s.isPlaying(entry)
+        : status.state == TransportState.playing;
     try {
       if (!playing(s.current)) {
         await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
       }
-      if (resume != null && _resume != resume) return;
+      if (!identical(s, _session) || (resume != null && _resume != resume)) return;
       final target = handoffPosition?.call() ?? position;
       if (target > Duration.zero) await s.seek(target);
       if (resume != null && _resume == resume) {

@@ -5,6 +5,8 @@ import 'package:http/testing.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:test/test.dart';
 
+import 'wiim_server.dart';
+
 String _scpd(String volume) => '<?xml version="1.0"?>'
     '<scpd xmlns="urn:schemas-upnp-org:service-1-0"><serviceStateTable>'
     '<stateVariable sendEvents="no"><name>Mute</name><dataType>boolean</dataType></stateVariable>'
@@ -128,15 +130,14 @@ void main() {
   });
 
   group('WiiM fixed volume', () {
-    const host = '192.168.10.8';
     const model = 'WiiM Mini Receiver';
 
     test('only a WiiM brand or model at a LAN address qualifies', () async {
       final client = MockClient((_) async => fail('Unexpected SOAP request'));
       await HttpOverrides.runZoned(() async {
         for (final renderer in [
-          _renderer(_rc, client, host: host, manufacturer: 'Linkplay Technology Inc.', model: 'Other Receiver'),
-          _renderer(_rc, client, host: host, model: 'WiiMusic'),
+          _renderer(_rc, client, host: wiimHost, manufacturer: 'Linkplay Technology Inc.', model: 'Other Receiver'),
+          _renderer(_rc, client, host: wiimHost, model: 'WiiMusic'),
           _renderer(_rc, client, host: '203.0.113.1', model: model),
           _renderer(_rc, client, host: 'wiim.example.org', manufacturer: 'WiiM'),
           _renderer(_rc, client, host: '127.0.0.1', model: model),
@@ -150,14 +151,7 @@ void main() {
       test('one private status read, no fixed-volume writes ($body)', () async {
         final fixed = body == '{"volume_control":"1"}';
         final requests = <String>[];
-        final certificate = File('test/fixtures/launchpad-cert.pem');
-        final pem = certificate.readAsStringSync().replaceAll('\r', '').trim();
-        final context = SecurityContext()
-          ..useCertificateChain(certificate.path)
-          ..usePrivateKey('test/fixtures/launchpad-key.pem');
-        final server = await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, context);
-        addTearDown(() => server.close(force: true));
-        server.listen((request) async {
+        void respond(HttpRequest request) {
           requests.add('${request.method} ${request.uri}');
           if (body == 'unavailable') {
             request.response.statusCode = HttpStatus.serviceUnavailable;
@@ -168,16 +162,8 @@ void main() {
           } else {
             request.response.write(body);
           }
-          await request.response.close();
-        });
-        final tls = HttpClient()
-          ..connectionFactory = (uri, proxy, port) {
-            expect(uri.origin, 'https://$host');
-            expect(proxy, isNull);
-            // A custom connection factory must provide the TLS socket itself.
-            return SecureSocket.startConnect(InternetAddress.loopbackIPv4, server.port,
-                onBadCertificate: (cert) => cert.pem.trim() == pem);
-          };
+        }
+
         final actions = <String>[];
         final soap = MockClient((request) async {
           final action = request.headers['soapaction']!.split('#').last.replaceAll('"', '');
@@ -185,14 +171,14 @@ void main() {
           return http.Response('<Envelope><Body><${action}Response><CurrentVolume>100</CurrentVolume>'
               '</${action}Response></Body></Envelope>', 200);
         });
-        final renderer = _renderer(_rc, soap, host: host,
+        final renderer = _renderer(_rc, soap, host: wiimHost,
             manufacturer: fixed ? 'Linkplay Technology Inc.' : 'WiiM', model: fixed ? model : null);
-        await HttpOverrides.runZoned(() async {
+        await withWiimServer(respond, () async {
           final hint = renderer.wiimFixedVolume;
           await renderer.setVolume(45);
           expect(await hint, fixed);
           expect(await renderer.volume(), fixed ? isNull : 100);
-        }, createHttpClient: (_) => tls);
+        });
         expect(requests, ['GET /httpapi.asp?command=getStatusEx']);
         expect(actions, fixed ? isEmpty : ['SetVolume', 'GetVolume']);
       });

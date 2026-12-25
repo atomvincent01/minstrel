@@ -9,6 +9,8 @@ import 'package:minstrel_core/minstrel_core.dart';
 import 'package:test/test.dart';
 import 'package:xml/xml.dart';
 
+import 'wiim_server.dart';
+
 /// Renderer-side state shared by the playlist fakes.
 class FakeList {
   final ids = <int>[];
@@ -595,6 +597,17 @@ void main() {
     late List<int> original;
     String? advanceAfterTransport;
     final tracksById = <int, XmlElement>{};
+    late MockClient client;
+
+    MediaRenderer wiimAt(String host) {
+      final device = UpnpDevice(
+        udn: 'uuid:wiim', deviceType: 'urn:schemas-upnp-org:device:MediaRenderer:1',
+        friendlyName: 'WiiM Ultra', manufacturer: 'Linkplay Technology Inc.', modelName: 'WiiM Ultra Receiver',
+        location: Uri.parse('http://$host/description.xml'), icons: const [],
+        services: [svc('urn:schemas-upnp-org:service:AVTransport:1'), svc(service)],
+      );
+      return MediaRenderer.fromDevices([device], SoapClient(client), client)!;
+    }
 
     setUp(() {
       droppedRequests.clear();
@@ -605,7 +618,7 @@ void main() {
       original = [];
       advanceAfterTransport = null;
       tracksById.clear();
-      final client = MockClient((req) async {
+      client = MockClient((req) async {
         if (offline) throw TimeoutException('WiiM did not answer');
         if (req.method == 'GET') {
           expect(req.url, svc(service).scpdUrl);
@@ -699,13 +712,7 @@ void main() {
         }
         return envelope(action, type, out);
       });
-      final device = UpnpDevice(
-        udn: 'uuid:wiim', deviceType: 'urn:schemas-upnp-org:device:MediaRenderer:1',
-        friendlyName: 'WiiM Ultra', manufacturer: 'Linkplay Technology Inc.', modelName: 'WiiM Ultra Receiver',
-        location: Uri.parse('http://renderer/description.xml'), icons: const [],
-        services: [svc('urn:schemas-upnp-org:service:AVTransport:1'), svc(service)],
-      );
-      renderer = MediaRenderer.fromDevices([device], SoapClient(client), client)!;
+      renderer = wiimAt('renderer');
     });
 
     Future<RendererQueue> connect({Duration pollInterval = const Duration(seconds: 1),
@@ -1187,6 +1194,55 @@ void main() {
       final active = await q.status.firstWhere((s) => s.state == TransportState.playing).timeout(const Duration(seconds: 2));
       expect(active.position, const Duration(seconds: 10));
       expect(q.queue, album);
+    });
+
+    test('a physical input overrides a still playing CurrentQueue only for our own session', () async {
+      renderer = wiimAt(wiimHost);
+      var reply = '{"mode":"10"}';
+      final commands = <String>[];
+      await withWiimServer((request) {
+        final command = request.uri.queryParameters['command']!;
+        commands.add(command);
+        if (command == 'setPlayerCmd:switchmode:wifi') {
+          expect(list.calls, isEmpty);
+          reply = '{"mode":"10"}';
+          request.response.write('OK');
+        } else {
+          expect(command, 'getPlayerStatus');
+          request.response.write(reply);
+        }
+      }, () async {
+        final album = [entry(1), entry(2)];
+        final q = await playOwnedQueue(album, startIndex: 1);
+        await q.setRepeat(QueueRepeat.one);
+        for (final unknown in ['malformed', '{"mode":0}', '{"mode":32}', '{"mode":999}', '{"mode":49,"error":"failed"}']) {
+          reply = unknown;
+          expect((await q.status.first).detached, isFalse);
+        }
+        list.calls.clear();
+        reply = '{"mode":"49"}';
+        final last = await q.status.firstWhere((s) => s.detached).timeout(const Duration(seconds: 2));
+        expect(last.index, 1);
+        expect(last.position, const Duration(seconds: 10));
+        expect(last.connectionLost, isFalse);
+        expect(list.state, 'Playing');
+        reply = '{"mode":43}';
+        expect(await (await connect(followExternal: false)).attach(album), isFalse);
+        final before = commands.length;
+        expect(await (await connect()).attach(album), isTrue);
+        expect(commands, hasLength(before));
+        expect(commands, everyElement('getPlayerStatus'));
+        expect(list.calls, everyElement(isIn(reads)));
+
+        list.calls.clear();
+        commands.clear();
+        await q.playQueue(album, startIndex: 1);
+        final playing = await q.status.firstWhere((s) => s.state == TransportState.playing).timeout(const Duration(seconds: 2));
+        expect(playing.index, 1);
+        expect(commands.take(2), ['getPlayerStatus', 'setPlayerCmd:switchmode:wifi']);
+        expect(commands.skip(2), everyElement('getPlayerStatus'));
+        expect(list.calls.where((name) => name == 'PlayQueueWithIndex'), hasLength(1));
+      });
     });
 
     for (final change in ['different URL', 'missing URL', 'same album in WiiM Home']) {
