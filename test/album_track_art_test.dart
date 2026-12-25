@@ -1557,14 +1557,15 @@ void main() {
     expect(writes.last, inInclusiveRange(16, 33));
   }
 
-  testWidgets('the wide mini player closes only the idle volume popup', (tester) async {
+  testWidgets('the wide mini player retains its controls on resume and closes only the idle volume popup', (tester) async {
     reduceMotion(tester);
     final player = services.player;
     final phone = player.output;
     final device = _Speaker();
     final speaker = RendererOutput(device);
     addTearDown(tester.view.reset);
-    tester.view.physicalSize = const Size(1194, 834) * tester.view.devicePixelRatio;
+    final fullScreen = const Size(1194, 834) * tester.view.devicePixelRatio;
+    tester.view.physicalSize = fullScreen;
     addTearDown(() async {
       player.lastPlayedOnRenderer = false;
       player.outputListenable.value = phone;
@@ -1572,7 +1573,7 @@ void main() {
     });
     player.outputListenable.value = speaker;
     player.lastPlayedOnRenderer = true;
-    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7)));
+    await showMiniPlayer(tester, const MediaItem(id: '1', title: 'First', duration: Duration(minutes: 7)), larger: true);
     expect(find.text('Last played in Minstrel'), findsOneWidget);
     final sliders = find.byType(Slider);
     await openVolume(tester);
@@ -1587,6 +1588,21 @@ void main() {
     player.lastPlayedOnRenderer = false;
     player.report(0);
     await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(360, 834) * tester.view.devicePixelRatio;
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Play on: ${device.name}'), findsOneWidget);
+    expect(find.byType(QueueButton), findsNothing);
+    addTearDown(() => tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    player.mediaItem.add(const MediaItem(id: '2', title: 'Second', artist: 'Artist', duration: Duration(minutes: 6)));
+    tester.view.physicalSize = fullScreen;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.text('Artist'), findsOneWidget);
+    expect(find.byTooltip('Play on: ${device.name}'), findsOneWidget);
+    expect(find.byType(QueueButton), findsOneWidget);
+    expect(sliders, findsOneWidget);
     final popup = await openVolume(tester);
     await tester.pump(const Duration(seconds: 2));
     speaker.stepVolume(1);

@@ -99,6 +99,7 @@ class MiniPlayer extends StatelessWidget {
       builder: (context, _) {
         final item = player.mediaItem.value;
         if (item == null) return const SizedBox.shrink();
+        final sizePreference = AppServices.instance.largerMiniPlayer(context);
         final lastPlayed = player.lastPlayedOnRenderer;
         final format = item.extras?['format'] as String?;
         final credits = (item.displaySubtitle ?? item.artist)?.trim();
@@ -114,9 +115,10 @@ class MiniPlayer extends StatelessWidget {
               splashFactory: NoSplash.splashFactory,
               highlightColor: Colors.transparent,
               onTap: () => open(NowPlayingPage(fromQueue: inQueue)),
-              child: ValueListenableBuilder<bool>(
-                valueListenable: AppServices.instance.largerMiniPlayer(context),
-                builder: (context, larger, _) => LayoutBuilder(builder: (context, constraints) {
+              child: ListenableBuilder(
+                listenable: sizePreference,
+                builder: (context, _) => LayoutBuilder(builder: (context, constraints) {
+                  final larger = sizePreference.value;
                   final width = constraints.maxWidth - 24;
                   final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
                   final narrow = larger && width < 480;
