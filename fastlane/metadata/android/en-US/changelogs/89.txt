@@ -1,0 +1,3 @@
+Playlists: add a whole album to a playlist from its menu.
+WiiM: after switching to TV or another input, Play goes back to Wi-Fi and resumes where you left off.
+WiiM: volume shows before playback; Play replays a finished track.
