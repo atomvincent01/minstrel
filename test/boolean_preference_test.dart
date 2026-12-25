@@ -147,9 +147,12 @@ void main() {
       final settings = _Preferences(prefs);
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.display.resetSize);
+      tester.view.devicePixelRatio = 2;
       final size = tablet ? const Size(1024, 768) : const Size(844, 390);
-      tester.view.physicalSize = size;
+      tester.view.display.size = size * 2;
+      // The first window can be phone-sized even on a tablet.
+      tester.view.physicalSize = const Size(360, 768) * 2;
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(builder: (context) => PreferenceSwitch(
         preference: settings.largerMiniPlayer(context),
         title: 'Larger mini player',
@@ -157,9 +160,12 @@ void main() {
       )))));
       final toggle = find.byType(SwitchListTile);
       expect(tester.widget<SwitchListTile>(toggle).value, tablet);
+      tester.view.physicalSize = size * 2;
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, tablet);
       await tester.tap(find.text('Larger mini player'));
       await tester.pumpAndSettle();
-      tester.view.physicalSize = size.flipped;
+      tester.view.physicalSize = size.flipped * 2;
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, !tablet);
       await prefs.reload();

@@ -142,11 +142,17 @@ mixin AppPreferences {
     RendererOutput.volumeOff.value = off;
   }
 
-  // Use the short side so rotating a phone does not change its default.
+  // The first window may be a narrow split view on a tablet. Only the
+  // default depends on the display. The window controls which buttons fit.
   BoolPreference? _largerMiniPlayer;
-  BoolPreference largerMiniPlayer(BuildContext context) => _largerMiniPlayer ??= BoolPreference(
-        prefs, 'largerMiniPlayer', defaultValue: MediaQuery.sizeOf(context).shortestSide >= 600,
-      );
+  BoolPreference largerMiniPlayer(BuildContext context) {
+    if (_largerMiniPlayer case final preference?) return preference;
+    final display = View.of(context).display;
+    final shortSide = display.size.isEmpty
+        ? MediaQuery.sizeOf(context).shortestSide
+        : display.size.shortestSide / display.devicePixelRatio;
+    return _largerMiniPlayer = BoolPreference(prefs, 'largerMiniPlayer', defaultValue: shortSide >= 600);
+  }
 
   String _serverKey(MediaServer server, {bool direct = false}) =>
       '${Uri.encodeComponent(direct ? '' : server.homeId ?? '')}/${Uri.encodeComponent(server.udn)}';
