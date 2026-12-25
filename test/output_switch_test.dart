@@ -1231,7 +1231,7 @@ void main() {
 
       const limit = Duration(seconds: 2);
       final device = _PollingWiiM()..externalInput = true;
-      final out = RendererOutput(device, prefs: prefs);
+      final out = RendererOutput(device);
       addTearDown(out.dispose);
       Future<void> sideButtons(int level) async {
         if (platform == TargetPlatform.iOS) {
@@ -1247,7 +1247,6 @@ void main() {
         await pumpEventQueue(); // Also deliver the platform channel callbacks.
       }
 
-      await prefs.setInt('wiimVolume.${out.id}', 23);
       player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 1, position: Duration.zero));
       expect(await player.adopt(out), isTrue);
       await pumpEventQueue();
@@ -1264,19 +1263,18 @@ void main() {
       expect(phoneWrites, isEmpty);
       device.nativePlaying = true;
       await waitForState((_) => out.followsVolume);
-      expect(device.writes, [23]);
-      expect(phoneWrites, platform == TargetPlatform.iOS ? [0.23] : isEmpty);
+      expect(device.writes, isEmpty); // The speaker keeps its own level.
+      expect(phoneWrites, platform == TargetPlatform.iOS ? [0.15] : isEmpty);
       await sideButtons(19);
-      expect(device.writes, [23, 19]);
+      expect(device.writes, [19]);
       await player.pause();
       device.level = 12;
       await out.readVolume();
       await waitForState((s) => s.paused);
-      expect(prefs.getInt('wiimVolume.${out.id}'), 19);
-      expect(device.writes, [23, 19]);
+      expect(device.writes, [19]);
       await player.play();
       await waitForState((s) => s.playing);
-      expect(device.writes, [23, 19, 19]);
+      expect(device.writes, [19]); // Turned down elsewhere: Play doesn't turn it back up.
       phoneWrites.clear();
       device.externalInput = true;
       RendererRecovery(_Registry(), player).resumed();
@@ -1284,7 +1282,7 @@ void main() {
       await player.playbackState.firstWhere((s) => !s.playing).timeout(limit);
       await pumpEventQueue();
       expect(player.lastPlayedOnRenderer, isTrue);
-      expect(device.writes, [23, 19, 19]);
+      expect(device.writes, [19]);
       expect(phoneWrites, isEmpty);
     });
   }
@@ -1294,9 +1292,8 @@ void main() {
     for (final (i, entry) in nativeQueue.indexed) {
       device.playlist.add(PlaylistEntry(i + 1, entry.resource.uri, entry.didl));
     }
-    final out = RendererOutput(device, prefs: prefs);
+    final out = RendererOutput(device);
     addTearDown(out.dispose);
-    await prefs.setInt('wiimVolume.${out.id}', 28);
     player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 0, position: Duration.zero));
     expect(await player.adopt(out), isTrue);
     expect(out.state.playing, isTrue);
@@ -1304,31 +1301,25 @@ void main() {
     await out.states.firstWhere((s) => s.position == device.position).timeout(const Duration(seconds: 2));
     expect(out.followsVolume, isFalse);
     expect(device.writes, isEmpty);
-    expect(prefs.getInt('wiimVolume.${out.id}'), 28);
     out.setVolume(18);
     await pumpEventQueue();
     expect(device.writes, [18]);
-    expect(prefs.getInt('wiimVolume.${out.id}'), 18);
   });
 
-  test('a second WiiM learns its own volume and disabled controls never restore', () async {
+  test('starting playback never sets the WiiM volume, also with the control turned off', () async {
     final device = _PollingWiiM('other')..level = 9;
-    final out = RendererOutput(device, prefs: prefs);
+    final out = RendererOutput(device);
     addTearDown(out.dispose);
     addTearDown(() => RendererOutput.volumeOff.value = const {});
-    await prefs.setInt('wiimVolume.renderer', 31);
     await out.load(nativeQueue, 0);
     await out.states.firstWhere((s) => s.playing).timeout(const Duration(seconds: 2));
     expect(device.writes, isEmpty);
-    expect(prefs.getInt('wiimVolume.other'), 9);
-    expect(prefs.getInt('wiimVolume.renderer'), 31);
     await out.pause();
     RendererOutput.volumeOff.value = {out.id};
     device.level = 17;
     await out.play();
     await out.states.firstWhere((s) => s.playing).timeout(const Duration(seconds: 2));
     expect(device.writes, isEmpty);
-    expect(prefs.getInt('wiimVolume.other'), 9);
   });
 
   for (final refused in [false, true]) {

@@ -223,7 +223,7 @@ class AppServices with AppPreferences {
   final http.Client http_;
   final DeviceRegistry registry;
   final MinstrelAudioHandler player;
-  late final rendererRecovery = RendererRecovery(registry, player, open: _rendererOutput);
+  late final rendererRecovery = RendererRecovery(registry, player);
   @override
   final SharedPreferences prefs;
   final Homes homes;
@@ -744,13 +744,11 @@ class AppServices with AppPreferences {
         _manualKey, manualDevices.where((u) => u != location.toString()).toList());
   }
 
-  RendererOutput _rendererOutput(MediaRenderer renderer) => RendererOutput(renderer, prefs: prefs);
-
   /// Output for a given id: `local` or a renderer UDN.
   Output? outputFor(String id) {
     if (id == 'local') return player.localOutput;
     final r = registry.renderer(id);
     if (id == player.output.id && r?.strategy != QueueStrategy.wiim) return player.output;
-    return r == null ? null : _rendererOutput(r);
+    return r == null ? null : RendererOutput(r);
   }
 }

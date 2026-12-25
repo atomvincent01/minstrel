@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:rxdart/rxdart.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'output.dart';
 
@@ -30,9 +29,7 @@ class RendererOutput implements Output {
     _resume = null;
   }
 
-  final SharedPreferences? _prefs;
-
-  RendererOutput(this.renderer, {this._prefs}) {
+  RendererOutput(this.renderer) {
     volumeOff.addListener(_volumeOffChanged);
     unawaited(readVolume());
   }
@@ -384,7 +381,6 @@ class RendererOutput implements Output {
   ({QueueEntry entry, DateTime until})? _volumeStart;
   bool _ownsVolume = false;
   int _volumeRequest = 0;
-  String get _volumeKey => 'wiimVolume.$id';
 
   late final bool _wiim = renderer.device.isWiiM;
   bool get followsVolume => !_wiim || (_ownsVolume && _heldQueue?.current.playingVolume != null &&
@@ -415,28 +411,9 @@ class RendererOutput implements Output {
       _volumeStart = null;
       if (DateTime.now().isAfter(start.until) || _heldQueue?.isPlaying(start.entry) != true) return;
       _ownsVolume = true;
-      final saved = _prefs?.get(_volumeKey);
-      if (saved is int && saved >= _range.min && saved <= _range.max && saved != level) {
-        // The slider may still show our old level while Connect was playing.
-        _level = level;
-        _apply(_percentOf(saved), saved);
-        return;
-      }
     }
-    if (_ownsVolume) {
-      _showVolume(level);
-      unawaited(_rememberVolume(level));
-    }
-  }
-
-  Future<void> _rememberVolume(int level) async {
-    final prefs = _prefs;
-    if (prefs == null || prefs.get(_volumeKey) == level) return;
-    try {
-      if (!await prefs.setInt(_volumeKey, level)) debugPrint('Could not save WiiM volume.');
-    } on Exception catch (error) {
-      debugPrint('Could not save WiiM volume: $error');
-    }
+    // The speaker's level stays the speaker's: show it, never set it back.
+    if (_ownsVolume) _showVolume(level);
   }
 
   /// Renderers whose volume control the user turned off, by UDN: their
@@ -566,12 +543,8 @@ class RendererOutput implements Output {
       while (_volumeToSend != null) {
         final v = _volumeToSend!;
         _volumeToSend = null;
-        final request = _volumeRequest;
         try {
           await renderer.setVolume(v);
-          // A manual slider adjustment also counts after a passive reconnect
-          // to our confirmed queue, without enabling the phone volume bridge.
-          if (request == _volumeRequest && _heldQueue?.current.playingVolume != null) unawaited(_rememberVolume(v));
         } on Object {
           // Unreachable for now; the next change tries again.
         }
