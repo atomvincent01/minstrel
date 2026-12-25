@@ -104,6 +104,7 @@ class RendererHeldQueue implements RendererQueue {
   final PlaylistBackend backend;
   final Duration pollInterval;
   final bool nativeShuffle;
+  final Future<bool> Function()? externalInputActive;
   bool _shuffle = false;
   bool _changingOrder = false;
   bool _needsOrder = false;
@@ -141,7 +142,8 @@ class RendererHeldQueue implements RendererQueue {
   Future<void> _tail = Future.value();
 
   RendererHeldQueue(this.backend,
-      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false});
+      {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false,
+      this.externalInputActive});
 
   @override
   Stream<RendererStatus> get status => _status.stream;
@@ -183,7 +185,7 @@ class RendererHeldQueue implements RendererQueue {
       _importedQueue = false;
       _shuffle = shuffle ?? _shuffle;
       if (_queue.isEmpty) return backend.stop();
-      await _load(startIndex.clamp(0, _queue.length - 1), onPlayRequested: onPlayRequested);
+      await _load(startIndex.clamp(0, _queue.length - 1), onPlayRequested: onPlayRequested, explicitPlay: true);
     });
   }
 
@@ -200,6 +202,7 @@ class RendererHeldQueue implements RendererQueue {
           if (nativeShuffle) await (backend as BatchPlaylistBackend).readMode();
         }
         final p = await backend.poll();
+        if (externalInputActive != null && await externalInputActive!()) return false;
         if (handoff != null && (p.state != TransportState.playing || !p.trackConfirmed || p.currentId != handoff.targetId)) {
           return false;
         }
@@ -274,7 +277,7 @@ class RendererHeldQueue implements RendererQueue {
     return -1;
   }
 
-  Future<void> _load(int start, {void Function(WiiMHandoff)? onPlayRequested}) async {
+  Future<void> _load(int start, {void Function(WiiMHandoff)? onPlayRequested, bool explicitPlay = false}) async {
     final generation = ++_generation;
     _stopped = false;
     _moves++;
@@ -286,6 +289,13 @@ class RendererHeldQueue implements RendererQueue {
       // during a multi-request upload is not a change of controller.
       _changingOrder = true;
       try {
+        // Only a playback request may take the input back, never a poll,
+        // reconnect, repeat or queue edit.
+        if (externalInputActive case final check? when explicitPlay) {
+          final away = await check();
+          if (away && generation == _generation) await batch.prepare();
+          if (generation != _generation) return;
+        }
         _ids.addAll(await batch.load(_queue, start, onPlayRequested: onPlayRequested));
       } finally {
         _changingOrder = false;
@@ -558,6 +568,11 @@ class RendererHeldQueue implements RendererQueue {
 
   void _unconfirmedPoll() {
     if (++_unknownPolls < 3) return;
+    _detach();
+  }
+
+  void _detach() {
+    _playingEntry = null;
     _needsOrder = false;
     _emit(_last.copyWith(detached: true, connectionLost: false));
     _timer?.cancel();
@@ -568,6 +583,22 @@ class RendererHeldQueue implements RendererQueue {
     if (_polling || _changingOrder) return;
     _polling = true;
     try {
+      // CurrentQueue, URI and PLAYING may all survive a switch to TV.
+      // Leave that input alone, including its clock and repeat behaviour.
+      if (externalInputActive case final check?) {
+        final before = _moves;
+        final away = await check();
+        if (before != _moves || _status.isClosed) return;
+        if (away) {
+          // A fresh Play may still be switching the speaker back to Wi-Fi.
+          if (_last.state == TransportState.transitioning) {
+            _unconfirmedPoll();
+          } else {
+            _detach();
+          }
+          return;
+        }
+      }
       if (_needsOrder) {
         try {
           await _serial(() async {
@@ -581,7 +612,7 @@ class RendererHeldQueue implements RendererQueue {
       final moves = _moves;
       final p = await backend.poll();
       // We moved playback while asking: what came back may be from before.
-      if (moves != _moves) return;
+      if (moves != _moves || _status.isClosed) return;
       final at = _observeTrack(p);
       final ownOnly = _ownOnly;
       if (ownOnly && at < 0) {

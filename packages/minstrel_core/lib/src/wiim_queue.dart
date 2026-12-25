@@ -9,6 +9,7 @@ import 'renderer_held_queue.dart';
 import 'renderer_queue.dart';
 import 'services.dart';
 import 'soap.dart';
+import 'wiim_status.dart';
 import 'xml_util.dart';
 
 /// WiiMu PlayQueue addresses occurrences by one-based position, even if a
@@ -27,6 +28,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   final SoapClient _soap;
   final UpnpService service;
   final AVTransport transport;
+  final UpnpDevice? device;
   final _tracks = <PlaylistEntry>[];
   int _nextId = 0;
   int _loopMode = 4;
@@ -35,7 +37,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   @override
   bool followExternal = true;
 
-  WiimQueueBackend(this._soap, this.service, this.transport);
+  WiimQueueBackend(this._soap, this.service, this.transport, {this.device});
 
   Future<({bool supported, bool shuffle})> supported() async {
     final actions = await _soap.actionNames(service.scpdUrl, retryOnDisconnect: true, missingIsEmpty: true);
@@ -179,7 +181,9 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   }
 
   @override
-  Future<void> prepare() async {}
+  Future<void> prepare() async {
+    if (device case final target? when !followExternal) await selectWiimWifi(target);
+  }
 
   @override
   Future<void> clear() async {
